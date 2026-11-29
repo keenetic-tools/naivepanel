@@ -59,6 +59,8 @@
         <span>Активный пресет</span>
         <strong id="activePreset">—</strong>
         <span id="activeHost"></span>
+        <a id="foWarn" class="route-warn" href="#presets" hidden
+           title="Автофейловер включён, но активный пресет в цепочку не входит: при его сбое переключения на резерв не будет">вне цепочки фейловера — открыть «Пресеты»</a>
       </div>
     </div>
     <div class="svcinfo status-metrics" id="svcinfo"></div>
@@ -93,7 +95,9 @@
       </div>
     </div>
     <div id="reorderHint" class="reorder-hint" role="status" hidden>Очистите поиск, чтобы менять порядок</div>
-    <ul class="presets" id="presets" aria-busy="true">
+    <!-- id списка не должен совпадать с hash представления (#presets): иначе
+     браузер при переходе сам скроллит к списку и сбрасывает фокус -->
+    <ul class="presets" id="presetList" aria-busy="true">
       <li class="skel"></li><li class="skel"></li><li class="skel"></li>
     </ul>
     <!-- importFile вне .actions: скрытый input — ребёнок группы, он сбивает

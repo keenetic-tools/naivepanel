@@ -1586,6 +1586,20 @@ def test_overview_has_single_status_hero(app):
         assert f'id="{element_id}"' not in panel, element_id
 
 
+def test_overview_warns_when_active_is_outside_enabled_chain(app):
+    """Активный пресет вне включённой цепочки — предупреждение на Обзоре со
+    ссылкой в «Пресеты»; выключенный/пустой фейловер — не предупреждение."""
+    html = _ui_html()
+    overview = re.search(
+        r'<section\b[^>]*data-view-panel="overview"[\s\S]*?</section>', html).group(0)
+    warn = re.search(r'<a\b[^>]*id="foWarn"[^>]*>', overview)
+    assert warn and 'href="#presets"' in warn.group(0) and "hidden" in warn.group(0)
+    fn = _ui_fn(UI_JS.read_text(encoding="utf-8"), "renderActivePreset")
+    assert "f.enabled" in fn and "chain.length > 0" in fn and "chain.includes(name)" in fn
+    mobile = "\n".join(re.findall(r"@media \(max-width:800px\) \{.*?\n  \}", html, re.S))
+    assert re.search(r"\.route-warn \{[^}]*min-height:44px", mobile)
+
+
 def test_calm_design_tokens_and_typography(app):
     css = UI_CSS.read_text(encoding="utf-8")
     for token in ("--fs-18:", "--fs-24:", "--fs-32:", "--sp-8:",
@@ -1701,6 +1715,45 @@ def test_view_navigation_manages_focus_and_aria_current(app):
     assert "aria-current" in nav and "page" in nav
     assert ".hidden" in nav
     assert ".focus(" in nav
+
+
+def test_same_preset_route_keeps_open_editor(app):
+    """Back/forward к записи с тем же #preset=<name> и повторный клик по строке
+    не перезагружают форму: несохранённые правки не пропадают без запроса."""
+    html = _ui_all()
+    sel = _ui_fn(html, "selectPreset")
+    guard = sel.index("name === current && isEditorOpen()")
+    assert guard < sel.index("maybeDiscard()") < sel.index("jget('/api/configs/'")
+    # маршрутизация по-прежнему заходит в selectPreset — guard живёт внутри него
+    assert "selectPreset(route.preset, true)" in _ui_fn(html, "syncRoute")
+
+
+def test_history_navigation_focuses_view_heading(app):
+    """Смена представления (клик, back/forward) переводит фокус на заголовок
+    представления и открывает его с начала; старт страницы фокус не трогает."""
+    html = _ui_all()
+    assert "syncRoute({focus:true})" in _ui_fn(html, "queueSyncRoute")
+    sync = _ui_fn(html, "syncRoute")
+    assert "focus = false" in sync and "focus && !route.preset" in sync
+    nav = _ui_fn(html, "navigate")
+    assert "[data-view-title]" in nav and "focusPresetRow(closedName)" in nav
+    assert "scrollTopInstant()" in nav and "behavior:'instant'" in html
+    assert re.search(r"^syncRoute\(\);$", html, re.M)
+
+
+def test_view_hashes_do_not_match_element_ids(app):
+    """Hash представления не совпадает с id элемента: иначе браузер при переходе
+    сам скроллит к элементу и сбрасывает фокус поверх роутера (список пресетов
+    когда-то был <ul id="presets"> — ровно hash своего представления)."""
+    html = UI_HTML.read_text(encoding="utf-8")
+    ids = set(re.findall(r'\bid="([^"]+)"', html))
+    for view in ("overview", "presets", "diagnostics", "system", "settings"):
+        assert view not in ids, view
+    assert 'id="presetList"' in html
+    js = UI_JS.read_text(encoding="utf-8")
+    assert "$('presets')" not in js and js.count("$('presetList')") >= 3
+    # до загрузки списка skeleton не подменяется пустым состоянием
+    assert "lastPresets.length) renderPresets(lastPresets)" in _ui_fn(js, "foRerender")
 
 
 def test_editor_stays_in_presets_view_without_diagnostics(app):
@@ -4842,6 +4895,21 @@ console.log(JSON.stringify(foInfoLine({
     toggle = _ui_fn(html, "foToggle")
     assert "name === activeName" in toggle and "askConfirm" in toggle
     assert "Активный пресет выйдет из цепочки" in toggle
+
+
+def test_active_outside_note_needs_configured_chain(tmp_path):
+    """«Активный вне цепочки» — предупреждение только при настроенной цепочке;
+    пустая цепочка (фейловер не настраивали) — не повод для него."""
+    fn = _ui_fn(UI_JS.read_text(encoding="utf-8"), "foInfoLine")
+    texts = _ui_node(tmp_path, "let activeName = 'home';\n" + fn + """
+console.log(JSON.stringify([
+  foInfoLine({monitor:true, chain:[], enabled:false}).text,
+  foInfoLine({monitor:true, chain:['eu'], enabled:false}).text,
+  foInfoLine({monitor:true, chain:['home','eu'], enabled:true}).text]));
+""")
+    assert "вне цепочки" not in texts[0]
+    assert "вне цепочки" in texts[1]
+    assert "вне цепочки" not in texts[2]
 
 
 def test_reorder_announces_position_without_toast_noise(app, tmp_path):

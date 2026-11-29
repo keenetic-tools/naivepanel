@@ -114,6 +114,9 @@
   .active-route > span { color:var(--mut); font-size:var(--fs-12); }
   #activePreset { max-width:100%; font-size:var(--fs-18); overflow-wrap:anywhere; }
   #activeHost { max-width:100%; font-family:var(--font-mono); overflow-wrap:anywhere; }
+  /* активный пресет вне включённой цепочки: предупреждение-ссылка в «Пресеты» */
+  .route-warn { margin-top:var(--sp-1); color:var(--warn); font-size:var(--fs-13); font-weight:600;
+                text-decoration:underline; text-underline-offset:2px; overflow-wrap:anywhere; }
   .panel-section { margin-top:var(--sp-6); padding-top:var(--sp-5); border-top:1px solid var(--border); }
   .status-check { display:grid; grid-template-columns:auto minmax(0,1fr);
                   align-items:center; gap:var(--sp-3) var(--sp-4); }
@@ -236,8 +239,9 @@
   a.btn { display:inline-block; padding:7px 13px; border-radius:8px; text-decoration:none;
           font:inherit; font-weight:600; }
   a.btn:hover { border-color:var(--acc); background:var(--hov); }
+  /* фокус-кольцо — и у заголовка представления: он получает фокус при смене раздела */
   button:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus-visible,
-  a:focus-visible, pre.log:focus-visible {
+  a:focus-visible, pre.log:focus-visible, [data-view-title]:focus-visible {
     outline:var(--focus-ring); outline-offset:1px; }
   label { display:block; font-size:12px; color:var(--mut); margin-top:12px; }
   input,textarea { width:100%; padding:var(--sp-2) 11px; background:var(--input-bg); color:var(--fg);
@@ -386,6 +390,7 @@
        держим пальцеприемлемой */
     label.chk { min-height:44px; }
     .fo-advanced summary { min-height:44px; display:flex; align-items:center; }
+    .route-warn { min-height:44px; display:inline-flex; align-items:center; }
     /* мини-крест закрытия тоста — исключение: сам тост остаётся большой
        кликабельной/тапабельной целью */
     .toast-x { min-height:0; min-width:0; }

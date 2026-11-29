@@ -205,18 +205,33 @@ function setHash(name) {
   history.replaceState(null, '', acceptedHash);
 }
 
+// Представление открывается с начала. «instant»: html { scroll-behavior:smooth }
+// иначе анимировал бы каждый переход. behavior:'instant' понимают не все движки:
+// неизвестное значение enum бросает TypeError (см. scrollInstant ниже).
+function scrollTopInstant() {
+  try { window.scrollTo({top:0, left:0, behavior:'instant'}); }
+  catch (e) { window.scrollTo(0, 0); }
+}
+
+// focus — у пользовательской навигации и back/forward (queueSyncRoute): фокус
+// получает заголовок представления. При начальной загрузке фокус и scroll не трогаем.
 async function navigate(view, {focus = true, closeEditor = false, preserveHash = false} = {}) {
   if (!VIEWS.includes(view)) view = 'overview';
   const seq = ++navSeq;
+  let closedName = null;
   if (closeEditor && isEditorOpen()) {
     if (!(await maybeDiscard())) {
       history.replaceState(null, '', acceptedHash);
       return false;
     }
     if (seq !== navSeq) return false;
+    closedName = current;
     hideEditor();
+    // подсветка «выбран» и aria-current строки не должны переживать редактор
+    if (lastPresets.length) renderPresets(lastPresets);
   }
   if (seq !== navSeq) return false;
+  const changed = closedName !== null || view !== activeView;
   activeView = view;
   document.querySelectorAll('[data-view-panel]').forEach(panel => {
     panel.hidden = panel.dataset.viewPanel !== view;
@@ -229,19 +244,26 @@ async function navigate(view, {focus = true, closeEditor = false, preserveHash =
     acceptedHash = '#' + view;
     history.replaceState(null, '', acceptedHash);
   }
-  if (focus) {
-    const title = document.querySelector('[data-view-panel="' + view + '"] [data-view-title]');
-    if (title) title.focus({preventScroll:true});
-    window.scrollTo(0, 0);
+  if (focus && changed) {
+    // Возврат из редактора к списку — на строку того же пресета (как Esc/✕);
+    // смена представления — на его заголовок (tabindex="-1").
+    if (!(closedName && view === 'presets' && focusPresetRow(closedName))) {
+      const title = document.querySelector('[data-view-panel="' + view + '"] [data-view-title]');
+      if (title) title.focus({preventScroll:true});
+      scrollTopInstant();
+    }
   }
   return true;
 }
 
-async function syncRoute() {
+// focus:true приходит только из queueSyncRoute — пользовательская навигация и
+// back/forward. Deep link на пресет фокусируется сам (заголовок редактора в
+// selectPreset), поэтому представление там фокус не забирает.
+async function syncRoute({focus = false} = {}) {
   const requestedHash = location.hash;
   const route = parseRoute(requestedHash);
   const ok = await navigate(route.view, {
-    focus:false, closeEditor:!route.preset, preserveHash:!!route.preset,
+    focus:focus && !route.preset, closeEditor:!route.preset, preserveHash:!!route.preset,
   });
   if (!ok || requestedHash !== location.hash) return;
   if (route.preset) await selectPreset(route.preset, true);
@@ -260,7 +282,7 @@ async function queueSyncRoute() {
     return;
   }
   routeBusy = true;
-  try { await syncRoute(); }
+  try { await syncRoute({focus:true}); }
   finally {
     routeBusy = false;
     const queued = queuedRouteHash;
@@ -447,7 +469,7 @@ function noteFail(immediate) {
 }
 
 function renderPresetsError(msg) {
-  const ul = $('presets');
+  const ul = $('presetList');
   ul.setAttribute('aria-busy', 'false');
   ul.innerHTML = '<li class="empty" aria-live="polite">' + IC.empty
     + '<b>Не удалось загрузить пресеты</b>'
@@ -846,6 +868,12 @@ function renderActivePreset(st) {
   const p = name && lastPresets.find(item => item.name === name);
   $('activePreset').textContent = name || '—';
   $('activeHost').textContent = p ? proxyHost(p.proxy) : '';
+  // Активный вне ВКЛЮЧЁННОЙ цепочки: автофейловер его не защищает — на Обзоре
+  // предупреждение со ссылкой в «Пресеты». Выключенный или пустой фейловер —
+  // не ошибка, на свежей установке не шумим.
+  const f = (st && st.failover) || {};
+  const chain = Array.isArray(f.chain) ? f.chain : [];
+  $('foWarn').hidden = !(name && f.enabled && chain.length > 0 && !chain.includes(name));
 }
 
 function presetMeta(p) {
@@ -976,7 +1004,7 @@ function renderPresets(presets) {
   const q = ($('search').value || '').trim().toLowerCase();
   const groups = groupPresets(presets, foChainArr, q);
   $('reorderHint').hidden = !q;
-  const ul = $('presets');
+  const ul = $('presetList');
   ul.setAttribute('aria-busy', 'false');
 
   if (!presets.length) {
@@ -1094,6 +1122,16 @@ function syncEditorChrome() {
 
 async function selectPreset(name, fromRoute = false) {
   if (!fromRoute && !(await navigate('presets', {focus:false}))) return;
+  // Этот пресет уже открыт: форму не перезагружаем — GET затёр бы несохранённые
+  // правки без запроса. Сюда приходят back/forward к записи с тем же
+  // #preset=<name> и повторный клик по строке (тогда просто показываем редактор).
+  if (name === current && isEditorOpen()) {
+    if (!fromRoute) {
+      scrollInstant($('editorTitle'), 'start');
+      $('editorTitle').focus({preventScroll:true});
+    }
+    return;
+  }
   if (name !== current && !(await maybeDiscard())) {
     if (fromRoute) history.replaceState(null, '', acceptedHash);
     return;
@@ -1127,7 +1165,9 @@ async function selectPreset(name, fromRoute = false) {
     dirty = false;
     setHash(name);
     setEditorState();
-    renderPresets(lastPresets); // подсветить выбранный
+    // Список ещё не загружен (deep link при старте) — не рисуем пустое состояние
+    // «Пресетов пока нет» поверх skeleton: подсветить нечего.
+    if (lastPresets.length) renderPresets(lastPresets);
     $('msg').textContent = '';
     // Телефон: строка списка далеко внизу — сразу переходим к редактору
     // и отдаём фокус заголовку (tabindex="-1"), а не оставляем его на <body>.
@@ -1511,7 +1551,9 @@ function foInfoLine(d) {
       if (d.returns) detail.push('возвратов: ' + d.returns);
     }
   }
-  if (activeName && !chain.includes(activeName)) t += ' · активный вне цепочки';
+  // «вне цепочки» имеет смысл только при настроенной цепочке: пустая цепочка
+  // (вся установка без фейловера) — не предупреждение
+  if (activeName && chain.length && !chain.includes(activeName)) t += ' · активный вне цепочки';
   if (d.last_error) detail.push('последняя ошибка: ' + d.last_error);
   return {text: 'фейловер: ' + t,
           title: d.last_error ? String(d.last_error) : '',
@@ -1617,17 +1659,19 @@ async function foAll() {
 
 function foRerender() {
   renderFailover(foLast);
-  renderPresets(lastPresets);
+  // список ещё не загружен (статус пришёл раньше /api/configs) — не подменять
+  // skeleton пустым состоянием «Пресетов пока нет»
+  if (lastPresets.length) renderPresets(lastPresets);
 }
 
 function clearChainDrag() {
   draggedPreset = null;
-  document.querySelectorAll('#presets .dragging, #presets .drop-before, #presets .drop-after')
+  document.querySelectorAll('#presetList .dragging, #presetList .drop-before, #presetList .drop-after')
     .forEach(row => row.classList.remove('dragging', 'drop-before', 'drop-after'));
 }
 
 function setupChainDnD() {
-  const list = $('presets');
+  const list = $('presetList');
   list.addEventListener('dragstart', (e) => {
     const row = e.target.closest('li.in-chain[data-preset-name]');
     if (!row || !chainDndEnabled()) {
