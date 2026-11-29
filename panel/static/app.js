@@ -876,6 +876,10 @@ function canReorderChain() {
   return !foBusy && foChainArr.length > 1 && !($('search').value || '').trim();
 }
 
+function chainDndEnabled() {
+  return chainPointer.matches && canReorderChain();
+}
+
 function announce(message) {
   $('msg').textContent = message;
 }
@@ -945,7 +949,8 @@ function renderPresetRow(p) {
     : '';
   return '<li class="preset-row ' + (inChain ? 'in-chain' : 'outside')
     + (isActive ? ' active' : '') + (p.name === current ? ' selected' : '')
-    + '" data-preset-name="' + name + '"' + (inChain ? ' data-chain-index="' + idx + '"' : '') + '>'
+    + '" data-preset-name="' + name + '"' + (inChain ? ' data-chain-index="' + idx + '"' : '')
+    + (inChain ? ' draggable="' + (chainDndEnabled() ? 'true' : 'false') + '"' : '') + '>'
     + reorder
     + '<button class="sel" data-action="select" data-arg="' + name + '"'
     + (p.name === current ? ' aria-current="true"' : '') + '>'
@@ -1454,6 +1459,8 @@ let foAutoReturn = false;  // авто-возврат
 let foBusy = false;        // идёт PUT — контролы заблокированы
 let foLast = null;         // последний ответ /api/failover (для перерисовки)
 let activeName = null;     // активный пресет (из /api/status)
+const chainPointer = matchMedia('(hover:hover) and (pointer:fine)');
+let draggedPreset = null;
 
 let FO_CHAIN_MAX = 8; // дефолт; реальный предел приходит с сервера (chain_max)
 
@@ -1465,6 +1472,7 @@ function applyFailover(d) {
   foChainArr = Array.isArray(d.chain) ? d.chain.slice() : [];
   foEnabled = !!d.enabled;
   foAutoReturn = !!d.auto_return;
+  clearChainDrag();
   renderFailover(d);
   renderPresets(lastPresets);
 }
@@ -1538,6 +1546,7 @@ async function foSaveState(enabled, chain, auto) {
   const focus = captureFocus();
   let saved = false;
   foBusy = true;
+  clearChainDrag();
   renderFailover(foLast);
   renderPresets(lastPresets);
   try {
@@ -1609,6 +1618,62 @@ async function foAll() {
 function foRerender() {
   renderFailover(foLast);
   renderPresets(lastPresets);
+}
+
+function clearChainDrag() {
+  draggedPreset = null;
+  document.querySelectorAll('#presets .dragging, #presets .drop-before, #presets .drop-after')
+    .forEach(row => row.classList.remove('dragging', 'drop-before', 'drop-after'));
+}
+
+function setupChainDnD() {
+  const list = $('presets');
+  list.addEventListener('dragstart', (e) => {
+    const row = e.target.closest('li.in-chain[data-preset-name]');
+    if (!row || !chainDndEnabled()) {
+      if (row) e.preventDefault();
+      clearChainDrag();
+      return;
+    }
+    draggedPreset = row.dataset.presetName;
+    row.classList.add('dragging');
+    if (e.dataTransfer) {
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', draggedPreset);
+    }
+  });
+  list.addEventListener('dragover', (e) => {
+    const row = e.target.closest('li.in-chain[data-preset-name]');
+    if (!draggedPreset || !row || !chainDndEnabled()) return;
+    e.preventDefault();
+    const rect = row.getBoundingClientRect();
+    const before = e.clientY < rect.top + rect.height / 2;
+    list.querySelectorAll('.drop-before, .drop-after')
+      .forEach(item => item.classList.remove('drop-before', 'drop-after'));
+    row.classList.add(before ? 'drop-before' : 'drop-after');
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+  });
+  list.addEventListener('drop', (e) => {
+    const row = e.target.closest('li.in-chain[data-preset-name]');
+    if (!draggedPreset || !row || !chainDndEnabled()) {
+      clearChainDrag();
+      return;
+    }
+    e.preventDefault();
+    const rect = row.getBoundingClientRect();
+    const before = e.clientY < rect.top + rect.height / 2;
+    let targetIndex = Number(row.dataset.chainIndex) + (before ? 0 : 1);
+    const fromIndex = foChainArr.indexOf(draggedPreset);
+    if (targetIndex > fromIndex) targetIndex--;
+    const name = draggedPreset;
+    clearChainDrag();
+    foMoveTo(name, targetIndex);
+  });
+  list.addEventListener('dragend', clearChainDrag);
+  chainPointer.addEventListener('change', () => {
+    clearChainDrag();
+    renderPresets(lastPresets);
+  });
 }
 
 // Правдивые сообщения о применении: restart.rc отдаёт PUT активного пресета
@@ -2581,6 +2646,7 @@ $('secNav').addEventListener('click', (e) => {
 window.addEventListener('hashchange', queueSyncRoute);
 window.addEventListener('popstate', queueSyncRoute);
 
+setupChainDnD();
 renderLogSrc();
 refreshAll();
 // Тихий авто-check после первичной загрузки: если есть обновление — бейдж,

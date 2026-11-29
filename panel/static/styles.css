@@ -172,6 +172,13 @@
   ul.presets .badge.listen { background:var(--mut-tint); color:var(--badge-mut); }
   ul.presets .badge-full { display:inline; }
   ul.presets .badge-short { display:none; }
+  @media (hover:hover) and (pointer:fine) {
+    ul.presets li.in-chain[draggable="true"] { cursor:grab; }
+    ul.presets li.in-chain[draggable="true"]:active { cursor:grabbing; }
+    ul.presets li.in-chain.dragging { opacity:.55; }
+    ul.presets li.in-chain.drop-before { box-shadow:inset 0 2px 0 var(--acc); }
+    ul.presets li.in-chain.drop-after { box-shadow:inset 0 -2px 0 var(--acc); }
+  }
   ul.presets .kebab { width:36px; height:36px; padding:0; margin-right:4px;
                       display:inline-flex; align-items:center; justify-content:center;
                       background:none; border:none; border-radius:8px; color:var(--mut);

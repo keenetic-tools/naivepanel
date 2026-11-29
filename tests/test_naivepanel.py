@@ -4854,6 +4854,79 @@ function announce(message) { notes.push(message); }
     assert "announce" not in save
 
 
+def test_chain_dnd_reuses_single_move_operation(app):
+    html = _ui_all()
+    setup = _ui_fn(html, "setupChainDnD")
+    assert setup.count("foMoveTo(") == 1
+    for forbidden in ("jput(", "jpost(", "/activate", "svc(", ".focus("):
+        assert forbidden not in setup, forbidden
+    drop = setup.index("drop")
+    move = setup.index("foMoveTo(")
+    assert setup.index("clearChainDrag()", drop) < move
+
+
+def test_chain_dnd_respects_all_reorder_guards(app, tmp_path):
+    html = _ui_all()
+    script = """
+let foChainArr = ['home','eu'], foBusy = false, query = '';
+let chainPointer = {matches:true};
+const $ = () => ({value:query});
+""" + _ui_fn(html, "canReorderChain") + _ui_fn(html, "chainDndEnabled") + """
+const fine = chainDndEnabled();
+chainPointer.matches = false;
+const coarse = chainDndEnabled();
+chainPointer.matches = true;
+query = 'home';
+const filtered = chainDndEnabled();
+query = '';
+foBusy = true;
+const busy = chainDndEnabled();
+console.log(JSON.stringify([fine, coarse, filtered, busy]));
+"""
+    assert _ui_node(tmp_path, script) == [True, False, False, False]
+    row = _ui_fn(html, "renderPresetRow")
+    assert "draggable" in row and "chainDndEnabled" in row
+    setup = _ui_fn(html, "setupChainDnD")
+    assert "dragstart" in setup and "preventDefault" in setup
+    assert "foUp" in row and "foDown" in row
+
+
+def test_chain_dnd_cleans_visual_and_focus_state(app, tmp_path):
+    html = _ui_all()
+    clear = _ui_fn(html, "clearChainDrag")
+    script = """
+let draggedPreset = 'us';
+const removed = [];
+const rows = [{classList:{remove:(...names) => removed.push(...names)}}];
+const document = {querySelectorAll:() => rows};
+""" + clear + """
+clearChainDrag();
+console.log(JSON.stringify({draggedPreset, removed}));
+"""
+    assert _ui_node(tmp_path, script) == {
+        "draggedPreset": None,
+        "removed": ["dragging", "drop-before", "drop-after"],
+    }
+    setup = _ui_fn(html, "setupChainDnD")
+    assert "dragend" in setup and "drop" in setup
+    assert ".focus(" not in setup
+    assert "clearChainDrag()" in _ui_fn(html, "applyFailover")
+    assert "clearChainDrag()" in _ui_fn(html, "foSaveState")
+
+
+def test_chain_dnd_has_no_animation_requirement(app):
+    html = _ui_all()
+    for name in ("setupChainDnD", "clearChainDrag", "chainDndEnabled"):
+        body = _ui_fn(html, name)
+        for forbidden in ("setInterval", "setTimeout", "requestAnimationFrame"):
+            assert forbidden not in body, (name, forbidden)
+    css = UI_CSS.read_text(encoding="utf-8")
+    dnd = re.search(
+        r"@media \(hover:hover\) and \(pointer:fine\) \{([\s\S]*?)\n  \}", css)
+    assert dnd and "drop-before" in dnd.group(1) and "drop-after" in dnd.group(1)
+    assert "animation" not in dnd.group(1) and "transition" not in dnd.group(1)
+
+
 def test_ui_checkboxes_do_not_stretch(app):
     html = _ui_all()
     assert 'input[type="checkbox"] { width:auto' in html
