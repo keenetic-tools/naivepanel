@@ -6,6 +6,7 @@ let selectSeq = 0;  // монотонный токен выбора: поздн�
 let saving = false; // guard от повторного входа (Ctrl+S во время активного PUT)
 let activating = false; // guard от повторного activate, пока летит POST
 let authChanged = false; // пароль сменён: поллинг старыми кредами не шлём
+let editorOriginalPayload = null; // последнее сохранённое состояние формы
 
 const CSRF = {'X-Requested-With': 'naivepanel'}; // мутации без него сервер отбивает 403
 
@@ -50,6 +51,14 @@ const ERROR_RU = {
 
 function ruError(msg, status) {
   if (msg && ERROR_RU[msg]) return ERROR_RU[msg];
+  const rollbackPrefix = 'preset rename failed; changes rolled back:';
+  const incompletePrefix = 'preset rename failed; rollback incomplete:';
+  if (typeof msg === 'string' && msg.startsWith(rollbackPrefix))
+    return 'Не удалось применить изменения. Файлы и активный пресет восстановлены. '
+      + msg.slice(rollbackPrefix.length).trim();
+  if (typeof msg === 'string' && msg.startsWith(incompletePrefix))
+    return 'Не удалось применить изменения; откат выполнен не полностью. '
+      + 'Проверьте состояние панели и сервиса. ' + msg.slice(incompletePrefix.length).trim();
   if (typeof msg === 'string' && /^preset .+ not found$/.test(msg))
     return 'Пресет не найден — обновите список.';
   // имена в этих ответах — имена пресетов (NAME_RE), кавычки — repr Python
@@ -948,7 +957,7 @@ async function selectPreset(name) {
     syncEditorChrome();
     $('btnCloseEditor').hidden = false;
     $('f_name').value = name;
-    $('f_name').disabled = true;
+    $('f_name').disabled = false;
     $('f_listen').value = listen.replace(/^socks:\/\//gm, '');
     // upstream/username приходят с сервера уже разобранными (без пароля),
     // так что регэксп-парсинг proxy-URI на клиенте не нужен
@@ -959,6 +968,7 @@ async function selectPreset(name) {
     $('f_host_resolver_rules').value = cfg['host-resolver-rules'] || '';
     $('f_extra_headers').value = cfg['extra-headers'] || '';
     $('f_insecure_concurrency').value = cfg['insecure-concurrency'] || '';
+    editorOriginalPayload = {...formPayload()};
     dirty = false;
     setHash(name);
     setEditorState();
@@ -982,6 +992,7 @@ async function newPreset() {
   $('f_name').disabled = false;
   ['f_name','f_listen','f_upstream','f_username','f_password','f_log','f_host_resolver_rules','f_extra_headers','f_insecure_concurrency']
     .forEach(id => $(id).value = '');
+  editorOriginalPayload = null;
   dirty = false;
   setHash(null);
   setEditorState();
@@ -1026,6 +1037,7 @@ async function quickImport() {
 // после перерисовки списка, del — на первую строку после refreshAll.
 function hideEditor() {
   current = null;
+  editorOriginalPayload = null;
   dirty = false;
   $('editorBlock').hidden = true;
   setHash(null);
@@ -1054,6 +1066,17 @@ function setEditorState() {
   renderEditorChrome();
 }
 
+// Чистое переименование и пустой password не меняют эффективный config naive.
+function hasEffectiveConfigChanges() {
+  if (!editorOriginalPayload) return true;
+  const now = formPayload();
+  return Object.keys(now).some(key => {
+    if (key === 'name') return false;
+    if (key === 'password') return now.password !== '';
+    return JSON.stringify(now[key]) !== JSON.stringify(editorOriginalPayload[key]);
+  });
+}
+
 // Кнопки редактора по состоянию: активный пресет нельзя ни активировать
 // повторно, ни удалить (сервер такие операции всё равно отклонит), а
 // «Сохранить» без правок не дёргает restart активного пресета.
@@ -1075,7 +1098,7 @@ function renderEditorChrome() {
   // Единственное место, где выключается Activate: activate() включает флаг
   // ДО вызова chrome, чтобы capture/rescue ниже успели увести фокус.
   $('btnActivate').disabled = activating;
-  $('editorApplyHint').hidden = !(isActive && dirty);
+  $('editorApplyHint').hidden = !(isActive && dirty && hasEffectiveConfigChanges());
   if (chromeFocused && isEditorOpen() && (focused.hidden || focused.disabled))
     $('editorTitle').focus({preventScroll:true});
 }
@@ -1089,21 +1112,21 @@ async function closeEditor() {
 }
 
 // --- Дублирование с именем копии ---------------------------------------------
-// Имя пресета — идентификатор (файл, .active, цепочка фейловера), отдельного
-// rename нет: «переименовать» = копия под новым именем, правка остальных
-// полей, удаление старого. Диалог предлагает name-copy — имя можно заменить.
+// Дублирование создаёт независимую копию, включая пароль; переименование
+// исходного пресета выполняется обычным Save в редакторе.
 let dupSrc = null;  // какой пресет дублируем
 let dupDone = false; // закрыт после успешного запроса (фокус решает редактор)
 
 // Правила имени — зеркала серверных NAME_RE и RESERVED_NAMES: подсказка по
 // ходу ввода, окончательно решает сервер (400/409 придут в ту же строку).
 const NAME_RE = /^[a-zA-Z0-9_\-.]{1,64}$/;
-const nameTaken = name => lastPresets.some(p => p.name === name);
-function nameProblem(name) {
+const nameTaken = (name, exceptName = null) => lastPresets.some(
+  p => p.name === name && p.name !== exceptName);
+function nameProblem(name, exceptName = null) {
   if (!name) return 'введите имя';
   if (!NAME_RE.test(name)) return 'латиница, цифры, _ - .; до 64 символов';
   if (name === 'export' || name === 'import') return 'имя занято служебным адресом панели';
-  if (nameTaken(name)) return 'пресет с таким именем уже есть';
+  if (nameTaken(name, exceptName)) return 'пресет с таким именем уже есть';
   return '';
 }
 
@@ -1466,14 +1489,20 @@ async function save(ev) {
   try {
     if (current) {
       const d = await jput('/api/configs/'+encodeURIComponent(current), payload);
-      flash(applyMsg('Сохранено: '+current, d.restart), !restartFailed(d.restart));
+      current = d.name;
+      $('f_name').value = d.name;
+      $('editorTitleText').textContent = 'Редактор — '+d.name;
+      setHash(d.name);
+      flash(applyMsg('Сохранено: '+d.name, d.restart), !restartFailed(d.restart));
     } else {
       await jpost('/api/configs', payload);
       current = payload.name;
-      $('f_name').disabled = true;
+      $('f_name').disabled = false;
+      $('editorTitleText').textContent = 'Редактор — '+current;
       setHash(current);
       flash('Создан: '+current+' (не активен — нажмите «Сделать активным»)', true);
     }
+    editorOriginalPayload = {...formPayload()};
     dirty = false;
     setEditorState();
     await refreshAll();

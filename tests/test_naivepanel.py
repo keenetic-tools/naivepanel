@@ -7290,8 +7290,56 @@ def test_p0_preset_menu_has_labelled_actions(app):
     assert "presetMenuDlg" in menu or "showModal" in menu
 
 
+def test_existing_preset_name_is_editable_and_current_name_is_allowed(app):
+    html = _ui_all()
+    select = _ui_fn(html, "selectPreset")
+    assert "$('f_name').disabled = true" not in select
+    taken = re.search(r"const nameTaken = [\s\S]*?;", html).group(0)
+    assert "exceptName" in taken
+    problem = _ui_fn(html, "nameProblem")
+    assert "exceptName" in problem
+    assert "nameTaken(name, exceptName)" in problem
+    # Дублирование по-прежнему не исключает исходное имя из занятых.
+    assert "nameProblem(wanted)" in _ui_fn(html, "submitDuplicate")
+
+
+def test_save_uses_returned_name_after_rename(app):
+    html = _ui_all()
+    body = _ui_fn(html, "save")
+    assert "current = d.name" in body
+    assert "setHash(d.name)" in body
+    assert "'Редактор — '+d.name" in body
+    assert body.index("current = d.name") < body.index("setHash(d.name)")
+    assert body.index("setHash(d.name)") < body.index("await refreshAll()")
+    catch = re.search(r"\} catch \(e\) \{([^}]*)\}", body)
+    assert catch and "current =" not in catch.group(1)
+    assert "editorOriginalPayload" not in catch.group(1)
+
+
+def test_rename_only_does_not_show_restart_warning(app):
+    html = _ui_all()
+    chrome = _ui_fn(html, "renderEditorChrome")
+    assert "hasEffectiveConfigChanges()" in chrome
+    changed = _ui_fn(html, "hasEffectiveConfigChanges")
+    assert "editorOriginalPayload" in changed
+    assert "formPayload()" in changed
+    assert "name" in changed and "password" in changed
+
+
+def test_duplicate_is_no_longer_documented_as_rename(app):
+    html = _ui_all()
+    assert "rename нет" not in html
+    assert "отдельного rename нет" not in html
+    assert "Так пресет «переименовывают»" not in html
+    doc = (APP_DIR / "docs" / "UI-GUIDELINES.md").read_text(encoding="utf-8")
+    assert "Так пресет «переименовывают»" not in doc
+    assert "Переименование" in doc
+    assert "без перезапуска" in doc
+    assert "Дублировать" in _ui_fn(html, "openPresetMenu")
+
+
 def test_ui_duplicate_dialog_asks_for_copy_name(app):
-    """«Дублировать» — диалог с именем копии (переименование через копию),
+    """«Дублировать» — диалог с именем независимой копии,
     а не мгновенное name-copy: имя предлагается, но заменяется вводом."""
     html = _ui_html()
     assert 'id="dupDlg"' in html and 'aria-labelledby="dupTitle"' in html
@@ -7314,8 +7362,9 @@ def test_ui_duplicate_name_hint_mirrors_server_rules(app):
     html = _ui_html()
     check = _ui_fn(html, "nameProblem")
     assert "NAME_RE.test(name)" in check
-    for taken in ("'export'", "'import'", "nameTaken(name)"):
+    for taken in ("'export'", "'import'", "nameTaken(name, exceptName)"):
         assert taken in check, taken
+    assert "nameProblem(wanted)" in _ui_fn(html, "submitDuplicate")
     # серверные ответы о занятом/служебном имени — по-русски
     ru = _ui_fn(html, "ruError")
     assert "already exists" in ru and "is reserved" in ru
