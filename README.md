@@ -168,7 +168,7 @@ HTML page — no CDN, no build step. MIT-licensed.
   тап-цели ≥44px, поля 16px на телефоне (без авто-зума iOS), toast
   закрывается с клавиатуры, лог фокусируется и подписан для скринридера,
   у спарклайна текстовая сводка, у кнопки темы — динамическое имя.
-- Информационная архитектура и дизайн-система (v0.20, обновлено после v0.30.0):
+- Информационная архитектура и дизайн-система (v0.20, обновлено v0.31):
   пять представлений «Обзор / Пресеты / Диагностика / Система / Настройки»,
   sidebar на desktop и sticky-табы на телефоне, единый inline-SVG-набор
   иконок, semantic design-токены ([UI-GUIDELINES](docs/UI-GUIDELINES.md)),
@@ -242,7 +242,7 @@ Entware с `opkg`). Скачивает файлы, закреплённые за
 контрольные суммы (`SHA256SUMS`), ставит init-скрипты и запускает панель:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/keenetic-tools/naivepanel/v0.30.0/install.sh | sh -s -- --with-auth
+curl -fsSL https://raw.githubusercontent.com/keenetic-tools/naivepanel/v0.31.0/install.sh | sh -s -- --with-auth
 ```
 
 Запуск через пайп безопасен: подтверждение установки и ввод пароля читаются
@@ -256,7 +256,7 @@ curl -fsSL https://raw.githubusercontent.com/keenetic-tools/naivepanel/v0.30.0/i
 | `--with-auth` | интерактивно создаёт `/opt/etc/naive/panel/admin.pass` (HTTP Basic) |
 | `--bind HOST:PORT` | пишет `NAIVEPANEL_BIND` в `/opt/etc/naive/panel/panel.conf` |
 | `--hosts LIST` | пишет `NAIVEPANEL_HOSTS` в `panel.conf` |
-| `--ref TAG` | устанавливает конкретный тег (по умолчанию `v0.30.0`) |
+| `--ref TAG` | устанавливает конкретный тег (по умолчанию `v0.31.0`) |
 | `--naive-target TGT` | openwrt-таргет бинарника naive, поверх авто-детекта |
 | `--naive-ref TAG` | конкретный тег klzgrad/naiveproxy вместо последнего |
 | `--naive-force` | переустановить бинарник naive, даже если он уже есть |
@@ -291,7 +291,7 @@ curl -fsSL https://raw.githubusercontent.com/keenetic-tools/naivepanel/v0.30.0/i
 Пример с LAN-доступом:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/keenetic-tools/naivepanel/v0.30.0/install.sh \
+curl -fsSL https://raw.githubusercontent.com/keenetic-tools/naivepanel/v0.31.0/install.sh \
   | sh -s -- --with-auth --bind 192.168.1.1:8089 --hosts '192.168.1.1:8089,router.local:8089'
 ```
 
