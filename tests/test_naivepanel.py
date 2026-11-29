@@ -1517,9 +1517,7 @@ def test_select_preset_guards_stale_response(app):
     # UX-05: быстрый выбор A→B — поздний ответ A не должен перезаписывать
     # форму B (out-of-order response)
     html = _ui_all()
-    m = re.search(r"async function selectPreset\(name\) \{.*?\n\}", html, re.S)
-    assert m, "selectPreset не найден"
-    body = m.group(0)
+    body = _ui_fn(html, "selectPreset")
     assert "selectSeq" in body, "нет монотонного токена выбора"
     # current переключается только после успешного ответа и проверки токена:
     # иначе упавший/устаревший GET оставил бы current на незагруженной форме.
@@ -1552,23 +1550,76 @@ def test_design_tokens_defined(app):
         assert token in html, token
 
 
-def test_section_anchors_exist(app):
-    html = _ui_all()
-    for anchor in ('id="sec-overview"', 'id="sec-diag"',
-                   'id="sec-system"', 'id="sec-settings"'):
-        assert anchor in html, anchor
+def test_five_view_panels_and_nav_exist(app):
+    html = _ui_html()
+    views = ("overview", "presets", "diagnostics", "system", "settings")
+    for view in views:
+        assert f'data-view-panel="{view}"' in html, view
+        assert f'href="#{view}"' in html, view
+        assert f'data-view="{view}"' in html, view
+    nav = re.search(r'<nav id="secNav"[^>]*>', html)
+    assert nav and 'aria-label="' in nav.group(0)
+    css = UI_CSS.read_text(encoding="utf-8")
+    assert "grid-template-areas" not in css
+    assert re.search(r"@media \(min-width:1024px\)", css)
+    assert re.search(r"@media \(max-width:1023px\)", css)
 
 
-def test_mobile_section_nav(app):
-    # табы-якоря четырёх групп: скрыты на desktop, sticky на ≤800px
+def test_hash_router_supports_new_and_legacy_links(app):
     html = _ui_all()
-    assert 'id="secNav"' in html
-    for href in ("#sec-overview", "#sec-diag", "#sec-system", "#sec-settings"):
-        assert f'href="{href}"' in html, href
-    assert re.search(r"#secNav \{[^}]*display:none", html), "нет базового скрытия"
-    mobile = re.findall(r"@media \(max-width:800px\) \{.*?\n  \}", html, re.S)
-    assert mobile and any("#secNav" in b and "display:flex" in b for b in mobile), \
-        "mobile-блок не показывает #secNav"
+    for view in ("overview", "presets", "diagnostics", "system", "settings"):
+        assert f'"{view}"' in html or f"'{view}'" in html
+    route = _ui_fn(html, "parseRoute")
+    assert "#preset=" in route
+    legacy = re.search(r"const LEGACY_VIEWS = \{[^}]+\}", html, re.S).group(0)
+    for anchor, view in (("#sec-overview", "overview"), ("#sec-diag", "diagnostics"),
+                         ("#sec-system", "system"), ("#sec-settings", "settings")):
+        assert f"'{anchor}':'{view}'" in legacy
+    assert "addEventListener('hashchange'" in html
+    assert "addEventListener('popstate'" in html
+
+
+def test_hash_navigation_uses_dirty_guard(app):
+    html = _ui_all()
+    nav = _ui_fn(html, "navigate")
+    assert "maybeDiscard()" in nav
+    assert "acceptedHash" in nav
+    assert "history.replaceState" in nav
+    sync = _ui_fn(html, "syncRoute")
+    assert "route.preset" in sync
+    assert "closeEditor" in sync or "closeEditor: true" in sync
+
+
+def test_route_events_are_coalesced(app):
+    html = _ui_all()
+    queue = _ui_fn(html, "queueSyncRoute")
+    assert "routeBusy" in queue
+    assert "queuedRouteHash" in queue
+    assert "queued === location.hash" in queue
+    assert "addEventListener('hashchange', queueSyncRoute)" in html
+    assert "addEventListener('popstate', queueSyncRoute)" in html
+
+
+def test_view_navigation_manages_focus_and_aria_current(app):
+    html = _ui_all()
+    assert html.count('data-view-title tabindex="-1"') == 5
+    nav = _ui_fn(html, "navigate")
+    assert "aria-current" in nav and "page" in nav
+    assert ".hidden" in nav
+    assert ".focus(" in nav
+
+
+def test_editor_stays_in_presets_view_without_diagnostics(app):
+    html = _ui_html()
+    presets = re.search(r'<section[^>]*data-view-panel="presets"[\s\S]*?</section>', html)
+    diag = re.search(r'<section[^>]*data-view-panel="diagnostics"[\s\S]*?</section>', html)
+    assert presets and 'id="editorBlock"' in presets.group(0)
+    assert 'id="log"' not in presets.group(0)
+    assert diag and 'id="log"' in diag.group(0)
+    assert 'id="editorBlock"' not in diag.group(0)
+    html_all = _ui_all()
+    assert "syncRoute();" in html_all
+    assert "selectPreset(route.preset, true)" in _ui_fn(html_all, "syncRoute")
 
 
 def test_icons_are_inline_svg_set(app):
@@ -1599,7 +1650,8 @@ def test_editor_state_chip(app):
 
 def test_ops_card_renamed_to_system(app):
     html = _ui_all()
-    assert "<h2>Система</h2>" in html, "ops-карточка не названа «Система»"
+    system = re.search(r'<section[^>]*data-view-panel="system"[\s\S]*?</section>', html)
+    assert system and '>Система</h2>' in system.group(0)
     assert "<h2>Обслуживание</h2>" not in html, "старый заголовок остался"
 
 

@@ -86,17 +86,14 @@
     0%, 100% { transform:scale(1); opacity:1; }
     50% { transform:scale(1.35); opacity:.55; }
   }
-  main { display:grid; grid-template-columns: 288px minmax(0,1fr) 320px;
-         grid-template-areas: "aside main ops"; gap:var(--sp-5);
-         padding:var(--sp-5) max(var(--sp-5), calc((100% - 1340px)/2)); }
-  /* средние экраны: как раньше 2 колонки, «Обслуживание» — под левой.
-     minmax(0,·): 1fr-трек иначе берёт min-content строки пресета и рвёт
-     вьюпорт (grid blowout) */
-  @media (max-width:1239px) and (min-width:801px) {
-    main { grid-template-columns: 288px minmax(0,1fr); grid-template-areas: "aside main" "ops main"; }
+  main { display:block; max-width:1200px; padding:var(--sp-5); }
+  .view-panel { min-width:0; }
+  @media (min-width:1024px) {
+    header, main, #rtBanner { margin-left:216px; }
+    header h1 { display:none; }
   }
-  @media (max-width:800px) { /* телефон: одна колонка, сверху главное */
-    main { grid-template-columns: minmax(0,1fr); grid-template-areas: "aside" "main" "ops"; padding:14px; }
+  @media (max-width:800px) {
+    main { padding:14px; }
   }
   .card { background:var(--card); border:1px solid var(--border); border-radius:var(--r-l);
           padding:var(--sp-4); box-shadow:var(--shadow-1); }
@@ -318,8 +315,16 @@
      а пользователь видит toast (двойной вывод был бы шумным). */
   .sr-only { position:absolute; width:1px; height:1px; margin:-1px; overflow:hidden;
              clip:rect(0 0 0 0); white-space:nowrap; }
-  /* Мобильная навигация по 4 группам IA (UX-04): desktop скрыта */
-  #secNav { display:none; }
+  /* Пять представлений: sidebar на desktop, sticky-лента на меньших экранах. */
+  #secNav { display:flex; gap:var(--sp-1); padding:var(--sp-1) 14px; overflow-x:auto;
+            background:var(--hdr-blur); border-bottom:1px solid var(--border); }
+  #secNav .nav-brand { display:none; }
+  #secNav a { display:flex; align-items:center; flex:none; min-height:44px;
+              padding:8px 10px; border-radius:999px;
+              font-size:var(--fs-13); font-weight:600; text-decoration:none;
+              color:var(--mut); }
+  #secNav a:hover { color:var(--fg); background:var(--hov); }
+  #secNav a[aria-current="page"] { color:var(--acc); background:var(--acc-tint); }
   section[id] { scroll-margin-top:64px; }
   /* чип состояния редактора: активен / изменено / сохранено (UX-04) */
   .edstate { font-size:var(--fs-11); font-weight:400; color:var(--mut);
@@ -351,28 +356,26 @@
        кликабельной/тапабельной целью */
     .toast-x { min-height:0; min-width:0; }
   }
-  /* sticky-табы групп под шапкой — только на телефоне. Высоты берутся из
-     переменных: JS меряет реальную шапку (--hdr-h), --nav-h — высота табов. */
-  @media (max-width:800px) {
+  @media (min-width:1024px) {
+    #secNav { position:fixed; inset:0 auto 0 0; width:216px; z-index:var(--z-nav);
+              flex-direction:column; padding:var(--sp-5) 14px;
+              background:var(--card); border-right:1px solid var(--border); border-bottom:0; }
+    #secNav .nav-brand { display:flex; align-items:center; gap:10px; margin:0 8px var(--sp-6);
+                         font-size:var(--fs-16); font-weight:700; }
+    #secNav a { border-radius:var(--r-s); }
+  }
+  /* sticky-навигация под шапкой на планшете и телефоне. */
+  @media (max-width:1023px) {
     :root { --nav-h:53px; }
     #status { font-size:12px; }
-    #secNav { display:flex; position:sticky; top:var(--hdr-h); z-index:var(--z-nav);
-              gap:var(--sp-1); padding:var(--sp-1) 14px; overflow-x:auto;
-              background:var(--hdr-blur); backdrop-filter:blur(8px);
-              -webkit-backdrop-filter:blur(8px);
-              border-bottom:1px solid var(--border); }
-    #secNav a { display:flex; align-items:center; flex:none; min-height:44px;
-                padding:8px 10px; border-radius:999px;
-                font-size:var(--fs-13); font-weight:600; text-decoration:none;
-                color:var(--mut); }
-    #secNav a:hover { color:var(--fg); background:var(--hov); }
-    /* #sec-diag/#sec-settings — h2, а не <section>: селектор по id покрывает
-       все четыре якоря, иначе два из них уезжали под sticky-табы. */
+    #secNav { position:sticky; top:var(--hdr-h); z-index:var(--z-nav);
+              backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(8px); }
     section[id], h2[id^="sec-"], #editorTitle { scroll-margin-top:calc(var(--hdr-h) + var(--nav-h) + 8px); }
-    /* цели 44px: крест редактора и импорт URI — самые мелкие кнопки */
+  }
+  @media (max-width:800px) {
+    #secNav a { min-height:44px; }
     #btnCloseEditor { min-width:44px; }
     #btnQuickUri { min-width:44px; }
-    /* поля: чекбоксы/радио — исключения, у них своя геометрия */
     input:not([type="checkbox"]):not([type="radio"]), textarea, select { min-height:44px; }
   }
   /* Баннер сломанного рантайма: панель работает, но не переживёт рестарт
@@ -397,5 +400,8 @@
   @media (max-width:800px) {
     #rtBanner { margin:14px 14px 0; }
     .rt-actions { grid-template-columns:1fr; }
+  }
+  @media (min-width:1024px) {
+    #rtBanner { margin-left:calc(216px + var(--sp-5)); }
   }
   @media (prefers-reduced-motion: no-preference) { html { scroll-behavior:smooth; } }

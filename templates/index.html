@@ -28,10 +28,12 @@
   <span id="status" aria-live="polite">…</span>
 </header>
 <nav id="secNav" aria-label="Разделы панели">
-  <a href="#sec-overview">Обзор</a>
-  <a href="#sec-diag">Диагностика</a>
-  <a href="#sec-system">Система</a>
-  <a href="#sec-settings">Настройки</a>
+  <div class="nav-brand"><span class="logo" aria-hidden="true">N</span>NaivePanel</div>
+  <a href="#overview" data-view="overview">Обзор</a>
+  <a href="#presets" data-view="presets">Пресеты</a>
+  <a href="#diagnostics" data-view="diagnostics">Диагностика</a>
+  <a href="#system" data-view="system">Система</a>
+  <a href="#settings" data-view="settings">Настройки</a>
 </nav>
 <!-- Сломанный рантайм (Entware сменил Python и т.п.): панель работает кодом из
      памяти, но не переживёт рестарт. role=alert появляется только в этом
@@ -50,8 +52,8 @@
   </div>
 </div>
 <main>
-  <section class="card" id="sec-overview" style="grid-area:aside">
-    <h2>Обзор</h2>
+  <section class="card view-panel" id="sec-overview" data-view-panel="overview">
+    <h2 data-view-title tabindex="-1">Обзор</h2>
     <div class="svcinfo" id="svcinfo"></div>
     <div id="e2eSpark" class="spark" hidden></div>
     <div class="svcbtns">
@@ -64,6 +66,10 @@
               title="Реальный запрос через listen-порт активного пресета: туннель до echo-сервера и exit-IP. TCP-пинг upstream есть в редакторе">Проверить прокси</button>
     </div>
     <div id="e2eInfo" style="font-size:12px;color:var(--mut);margin-top:8px">проверка: ещё не выполнялась</div>
+  </section>
+
+  <section class="card view-panel" id="sec-presets" data-view-panel="presets" hidden>
+    <h2 data-view-title tabindex="-1">Пресеты и фейловер</h2>
     <h2 class="sect">Пресеты</h2>
     <input id="search" placeholder="Поиск пресета — /" aria-label="Поиск пресета"
            autocomplete="off" spellcheck="false">
@@ -105,9 +111,7 @@
         возвращать на основной
       </label>
     </div>
-  </section>
-
-  <section class="card no-editor" id="mainCard" style="grid-area:main">
+  <div class="no-editor" id="mainCard">
     <div id="editorEmpty" class="edempty" hidden>
       <span>Пресет не выбран — выберите в списке.</span>
       <button type="button" class="ghost" data-action="newPreset">Создать пресет</button>
@@ -182,9 +186,11 @@
       </div>
       </form>
     </div>
-    <div id="msg" class="sr-only" aria-live="polite"></div>
+  </div>
+  </section>
 
-    <h2 class="sect" id="sec-diag">Диагностика</h2>
+  <section class="card view-panel" id="sec-diag" data-view-panel="diagnostics" hidden>
+    <h2 data-view-title tabindex="-1">Диагностика</h2>
     <div class="actions" style="margin-top:0;margin-bottom:10px" role="group" aria-label="Источник лога">
       <button class="ghost iconbtn" id="btnSrcProxy" data-action="logSrc" data-arg="proxy"
               aria-pressed="true" title="naiveproxy.log — вывод прокси">прокси</button>
@@ -202,8 +208,8 @@
     </div>
   </section>
 
-  <section class="card" id="sec-system" style="grid-area:ops">
-    <h2>Система</h2>
+  <section class="card view-panel" id="sec-system" data-view-panel="system" hidden>
+    <h2 data-view-title tabindex="-1">Система</h2>
     <h2 class="sect">Бинарник naive</h2>
     <div id="nvInfo" style="font-size:12px;color:var(--mut);margin-top:10px">бинарник: проверка…</div>
     <div class="actions" style="margin-top:8px">
@@ -231,7 +237,10 @@
       <button data-action="sshRestart" id="btnSshRestart" disabled
               title="Перезапустить SSH-сервер роутера (dropbear из Entware). Текущие SSH-сессии, включая туннель к панели, оборвутся">Перезапустить SSH</button>
     </div>
-    <h2 class="sect" id="sec-settings">Настройки</h2>
+  </section>
+
+  <section class="card view-panel" id="sec-settings" data-view-panel="settings" hidden>
+    <h2 data-view-title tabindex="-1">Настройки</h2>
     <div class="actions" style="margin-top:10px">
       <button class="ghost danger" data-action="pwOpen" id="btnPwChange" hidden
               title="Сменить пароль текущего администратора (без SSH)">Сменить пароль…</button>
@@ -257,6 +266,7 @@
     </form>
   </section>
 </main>
+<div id="msg" class="sr-only" aria-live="polite"></div>
 <dialog id="confirmDlg" aria-labelledby="confirmMsg">
   <p id="confirmMsg"></p>
   <form method="dialog" class="dlg-actions">

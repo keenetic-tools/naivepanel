@@ -181,8 +181,93 @@ syncHeaderHeight();
 if (window.ResizeObserver) new ResizeObserver(syncHeaderHeight).observe(HEADER);
 else window.addEventListener('resize', syncHeaderHeight);
 
+const VIEWS = ['overview', 'presets', 'diagnostics', 'system', 'settings'];
+const LEGACY_VIEWS = {
+  '#sec-overview':'overview', '#sec-diag':'diagnostics',
+  '#sec-system':'system', '#sec-settings':'settings',
+};
+let activeView = 'overview';
+let acceptedHash = location.hash || '#overview';
+let navSeq = 0;
+
+function parseRoute(hash) {
+  if (hash.startsWith('#preset=')) {
+    const raw = hash.slice('#preset='.length);
+    try { return {view:'presets', preset:decodeURIComponent(raw)}; }
+    catch (e) { return {view:'presets', preset:raw}; }
+  }
+  const name = hash.slice(1);
+  return {view:LEGACY_VIEWS[hash] || (VIEWS.includes(name) ? name : 'overview'), preset:null};
+}
+
 function setHash(name) {
-  history.replaceState(null, '', name ? '#preset='+encodeURIComponent(name) : location.pathname);
+  acceptedHash = name ? '#preset='+encodeURIComponent(name) : '#presets';
+  history.replaceState(null, '', acceptedHash);
+}
+
+async function navigate(view, {focus = true, closeEditor = false, preserveHash = false} = {}) {
+  if (!VIEWS.includes(view)) view = 'overview';
+  const seq = ++navSeq;
+  if (closeEditor && isEditorOpen()) {
+    if (!(await maybeDiscard())) {
+      history.replaceState(null, '', acceptedHash);
+      return false;
+    }
+    if (seq !== navSeq) return false;
+    hideEditor();
+  }
+  if (seq !== navSeq) return false;
+  activeView = view;
+  document.querySelectorAll('[data-view-panel]').forEach(panel => {
+    panel.hidden = panel.dataset.viewPanel !== view;
+  });
+  document.querySelectorAll('#secNav a[data-view]').forEach(link => {
+    if (link.dataset.view === view) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
+  });
+  if (!preserveHash) {
+    acceptedHash = '#' + view;
+    history.replaceState(null, '', acceptedHash);
+  }
+  if (focus) {
+    const title = document.querySelector('[data-view-panel="' + view + '"] [data-view-title]');
+    if (title) title.focus({preventScroll:true});
+    window.scrollTo(0, 0);
+  }
+  return true;
+}
+
+async function syncRoute() {
+  const requestedHash = location.hash;
+  const route = parseRoute(requestedHash);
+  const ok = await navigate(route.view, {
+    focus:false, closeEditor:!route.preset, preserveHash:!!route.preset,
+  });
+  if (!ok || requestedHash !== location.hash) return;
+  if (route.preset) await selectPreset(route.preset, true);
+  else {
+    acceptedHash = '#' + route.view;
+    history.replaceState(null, '', acceptedHash);
+  }
+}
+
+let routeBusy = false;
+let queuedRouteHash = null;
+async function queueSyncRoute() {
+  const hash = location.hash;
+  if (routeBusy) {
+    queuedRouteHash = hash;
+    return;
+  }
+  routeBusy = true;
+  try { await syncRoute(); }
+  finally {
+    routeBusy = false;
+    const queued = queuedRouteHash;
+    queuedRouteHash = null;
+    // popstate + hashchange для одного перехода не запускают второй dirty-guard.
+    if (queued && queued !== hash && queued === location.hash) queueSyncRoute();
+  }
 }
 
 function askConfirm(message, opts = {}) {
@@ -941,8 +1026,12 @@ function syncEditorChrome() {
   $('mainCard').classList.toggle('no-editor', !isEditorOpen());
 }
 
-async function selectPreset(name) {
-  if (name !== current && !(await maybeDiscard())) return;
+async function selectPreset(name, fromRoute = false) {
+  if (!fromRoute && !(await navigate('presets', {focus:false}))) return;
+  if (name !== current && !(await maybeDiscard())) {
+    if (fromRoute) history.replaceState(null, '', acceptedHash);
+    return;
+  }
   const seq = ++selectSeq;
   try {
     const cfg = await jget('/api/configs/'+encodeURIComponent(name));
@@ -2425,6 +2514,17 @@ $('foAuto').addEventListener('change', (e) => {
   foSaveState(foEnabled, foChainArr, e.target.checked);
 });
 
+$('secNav').addEventListener('click', (e) => {
+  const link = e.target.closest('a[data-view]');
+  if (!link) return;
+  e.preventDefault();
+  const hash = '#' + link.dataset.view;
+  if (location.hash === hash) syncRoute();
+  else location.hash = hash;
+});
+window.addEventListener('hashchange', queueSyncRoute);
+window.addEventListener('popstate', queueSyncRoute);
+
 renderLogSrc();
 refreshAll();
 // Тихий авто-check после первичной загрузки: если есть обновление — бейдж,
@@ -2435,5 +2535,4 @@ setTimeout(() => checkNaive(false), 2500);
 // Сводка бэкапов для строки «откат: …» — тоже тихо
 setTimeout(() => loadRollback(), 3500);
 setTimeout(loadNotify, 1000);
-const hashMatch = location.hash.match(/^#preset=(.+)$/);
-if (hashMatch) selectPreset(decodeURIComponent(hashMatch[1]));
+syncRoute();
