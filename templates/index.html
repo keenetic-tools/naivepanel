@@ -78,47 +78,53 @@
   </section>
 
   <section class="card view-panel" id="sec-presets" data-view-panel="presets" hidden>
-    <div class="view-header"><h2 data-view-title tabindex="-1">Пресеты и фейловер</h2></div>
-    <h2 class="sect">Пресеты</h2>
-    <input id="search" placeholder="Поиск пресета — /" aria-label="Поиск пресета"
-           autocomplete="off" spellcheck="false">
-    <div style="display:flex;gap:6px;margin-top:6px;margin-bottom:10px">
-      <input id="quickUri" placeholder="Строка подключения — https://user:pass@host"
-             aria-label="Импорт пресета одной строкой" autocomplete="off" spellcheck="false"
-             style="flex:1;min-width:0">
-      <button type="button" class="ghost" data-action="quickImport" id="btnQuickUri"
-              title="Разложить URI по полям редактора: имя, upstream, username, пароль (https; http/quic остаются в upstream целиком)">→</button>
+    <div class="view-header presets-header">
+      <h2 data-view-title tabindex="-1">Пресеты и фейловер</h2>
+      <button data-action="newPreset" id="btnNewPreset">+ Новый</button>
     </div>
+    <div class="preset-toolbar">
+      <input id="search" placeholder="Поиск пресета — /" aria-label="Поиск пресета"
+             autocomplete="off" spellcheck="false">
+      <div class="quick-uri">
+        <input id="quickUri" placeholder="Строка подключения — https://user:pass@host"
+               aria-label="Импорт пресета одной строкой" autocomplete="off" spellcheck="false">
+        <button type="button" class="ghost" data-action="quickImport" id="btnQuickUri"
+                title="Разложить URI по полям редактора: имя, upstream, username, пароль (https; http/quic остаются в upstream целиком)">→</button>
+      </div>
+    </div>
+    <div id="reorderHint" class="reorder-hint" role="status" hidden>Очистите поиск, чтобы менять порядок</div>
     <ul class="presets" id="presets" aria-busy="true">
       <li class="skel"></li><li class="skel"></li><li class="skel"></li>
     </ul>
     <!-- importFile вне .actions: скрытый input — ребёнок группы, он сбивает
          подсчёт nth-child в spanning-правиле нечётного хвоста -->
     <input type="file" id="importFile" accept=".json,application/json" style="display:none" aria-hidden="true" tabindex="-1">
-    <div class="actions" style="margin-top:10px">
-      <button class="ghost" data-action="newPreset">+ Новый</button>
+    <div class="actions secondary-actions" style="margin-top:10px">
       <a class="btn" id="btnExport" href="/api/configs/export" title="Скачать все пресеты одним JSON. ВНИМАНИЕ: файл содержит пароли upstream!">Экспорт</a>
       <button class="ghost" data-action="import"
               title="Загрузить пресеты из ранее экспортированного JSON">Импорт</button>
     </div>
     <div id="foSection" hidden>
       <h2 class="sect">Фейловер <span id="foCount" class="hint"></span></h2>
-      <div id="foInfo" style="font-size:12px;color:var(--mut);margin-top:8px">фейловер: …</div>
-      <div class="actions" style="margin-top:8px">
-        <button class="ghost" data-action="foOrder" id="btnFoOrder"
-                aria-haspopup="dialog"
-                title="Изменить порядок пресетов в цепочке">Порядок</button>
+      <div id="foInfo" class="fo-info">фейловер: …</div>
+      <details id="foAdvanced" class="fo-advanced" hidden>
+        <summary>Технические детали</summary>
+        <div id="foDetail"></div>
+      </details>
+      <div class="fo-options">
+        <label class="chk">
+          <input type="checkbox" id="foEnabled" aria-label="Автофейловер включён" disabled>
+          автофейловер включён
+        </label>
+        <label class="chk">
+          <input type="checkbox" id="foAuto" aria-label="Возвращать на основной" disabled>
+          возвращать на основной
+        </label>
+      </div>
+      <div class="actions secondary-actions" style="margin-top:8px">
         <button class="ghost" data-action="foAll" id="btnFoAll"
                 title="Добавить все пресеты в цепочку (не больше 8)">Все в цепочку</button>
       </div>
-      <label class="chk" style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--mut);margin-top:10px;cursor:pointer">
-        <input type="checkbox" id="foEnabled" aria-label="Автофейловер включён" disabled>
-        автофейловер включён
-      </label>
-      <label class="chk" style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--mut);margin-top:6px;cursor:pointer">
-        <input type="checkbox" id="foAuto" aria-label="Возвращать на основной" disabled>
-        возвращать на основной
-      </label>
     </div>
   <div class="no-editor" id="mainCard">
     <div id="editorEmpty" class="edempty" hidden>
@@ -302,14 +308,6 @@
       <button type="button" class="ghost" data-action="dupClose">Отмена</button>
       <button type="submit" id="btnDup">Дублировать</button>
     </div>
-  </form>
-</dialog>
-<dialog id="foOrderDlg" aria-labelledby="foOrderTitle">
-  <p id="foOrderTitle" class="dlgtitle">Порядок цепочки</p>
-  <p class="dlgsub">При сбое панель переключается на следующий пресет сверху вниз.</p>
-  <ol id="foOrderList" class="order-list"></ol>
-  <form method="dialog" class="dlg-actions">
-    <button class="ghost" value="close">Готово</button>
   </form>
 </dialog>
 <dialog id="notesDlg" aria-labelledby="notesTitle">

@@ -563,9 +563,7 @@ function renderStatus(st) {
     if (!foBusy && changed) applyFailover(f);
     else {
       foLast = f;
-      const line = foInfoLine(f);
-      $('foInfo').textContent = line.text;
-      $('foInfo').title = line.title;
+      renderFoInfo(f);
     }
   }
   if (st.notify) {
@@ -862,9 +860,24 @@ function isActivePreset(p) {
   return activeName ? p.name === activeName : !!p.active;
 }
 
-function orderedPresets(presets) {
-  // Активный — первым: он не должен тонуть в алфавитном списке conf.d.
-  return presets.filter(isActivePreset).concat(presets.filter(p => !isActivePreset(p)));
+function groupPresets(presets, chain, query) {
+  const q = (query || '').trim().toLowerCase();
+  const matches = p => !q || (p.name + ' ' + (p.proxy || '')).toLowerCase().includes(q);
+  const byName = new Map(presets.map(p => [p.name, p]));
+  const members = new Set(chain);
+  return {
+    chain: chain.map(name => byName.get(name)).filter(p => p && matches(p)),
+    outside: presets.filter(p => !members.has(p.name) && matches(p))
+      .sort((a, b) => a.name.localeCompare(b.name)),
+  };
+}
+
+function canReorderChain() {
+  return !foBusy && foChainArr.length > 1 && !($('search').value || '').trim();
+}
+
+function announce(message) {
+  $('msg').textContent = message;
 }
 
 function captureFocus() {
@@ -882,21 +895,68 @@ function restoreFocus(f) {
   const byAction = (action) => [...document.querySelectorAll('[data-action]')]
     .find(e => e.dataset.action === action && (e.dataset.arg || '') === f.arg);
   let el = f.id ? document.getElementById(f.id) : byAction(f.action);
+  if (!el && f.action === 'foToggle') el = byAction('presetMenu');
   if (!el) return;
-  // id-captured кнопка могла сама выключиться после PUT (например «Вся
-  // цепочка» при заполнении): без этого фокус падал бы на <body>. Уводим
-  // на «Порядок», он доступен при непустой цепочке.
-  if (el.disabled && f.id) {
-    const order = document.getElementById('btnFoOrder');
-    if (order && !order.disabled && !order.hidden) el = order;
-  }
-  // на краях цепочки стрелка disabled — фокус уводим на соседнюю стрелку,
-  // иначе на кнопку цепочки: иначе после PUT фокус падал бы на <body>
+  // id-captured кнопка могла выключиться после PUT (например «Вся цепочка»
+  // при заполнении): фокус не должен падать на <body>.
+  if (el.disabled && f.id) el = $('search');
+  // На краях цепочки — противоположная стрелка той же строки, затем её меню.
   if (el.disabled && (f.action === 'foUp' || f.action === 'foDown')) {
     const other = byAction(f.action === 'foUp' ? 'foDown' : 'foUp');
-    el = (other && !other.disabled) ? other : (byAction('foToggle') || el);
+    const menu = byAction('presetMenu');
+    el = (other && !other.disabled) ? other : (menu || el);
   }
   if (el && !el.disabled && !el.hidden) el.focus();
+}
+
+function renderPresetRow(p) {
+  const idx = foChainArr.indexOf(p.name);
+  const inChain = idx >= 0;
+  const isActive = isActivePreset(p);
+  const full = !inChain && foChainArr.length >= FO_CHAIN_MAX;
+  const name = escapeHtml(p.name);
+  // Маска пароля — только для title; текст строки содержит лишь host/user/scheme.
+  const masked = String(p.proxy || '').replace(/:\/\/[^@]+@/, '://***@');
+  const badge = (full, short, title) => '<span class="badge" title="' + (title || full) + '">'
+    + '<span class="badge-full" aria-hidden="true">' + full + '</span>'
+    + '<span class="badge-short" aria-hidden="true">' + short + '</span>'
+    + '<span class="sr-only">' + full + '</span></span>';
+  const role = idx === 0
+    ? badge('основной', 'осн.', 'Основной в цепочке')
+    : (idx > 0 ? badge('резерв ' + (idx + 1), '№' + (idx + 1), 'Резерв ' + (idx + 1)) : '');
+  const activeBadge = badge('активен сейчас', 'активен', 'Активен сейчас');
+  const listen = p.listen_count > 1
+    ? '<span class="badge listen" title="Слушает ' + p.listen_count + ' адреса">×' + p.listen_count + '</span>'
+    : '';
+  const reorder = inChain
+    ? '<span class="reorder" role="group" aria-label="Порядок ' + name + '">'
+      + '<button type="button" class="ghost iconbtn reorder-btn" data-action="foUp" data-arg="' + name + '"'
+      + ' aria-label="Выше: ' + name + '" title="Выше"'
+      + (idx === 0 || !canReorderChain() ? ' disabled' : '') + '>' + IC.up + '</button>'
+      + '<button type="button" class="ghost iconbtn reorder-btn" data-action="foDown" data-arg="' + name + '"'
+      + ' aria-label="Ниже: ' + name + '" title="Ниже"'
+      + (idx === foChainArr.length - 1 || !canReorderChain() ? ' disabled' : '') + '>' + IC.down + '</button></span>'
+    : '';
+  const add = !inChain
+    ? '<button type="button" class="ghost chain-add" data-action="foToggle" data-arg="' + name + '"'
+      + (full || foBusy ? ' disabled' : '')
+      + ' title="' + (full ? 'Цепочка заполнена: ' + FO_CHAIN_MAX + '/' + FO_CHAIN_MAX : 'Добавить в конец цепочки')
+      + '">В цепочку</button>'
+    : '';
+  return '<li class="preset-row ' + (inChain ? 'in-chain' : 'outside')
+    + (isActive ? ' active' : '') + (p.name === current ? ' selected' : '')
+    + '" data-preset-name="' + name + '"' + (inChain ? ' data-chain-index="' + idx + '"' : '') + '>'
+    + reorder
+    + '<button class="sel" data-action="select" data-arg="' + name + '"'
+    + (p.name === current ? ' aria-current="true"' : '') + '>'
+    + '<span class="ptop"><span class="name" title="' + name + '">' + name + '</span>'
+    + (isActive ? activeBadge : '') + '</span>'
+    + '<span class="pmeta"><span class="proxy" title="' + escapeHtml(masked) + '">'
+    + escapeHtml(presetMeta(p)) + '</span>'
+    + '<span class="pbadges">' + role + listen + '</span></span></button>'
+    + add
+    + '<button class="kebab" type="button" data-action="presetMenu" data-arg="' + name + '"'
+    + ' aria-label="Действия с ' + name + '" aria-haspopup="dialog">' + IC.more + '</button></li>';
 }
 
 function renderPresets(presets) {
@@ -905,13 +965,14 @@ function renderPresets(presets) {
   syncEditorChrome();
   // Счётчик цепочки зависит и от списка: после восстановления связи
   // refreshPresets не трогает renderFailover, и «N из 0» залипал бы.
-  $('foCount').textContent = foChainArr.length + ' из ' + presets.length;
+  $('foCount').textContent = foChainArr.length + ' из ' + presets.length
+    + (foChainArr.length >= FO_CHAIN_MAX ? ' · лимит ' + FO_CHAIN_MAX : '');
   setEditorState(); // activeName приходит из статуса — чип должен поспевать
-  const ordered = orderedPresets(presets);
   const q = ($('search').value || '').trim().toLowerCase();
-  const shown = q ? ordered.filter(p =>
-    (p.name + ' ' + (p.proxy || '')).toLowerCase().includes(q)) : ordered;
-  const ul = $('presets'); ul.setAttribute('aria-busy','false'); ul.innerHTML = '';
+  const groups = groupPresets(presets, foChainArr, q);
+  $('reorderHint').hidden = !q;
+  const ul = $('presets');
+  ul.setAttribute('aria-busy', 'false');
 
   if (!presets.length) {
     ul.innerHTML = '<li class="empty" aria-live="polite">' + IC.empty + '<b>Пресетов пока нет</b>'
@@ -919,38 +980,34 @@ function renderPresets(presets) {
       + '<button type="button" class="ghost" data-action="focusQuick">Вставить ссылку</button></li>';
     return;
   }
-  if (!shown.length) {
+  if (q && !groups.chain.length && !groups.outside.length) {
     ul.innerHTML = '<li class="empty" aria-live="polite">' + IC.search + '<b>Ничего не найдено</b>'
       + '<span class="hint">Попробуйте другое слово или очистите поиск</span></li>';
     return;
   }
 
-  for (const p of shown) {
-    const li = document.createElement('li');
-    const isActive = isActivePreset(p);
-    li.className = (isActive ? 'active' : '') + (p.name === current ? ' selected' : '');
-    // маска пароля — только для title: вторая строка показывает host:port
-    const masked = p.proxy.replace(/:\/\/[^@]+@/, '://***@');
-    const idx = foChainArr.indexOf(p.name);
-    const role = idx === 0
-      ? '<span class="badge" title="Основной в цепочке">осн.</span>'
-      : (idx > 0 ? '<span class="badge" title="Резерв ' + (idx + 1) + '">№' + (idx + 1) + '</span>' : '');
-    const listen = p.listen_count > 1
-      ? '<span class="badge listen" title="Слушает ' + p.listen_count + ' адреса">×' + p.listen_count + '</span>'
-      : '';
-    const name = escapeHtml(p.name);
-    li.innerHTML = '<button class="sel" data-action="select" data-arg="' + name + '"'
-      + (p.name === current ? ' aria-current="true"' : '') + '>'
-      + '<span class="ptop"><span class="name" title="' + name + '">' + name + '</span>'
-      + (isActive ? '<span class="badge">активен</span>' : '') + '</span>'
-      + '<span class="pmeta"><span class="proxy" title="' + escapeHtml(masked) + '">'
-      + escapeHtml(presetMeta(p)) + '</span>'
-      + '<span class="pbadges">' + role + listen + '</span></span>'
-      + '</button>'
-      + '<button class="kebab" type="button" data-action="presetMenu" data-arg="' + name + '"'
-      + ' aria-label="Действия с ' + name + '" aria-haspopup="dialog">' + IC.more + '</button>';
-    ul.appendChild(li);
+  const heading = (title, hint) => '<li class="preset-group"><h3>' + title
+    + (hint ? '<span>' + hint + '</span>' : '') + '</h3></li>';
+  const parts = [];
+  const primary = groups.chain.find(p => foChainArr.indexOf(p.name) === 0);
+  const reserves = groups.chain.filter(p => foChainArr.indexOf(p.name) > 0);
+  if (primary) {
+    parts.push(heading('Основной в цепочке'));
+    parts.push(renderPresetRow(primary));
   }
+  if (reserves.length) {
+    parts.push(heading('Резервные', 'переключение сверху вниз'));
+    parts.push(...reserves.map(renderPresetRow));
+  }
+  if (!q && !foChainArr.length) {
+    parts.push('<li class="group-empty">Цепочка пуста — добавьте пресет через «В цепочку».</li>');
+  }
+  if (!q || groups.outside.length) {
+    parts.push(heading('Вне цепочки'));
+    if (groups.outside.length) parts.push(...groups.outside.map(renderPresetRow));
+    else parts.push('<li class="group-empty">Все пресеты уже в цепочке</li>');
+  }
+  ul.innerHTML = parts.join('');
 }
 
 // Меню действий строки: единственное место, где живут активация, цепочка,
@@ -965,14 +1022,16 @@ function openPresetMenu(name) {
   const n = escapeHtml(name);
   const acts = [];
   $('pmTitle').textContent = name;
-  $('pmMeta').textContent = presetMeta(p) + (isActive ? ' · активен' : '');
+  $('pmMeta').textContent = presetMeta(p) + (isActive ? ' · активен сейчас' : '');
   if (!isActive)
     acts.push('<button type="button" class="ghost" data-action="activate" data-arg="' + n + '">Сделать активным</button>');
   if (inChain)
-    acts.push('<button type="button" class="ghost" data-action="foToggle" data-arg="' + n + '">Убрать из цепочки</button>');
+    acts.push('<button type="button" class="ghost" data-action="foToggle" data-arg="' + n + '"'
+      + (foBusy ? ' disabled' : '') + '>Убрать из цепочки</button>');
   else
     acts.push('<button type="button" class="ghost" data-action="foToggle" data-arg="' + n + '"'
-      + (full ? ' disabled title="Цепочка заполнена"' : '') + '>Добавить в цепочку</button>');
+      + (full || foBusy ? ' disabled' : '') + (full ? ' title="Цепочка заполнена"' : '')
+      + '>Добавить в цепочку</button>');
   acts.push('<button type="button" class="ghost" data-action="duplicate" data-arg="' + n + '">Дублировать</button>');
   if (!isActive)
     acts.push('<button type="button" class="danger" data-action="del" data-arg="' + n + '">Удалить</button>');
@@ -1386,11 +1445,9 @@ function fmtSpan(s) {
   return m ? m+'м' : '<1м';
 }
 
-// Фейловер: цепочка «основной → запасные» — состав из меню «⋯» строки
-// пресета, порядок — диалогом «Порядок». Каждое изменение сразу уходит PUT
-// /api/failover: без черновиков и кнопки «Сохранить». Монитор панели делает
-// E2E-проверку активного пресета и после порога неудач подряд переключает
-// на следующий; назад, на основной — только вручную или авто-возвратом.
+// Фейловер: состав и порядок редактируются прямо в едином списке пресетов.
+// Каждое изменение сразу уходит PUT /api/failover, без черновиков. «Основной»
+// — chain[0]; «активен сейчас» — независимое состояние из /api/status.
 let foChainArr = [];       // эффективная цепочка с сервера
 let foEnabled = false;     // фейловер включён
 let foAutoReturn = false;  // авто-возврат
@@ -1418,62 +1475,75 @@ async function loadFailover() {
   catch (e) { /* transient */ }
 }
 
-// Строкa статуса фейловера как чистая функция: её же дёргает 3-секундный
-// поллинг из renderStatus — после АВТОпереключения цифры (актив N/M, fails,
-// ok, переключений) должны оживать без перезагрузки страницы.
+// Основная строка не повторяет имена всей цепочки; счётчики — в <details>.
 function foInfoLine(d) {
   const chain = d.chain || [];
+  const detail = [];
   let t;
   if (!d.monitor) t = 'монитор выключен в panel.conf';
   else if (!chain.length) t = 'выкл, цепочка пуста';
-  else if (!d.enabled) t = 'выкл, цепочка: ' + chain.join(' → ');
+  else if (!d.enabled) t = 'выкл · пресетов в цепочке: ' + chain.length;
   else {
-    t = 'вкл, цепочка: ' + chain.join(' → ');
+    t = 'вкл · пресетов в цепочке: ' + chain.length;
     if (d.idle) t += ' · пауза: ' + d.idle;
     else {
       if (d.active_index != null) t += ' · актив ' + (d.active_index + 1) + '/' + chain.length;
-      if (d.last_ok != null) t += d.last_ok ? ' · ok' : ' · НЕ проходит (' + d.fails + '/' + d.threshold + ')';
+      if (d.last_ok != null) {
+        t += ' · последняя проверка: ' + (d.last_ok
+          ? 'успешно' : 'сбой (' + d.fails + '/' + d.threshold + ')');
+      }
     }
-    if (d.probing_fast && d.last_ok === false) t += ' · частые проверки';
-    if (d.switches) t += ' · переключений: ' + d.switches;
+    if (d.probing_fast && d.last_ok === false) detail.push('частые проверки');
+    if (d.switches) detail.push('переключений: ' + d.switches);
     if (d.auto_return) {
-      if (d.return_watch) t += ' · ждём возврата: ' + d.return_watch.name + ' ' + d.return_watch.streak + '/' + d.return_watch.need;
-      if (d.returns) t += ' · возвратов: ' + d.returns;
+      if (d.return_watch) {
+        detail.push('ждём возврата: ' + d.return_watch.name + ' '
+          + d.return_watch.streak + '/' + d.return_watch.need);
+      }
+      if (d.returns) detail.push('возвратов: ' + d.returns);
     }
-    if (activeName && !chain.includes(activeName))
-      t += ' · активный вне цепочки';
   }
+  if (activeName && !chain.includes(activeName)) t += ' · активный вне цепочки';
+  if (d.last_error) detail.push('последняя ошибка: ' + d.last_error);
   return {text: 'фейловер: ' + t,
-          title: d.last_error ? String(d.last_error) : ''};
+          title: d.last_error ? String(d.last_error) : '',
+          detail: detail.join(' · ')};
+}
+
+function renderFoInfo(d) {
+  const line = foInfoLine(d);
+  $('foInfo').textContent = line.text;
+  $('foInfo').title = line.title;
+  $('foDetail').textContent = line.detail;
+  $('foAdvanced').hidden = !line.detail;
 }
 
 function renderFailover(d) {
   d = d || {chain: [], enabled: false, auto_return: false, monitor: true};
   const chain = d.chain || [];
-  $('foCount').textContent = chain.length + ' из ' + lastPresets.length;
-  const line = foInfoLine(d);
-  $('foInfo').textContent = line.text;
-  $('foInfo').title = line.title;
+  $('foCount').textContent = chain.length + ' из ' + lastPresets.length
+    + (chain.length >= FO_CHAIN_MAX ? ' · лимит ' + FO_CHAIN_MAX : '');
+  renderFoInfo(d);
   $('foEnabled').disabled = !d.monitor || foBusy || !chain.length;
   if (!foBusy) $('foEnabled').checked = !!d.enabled;
   $('foAuto').disabled = !d.enabled || !chain.length || foBusy;
   if (!foBusy) $('foAuto').checked = !!d.auto_return;
-  const order = $('btnFoOrder');
-  order.disabled = foBusy || !chain.length;
   $('btnFoAll').disabled = foBusy
     || chain.length >= FO_CHAIN_MAX
     || !lastPresets.some(p => !chain.includes(p.name));
 }
 
 async function foSaveState(enabled, chain, auto) {
-  if (foBusy) return;
+  if (foBusy) return false;
   const focus = captureFocus();
+  let saved = false;
   foBusy = true;
   renderFailover(foLast);
   renderPresets(lastPresets);
   try {
     applyFailover(await jput('/api/failover',
       {enabled: enabled, chain: chain, auto_return: auto}));
+    saved = true;
   } catch (e) {
     flash(e.message, false);
     foBusy = false;  // иначе loadFailover() ниже выйдет по своему guard'у
@@ -1482,9 +1552,9 @@ async function foSaveState(enabled, chain, auto) {
     foBusy = false;
     renderFailover(foLast);
     renderPresets(lastPresets);
-    if ($('foOrderDlg').open) renderFoOrder();
     restoreFocus(focus);
   }
+  return saved;
 }
 
 async function foToggle(name) {
@@ -1506,13 +1576,22 @@ async function foToggle(name) {
   await foSaveState(enabled, chain, enabled ? foAutoReturn : false);
 }
 
-async function foMove(name, dir) {
-  if (foBusy) return;
-  const i = foChainArr.indexOf(name), j = i + dir;
-  if (i < 0 || j < 0 || j >= foChainArr.length) return;
+async function foMoveTo(name, targetIndex) {
+  if (!canReorderChain()) return false;
+  const i = foChainArr.indexOf(name);
+  if (i < 0 || targetIndex < 0 || targetIndex >= foChainArr.length || i === targetIndex) return false;
   const chain = foChainArr.slice();
-  [chain[i], chain[j]] = [chain[j], chain[i]];
-  await foSaveState(foEnabled, chain, foEnabled ? foAutoReturn : false);
+  chain.splice(i, 1);
+  chain.splice(targetIndex, 0, name);
+  const saved = await foSaveState(foEnabled, chain, foEnabled ? foAutoReturn : false);
+  if (saved) announce(name + ': позиция ' + (targetIndex + 1));
+  return saved;
+}
+
+async function foMove(name, dir) {
+  const i = foChainArr.indexOf(name);
+  if (i < 0) return false;
+  return foMoveTo(name, i + dir);
 }
 
 async function foAll() {
@@ -1525,30 +1604,6 @@ async function foAll() {
     flash('В цепочку влезли первые ' + FO_CHAIN_MAX + ' пресетов', false);
   }
   await foSaveState(foEnabled, chain, foEnabled ? foAutoReturn : false);
-}
-
-function renderFoOrder() {
-  const list = $('foOrderList');
-  if (!foChainArr.length) {
-    list.innerHTML = '<li class="empty">Цепочка пуста</li>';
-    return;
-  }
-  list.innerHTML = foChainArr.map((name, i) => '<li class="order-item">'
-    + '<span class="onum">' + (i + 1) + '</span>'
-    + '<span class="oname" title="' + escapeHtml(name) + '">' + escapeHtml(name) + '</span>'
-    + '<button type="button" class="ghost iconbtn" data-action="foUp" data-arg="' + escapeHtml(name) + '"'
-    + ' aria-label="Выше ' + escapeHtml(name) + '" title="Выше"'
-    + (i === 0 || foBusy ? ' disabled' : '') + '>' + IC.up + '</button>'
-    + '<button type="button" class="ghost iconbtn" data-action="foDown" data-arg="' + escapeHtml(name) + '"'
-    + ' aria-label="Ниже ' + escapeHtml(name) + '" title="Ниже"'
-    + (i === foChainArr.length - 1 || foBusy ? ' disabled' : '') + '>' + IC.down + '</button>'
-    + '</li>').join('');
-}
-
-function openFoOrder() {
-  if (!foChainArr.length) return;
-  renderFoOrder();
-  $('foOrderDlg').showModal();
 }
 
 function foRerender() {
@@ -2445,7 +2500,6 @@ const ACTIONS = {
   quickImport: () => quickImport(),
   copyPac: () => copyPac(),
   import: () => $('importFile').click(),
-  foOrder: () => openFoOrder(),
   foToggle: (arg) => foToggle(arg),
   foAll: () => foAll(),
   foUp: (arg) => foMove(arg, -1),

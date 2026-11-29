@@ -4671,22 +4671,187 @@ def test_failover_switch_restarts_service(client, app, monkeypatch, env):
 def test_ui_failover_lives_with_presets(app):
     html = _ui_all()
     for marker in ('id="foInfo"', 'id="foEnabled"', 'id="foAuto"',
-                   'id="foCount"', 'data-action="foOrder"',
-                   'data-action="foAll"', 'data-action="foToggle"',
+                   'id="foCount"', 'data-action="foAll"', 'data-action="foToggle"',
                    'data-action="foUp"', 'data-action="foDown"',
-                   "renderFoOrder", 'id="foOrderDlg"',
-                   "Добавить в цепочку",
-                   "FO_CHAIN_MAX", "orderedPresets",
+                   "groupPresets", "foMoveTo", "canReorderChain",
+                   "Добавить в цепочку", "FO_CHAIN_MAX",
                    "captureFocus", "restoreFocus",
                    'id="foEnabled" aria-label="Автофейловер включён" disabled',
                    'id="foAuto" aria-label="Возвращать на основной" disabled',
-                   "d.failover",
-                   "/api/failover"):
+                   "d.failover", "/api/failover"):
         assert marker in html, marker
     assert html.count('id="foInfo"') == 1
-    assert 'id="foChips"' not in html and 'id="foPick"' not in html
-    assert 'id="btnFoSave"' not in html and 'id="btnFoOff"' not in html
-    assert "saveFailover" not in html and "offFailover" not in html
+    for removed in ('id="foOrderDlg"', 'data-action="foOrder"', "renderFoOrder",
+                    'id="foChips"', 'id="foPick"', 'id="btnFoSave"',
+                    'id="btnFoOff"', "saveFailover", "offFailover"):
+        assert removed not in html, removed
+
+
+def test_presets_are_grouped_by_actual_chain_order(app, tmp_path):
+    html = _ui_all()
+    script = """
+const presets = [
+  {name:'us', active:true, proxy:'https://us.example.com'},
+  {name:'zeta', proxy:'https://zeta.example.com'},
+  {name:'home', proxy:'https://home.example.com'},
+  {name:'eu', proxy:'https://eu.example.com'},
+  {name:'alpha', proxy:'https://alpha.example.com'}
+];
+""" + _ui_fn(html, "groupPresets") + """
+const grouped = groupPresets(presets, ['home','eu','us'], '');
+console.log(JSON.stringify({
+  chain: grouped.chain.map(p => p.name),
+  outside: grouped.outside.map(p => p.name)
+}));
+"""
+    assert _ui_node(tmp_path, script) == {
+        "chain": ["home", "eu", "us"], "outside": ["alpha", "zeta"]}
+    row = _ui_fn(html, "renderPresetRow")
+    assert "data-chain-index" in row
+    assert "Основной в цепочке" in row and "активен сейчас" in row
+
+
+def test_chain_reorder_does_not_activate_or_restart(app, tmp_path):
+    html = _ui_all()
+    move = _ui_fn(html, "foMoveTo")
+    assert "/activate" not in move and "jpost" not in move and "svc(" not in move
+    script = """
+let foChainArr = ['home','eu','us'];
+let foEnabled = true, foAutoReturn = true, foBusy = false;
+const $ = () => ({value:''});
+const saves = [], notes = [];
+async function foSaveState(...args) { saves.push(args); return true; }
+function announce(message) { notes.push(message); }
+""" + _ui_fn(html, "canReorderChain") + move + """
+(async () => {
+  await foMoveTo('us', 0);
+  console.log(JSON.stringify({saves, notes}));
+})();
+"""
+    assert _ui_node(tmp_path, script) == {
+        "saves": [[True, ["us", "home", "eu"], True]],
+        "notes": ["us: позиция 1"],
+    }
+
+
+def test_order_dialog_is_replaced_by_inline_accessible_arrows(app):
+    html = _ui_all()
+    for removed in ('id="foOrderDlg"', 'id="btnFoOrder"',
+                    "renderFoOrder", "openFoOrder", "foOrder:"):
+        assert removed not in html, removed
+    row = _ui_fn(html, "renderPresetRow")
+    for marker in ("foUp", "foDown", "aria-label", "title=",
+                   "data-preset-name", "data-chain-index",
+                   "idx === 0", "idx === foChainArr.length - 1",
+                   "canReorderChain"):
+        assert marker in row, marker
+    restore = _ui_fn(html, "restoreFocus")
+    assert "btnFoOrder" not in restore and "foOrderDlg" not in restore
+    assert "presetMenu" in restore
+
+
+def test_membership_focus_falls_back_to_row_menu(app):
+    restore = _ui_fn(_ui_all(), "restoreFocus")
+    assert "if (!el && f.action === 'foToggle') el = byAction('presetMenu');" in restore
+
+
+def test_search_disables_reorder_with_explanation(app, tmp_path):
+    html = _ui_all()
+    script = """
+let foChainArr = ['home','eu'], foBusy = false, query = '';
+const $ = () => ({value:query});
+""" + _ui_fn(html, "canReorderChain") + """
+const allowed = canReorderChain();
+query = 'home';
+const filtered = canReorderChain();
+query = '';
+foBusy = true;
+const busy = canReorderChain();
+console.log(JSON.stringify([allowed, filtered, busy]));
+"""
+    assert _ui_node(tmp_path, script) == [True, False, False]
+    assert 'id="reorderHint"' in html
+    assert "Очистите поиск, чтобы менять порядок" in html
+    render = _ui_fn(html, "renderPresets")
+    assert "reorderHint" in render and "groupPresets" in render
+    row = _ui_fn(html, "renderPresetRow")
+    for action in ("select", "presetMenu", "foToggle"):
+        assert action in row
+
+
+def test_failover_status_does_not_duplicate_whole_chain(app, tmp_path):
+    html = _ui_all()
+    info = _ui_fn(html, "foInfoLine")
+    assert "chain.join(' → ')" not in info and 'chain.join(" → ")' not in info
+    script = "let activeName = 'eu';\n" + info + """
+const on = foInfoLine({
+  monitor:true, chain:['home','eu','us'], enabled:true, active_index:1,
+  last_ok:true, fails:0, threshold:3, switches:4, auto_return:true,
+  return_watch:{name:'home',streak:2,need:3}, returns:2, last_error:'old error'
+});
+const idle = foInfoLine({
+  monitor:true, chain:['home','eu'], enabled:true, idle:'ручная остановка'
+});
+const disabled = foInfoLine({monitor:false, chain:['home'], enabled:true});
+console.log(JSON.stringify({on, idle, disabled}));
+"""
+    result = _ui_node(tmp_path, script)
+    text = result["on"]["text"]
+    assert "вкл" in text and "актив 2/3" in text
+    assert "последняя проверка: успешно" in text
+    assert "home" not in text and "us" not in text
+    assert "переключений: 4" in result["on"]["detail"]
+    assert "возвратов: 2" in result["on"]["detail"]
+    assert result["on"]["title"] == "old error"
+    assert "пауза: ручная остановка" in result["idle"]["text"]
+    assert "монитор выключен" in result["disabled"]["text"]
+    render = _ui_fn(html, "renderFailover")
+    assert "!d.monitor" in render and "foEnabled" in render and "foAuto" in render
+
+
+def test_chain_empty_limit_and_active_outside_states(app, tmp_path):
+    html = _ui_all()
+    render = _ui_fn(html, "renderPresets")
+    assert "Цепочка пуста" in render
+    assert "Все пресеты уже в цепочке" in render
+    assert "лимит" in render and "FO_CHAIN_MAX" in render
+    row = _ui_fn(html, "renderPresetRow")
+    assert "foChainArr.length >= FO_CHAIN_MAX" in row
+    script = "let activeName = 'eu';\n" + _ui_fn(html, "foInfoLine") + """
+console.log(JSON.stringify(foInfoLine({
+  monitor:true, chain:['home'], enabled:false, active_index:null
+})));
+"""
+    assert "активный вне цепочки" in _ui_node(tmp_path, script)["text"]
+    toggle = _ui_fn(html, "foToggle")
+    assert "name === activeName" in toggle and "askConfirm" in toggle
+    assert "Активный пресет выйдет из цепочки" in toggle
+
+
+def test_reorder_announces_position_without_toast_noise(app, tmp_path):
+    html = _ui_all()
+    move = _ui_fn(html, "foMoveTo")
+    assert "flash(" not in move
+    script = """
+let foChainArr = ['home','eu','us'];
+let foEnabled = true, foAutoReturn = false, foBusy = false, succeed = true;
+const $ = () => ({value:''});
+const notes = [];
+async function foSaveState() { return succeed; }
+function announce(message) { notes.push(message); }
+""" + _ui_fn(html, "canReorderChain") + move + """
+(async () => {
+  await foMoveTo('us', 0);
+  succeed = false;
+  await foMoveTo('eu', 0);
+  console.log(JSON.stringify(notes));
+})();
+"""
+    assert _ui_node(tmp_path, script) == ["us: позиция 1"]
+    save = _ui_fn(html, "foSaveState")
+    assert "flash(e.message, false)" in save
+    assert "await loadFailover()" in save
+    assert "announce" not in save
 
 
 def test_ui_checkboxes_do_not_stretch(app):
@@ -7353,6 +7518,17 @@ def _ui_fn(html: str, name: str) -> str:
     return m.group(0)
 
 
+def _ui_node(tmp_path, script: str):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node недоступен — JS-поведение не проверить")
+    path = tmp_path / "ui-behavior.js"
+    path.write_text(script, encoding="utf-8")
+    result = subprocess.run([node, str(path)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
+
+
 def test_p0_api_errors_are_localized(app):
     html = _ui_html()
     assert "function ruError(" in html
@@ -7388,21 +7564,35 @@ def test_p0_api_errors_are_localized(app):
 
 def test_p0_preset_row_two_lines_and_menu(app):
     html = _ui_html()
-    body = _ui_fn(html, "renderPresets")
+    body = _ui_fn(html, "renderPresetRow")
     assert 'class="ptop"' in body
     assert 'class="pmeta"' in body
     assert 'class="kebab"' in body
     assert 'data-action="presetMenu"' in body
-    assert 'data-action="foUp"' not in body, "стрелки порядка должны жить в диалоге"
+    assert 'data-action="foUp"' in body and 'data-action="foDown"' in body
     assert 'class="acts"' not in body, "старый столбик иконок остался"
     assert "isActivePreset" in body
-    assert "orderedPresets" in body
+    assert "groupPresets" in _ui_fn(html, "renderPresets")
 
-    css = re.search(r"ul\.presets li \{[^}]*\}", html, re.S)
+    css = re.search(r"ul\.presets li\.preset-row \{[^}]*\}", html, re.S)
     assert css and "display:grid" in css.group(0)
-    assert "grid-template-columns:minmax(0,1fr) auto" in css.group(0)
+    assert "grid-template-columns:minmax(0,1fr) auto auto" in css.group(0)
+    assert re.search(r"ul\.presets li\.in-chain \{[^}]*grid-template-columns:auto minmax", html)
     for cls in (r"\.ptop", r"\.pmeta", r"\.kebab"):
         assert re.search(cls + r" \{[^}]*\}", html), cls
+
+
+def test_mobile_badges_have_compact_accessible_labels(app):
+    html = _ui_html()
+    row = _ui_fn(html, "renderPresetRow")
+    assert 'class="badge-full"' in row
+    assert 'class="badge-short"' in row
+    assert 'class="sr-only"' in row
+    css = UI_CSS.read_text(encoding="utf-8")
+    mobile = "\n".join(re.findall(
+        r"@media \(max-width:800px\) \{[\s\S]*?\n  \}", css))
+    assert re.search(r"\.badge-full\s*\{\s*display:none", mobile)
+    assert re.search(r"\.badge-short\s*\{\s*display:inline", mobile)
 
 
 def test_p0_preset_menu_has_labelled_actions(app):
@@ -7505,18 +7695,6 @@ def test_ui_listen_field_is_optional(app):
     assert "проверьте имя и сохраните" in quick
     # после разборки URI фокус — на имя, а не на необязательный listen
     assert "$('f_name').select()" in quick and "$('f_listen').focus()" not in quick
-
-
-def test_p0_failover_order_is_a_dialog(app):
-    html = _ui_html()
-    assert 'id="foOrderDlg"' in html
-    assert 'id="foOrderList"' in html
-    assert "foOrderMode" not in html, "режим порядка в строках должен быть удалён"
-    assert "renderFoOrder" in _ui_fn(html, "foSaveState")
-    order = _ui_fn(html, "renderFoOrder")
-    assert "foUp" in order and "foDown" in order
-    assert "order-item" in order
-    assert "foOrder: () => openFoOrder()" in html
 
 
 def test_p0_empty_state_layout(app):

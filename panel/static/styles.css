@@ -92,6 +92,18 @@
   h2.sect { margin-top:var(--sp-8); padding-top:var(--sp-5); border-top:1px solid var(--border); }
   .view-header { margin-bottom:var(--sp-6); }
   .view-header h2 { margin:0; font-size:var(--fs-24); line-height:1.25; letter-spacing:-.01em; }
+  .presets-header { display:flex; align-items:center; justify-content:space-between;
+                    flex-wrap:wrap; gap:var(--sp-3); }
+  .quick-uri { display:flex; gap:6px; margin-bottom:10px; }
+  .quick-uri input { flex:1; min-width:0; }
+  .reorder-hint { margin:0 0 var(--sp-2); color:var(--warn); font-size:var(--fs-12); }
+  .fo-info { margin-top:var(--sp-2); color:var(--mut); font-size:var(--fs-12); }
+  .fo-advanced { margin-top:var(--sp-2); color:var(--mut); font-size:var(--fs-12); }
+  .fo-advanced summary { cursor:pointer; }
+  #foDetail { margin-top:var(--sp-1); overflow-wrap:anywhere; }
+  .fo-options { display:flex; flex-wrap:wrap; gap:0 var(--sp-5); margin-top:var(--sp-2); }
+  .fo-options .chk { display:flex; align-items:center; gap:var(--sp-2); min-height:36px;
+                     margin-top:0; color:var(--mut); font-size:var(--fs-12); cursor:pointer; }
   .status-hero { min-width:0; padding:var(--sp-8); background:var(--surface-raised);
                  border:1px solid var(--border); border-radius:var(--r-l); box-shadow:var(--shadow-1); }
   .status-heading { display:flex; align-items:flex-end; justify-content:space-between;
@@ -131,13 +143,14 @@
   .status-metrics .metric-uptime b { font-size:var(--fs-16); }
   ul.presets { list-style:none; padding:0; margin:0; }
   #search { margin-bottom:10px; }
-  /* Строка пресета — две строки: имя+статус сверху, host/роли снизу;
-     действия спрятаны в одно меню ⋯, а не столбиком иконок. */
-  ul.presets li { border:1px solid var(--border); border-radius:var(--r-m); margin-bottom:6px;
-                  display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center;
-                  background:var(--input-bg); min-width:0;
-                  transition:border-color .14s ease, transform .14s ease, box-shadow .14s ease; }
-  ul.presets li:hover { border-color:var(--border-sel); }
+  /* Две строки имени/host; у участников слева ↑↓, у внешних — «В цепочку». */
+  ul.presets li.preset-row, ul.presets li.empty {
+    border:1px solid var(--border); border-radius:var(--r-m); margin-bottom:6px;
+    background:var(--input-bg); min-width:0; }
+  ul.presets li.preset-row { display:grid; grid-template-columns:minmax(0,1fr) auto auto;
+                             align-items:center; transition:border-color .14s ease; }
+  ul.presets li.in-chain { grid-template-columns:auto minmax(0,1fr) auto; }
+  ul.presets li.preset-row:hover { border-color:var(--border-sel); }
   ul.presets li.selected { border-color:var(--border-sel); background:var(--sel-bg); }
   /* active (запущенный) важнее selected — его зелёная рамка переопределяет */
   ul.presets li.active { border-color:var(--acc); background:var(--acc-tint); }
@@ -157,11 +170,24 @@
   ul.presets .badge { font-size:var(--fs-12); font-weight:600; padding:2px 7px; border-radius:999px;
                       background:var(--badge-bg); color:var(--acc); white-space:nowrap; }
   ul.presets .badge.listen { background:var(--mut-tint); color:var(--badge-mut); }
+  ul.presets .badge-full { display:inline; }
+  ul.presets .badge-short { display:none; }
   ul.presets .kebab { width:36px; height:36px; padding:0; margin-right:4px;
                       display:inline-flex; align-items:center; justify-content:center;
                       background:none; border:none; border-radius:8px; color:var(--mut);
                       box-shadow:none; cursor:pointer; }
   ul.presets .kebab:hover { background:var(--hov); color:var(--fg); filter:none; }
+  ul.presets .reorder { display:flex; align-items:center; margin-left:4px; }
+  ul.presets .reorder-btn { width:32px; height:36px; padding:0;
+                            display:inline-flex; align-items:center; justify-content:center; }
+  ul.presets .chain-add { margin-right:4px; white-space:nowrap; }
+  ul.presets .preset-group { margin:var(--sp-5) 0 var(--sp-2); }
+  ul.presets .preset-group:first-child { margin-top:0; }
+  ul.presets .preset-group h3 { display:flex; align-items:baseline; gap:var(--sp-2); margin:0;
+                                color:var(--mut); font-size:var(--fs-13); font-weight:600; }
+  ul.presets .preset-group h3 span { font-size:var(--fs-12); font-weight:400; }
+  ul.presets .group-empty { margin-bottom:6px; padding:var(--sp-3); border:1px dashed var(--border);
+                            border-radius:var(--r-m); color:var(--mut); font-size:var(--fs-13); }
   ul.presets .empty { display:flex; flex-direction:column; align-items:center; gap:6px;
                       text-align:center; padding:26px 12px; border-style:dashed; }
   ul.presets li.empty:hover { border-color:var(--border); transform:none; box-shadow:none; }
@@ -293,16 +319,6 @@
   .upd-log summary { padding:11px 0; color:var(--mut); cursor:pointer; font-size:var(--fs-12); }
   .upd-log pre.log { margin:var(--sp-1) 0 0; max-height:180px; }
   #updPanelLog { max-height:140px; }
-  .order-list { list-style:none; margin:12px 0 0; padding:0; display:flex;
-                flex-direction:column; gap:6px; max-height:320px; overflow:auto; }
-  .order-item { display:grid; grid-template-columns:20px minmax(0,1fr) 44px 44px;
-                align-items:center; gap:6px; padding:4px 0;
-                border-bottom:1px solid var(--border); }
-  .order-item .onum { color:var(--mut); font-size:12px; text-align:right; }
-  .order-item .oname { min-width:0; overflow:hidden; text-overflow:ellipsis;
-                       white-space:nowrap; }
-  .order-list .empty { list-style:none; text-align:center; color:var(--mut);
-                       font-size:12px; padding:12px; }
   /* Строка версии в диалоге отката */
   .rbrow { display:flex; align-items:center; gap:8px; padding:5px 6px;
            border-radius:8px; cursor:pointer; }
@@ -356,6 +372,9 @@
     /* ⋯ — единственная цель строки, поэтому строго 44×44; сама строка
        остаётся ≤72px: 9 + 21 + 18 + 2 + 9 + рамка */
     ul.presets .kebab { width:44px; height:44px; min-width:44px; min-height:44px; margin-right:0; }
+    ul.presets .reorder-btn { width:44px; height:44px; min-width:44px; min-height:44px; }
+    ul.presets .badge-full { display:none; }
+    ul.presets .badge-short { display:inline; }
     /* кликабельные подписи-чекбоксы: строка целиком — цель, но и высоту
        держим пальцеприемлемой */
     label.chk { min-height:44px; }
