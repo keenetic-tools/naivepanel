@@ -687,6 +687,264 @@ def test_put_inactive_preset_has_no_restart(client, app):
     assert r.get_json()["restart"] is None
 
 
+# --- PUT с переименованием ----------------------------------------------------
+
+
+def test_put_rename_inactive_preserves_password(client, app):
+    _create(client)
+    r = client.put("/api/configs/home", headers=CSRF, json={
+        "name": "office", "listen": "127.0.0.1:1080",
+        "upstream": "new.example.com", "username": "user", "password": ""})
+    assert r.status_code == 200
+    assert r.get_json() == {"name": "office", "previous_name": "home",
+                            "renamed": True, "updated": True, "restart": None}
+    assert not (app.CONF_D / "home.json").exists()
+    stored = json.loads((app.CONF_D / "office.json").read_text())
+    assert stored["proxy"] == "https://user:p%40ss%3Aword@new.example.com"
+    assert (app.CONF_D / "office.json").stat().st_mode & 0o777 == 0o600
+
+
+def test_rename_active_only_updates_pointer_without_restart(client, app, env):
+    stub, marker = _stub_init(env)
+    app.cfg.INIT_SCRIPT = stub
+    _create(client)
+    assert client.post("/api/configs/home/activate", headers=CSRF).status_code == 200
+    restarts_before = marker.read_text().splitlines()
+    active_before = app.ACTIVE_CONFIG.read_bytes()
+    r = client.put("/api/configs/home", headers=CSRF, json={
+        "name": "office", "listen": "127.0.0.1:1080",
+        "upstream": "proxy.example.com", "username": "user", "password": ""})
+    assert r.status_code == 200
+    assert r.get_json()["renamed"] is True
+    assert r.get_json()["restart"] is None
+    assert app._active_name() == "office"
+    assert app.ACTIVE_CONFIG.read_bytes() == active_before
+    assert marker.read_text().splitlines() == restarts_before
+    assert not (app.CONF_D / "home.json").exists()
+    assert (app.CONF_D / "office.json").exists()
+
+
+def test_rename_active_chain_member_with_config_restarts_once(client, app, env):
+    stub, marker = _stub_init(env)
+    app.cfg.INIT_SCRIPT = stub
+    for name in ("home", "backup", "third"):
+        _create(client, name=name)
+    assert client.put("/api/failover", headers=CSRF, json={
+        "enabled": True, "chain": ["home", "backup", "third"],
+        "auto_return": True}).status_code == 200
+    assert client.post("/api/configs/home/activate", headers=CSRF).status_code == 200
+    restarts_before = len(marker.read_text().splitlines())
+    r = client.put("/api/configs/home", headers=CSRF, json={
+        "name": "primary", "listen": "127.0.0.1:1081",
+        "upstream": "proxy.example.com", "username": "user", "password": ""})
+    assert r.status_code == 200
+    assert r.get_json()["restart"]["rc"] == 0
+    assert len(marker.read_text().splitlines()) == restarts_before + 1
+    assert app._active_name() == "primary"
+    assert json.loads(app.ACTIVE_CONFIG.read_text())["listen"] == \
+        "socks://127.0.0.1:1081"
+    fo = client.get("/api/failover").get_json()
+    assert fo["chain"] == ["primary", "backup", "third"]
+    assert fo["enabled"] is True and fo["auto_return"] is True
+
+
+@pytest.mark.parametrize(("target", "expected"), [
+    ("bad name", 400),
+    ("export", 400),
+    ("office", 409),
+])
+def test_rename_validation_is_non_destructive(client, app, target, expected):
+    _create(client)
+    _create(client, name="office")
+    assert client.put("/api/failover", headers=CSRF, json={
+        "enabled": True, "chain": ["home", "office"],
+        "auto_return": True}).status_code == 200
+    assert client.post("/api/configs/home/activate", headers=CSRF).status_code == 200
+    old_before = (app.CONF_D / "home.json").read_bytes()
+    office_before = (app.CONF_D / "office.json").read_bytes()
+    active_before = app.ACTIVE_CONFIG.read_bytes()
+    r = client.put("/api/configs/home", headers=CSRF, json={
+        "name": target, "listen": "127.0.0.1:1080",
+        "upstream": "proxy.example.com", "username": "user", "password": ""})
+    assert r.status_code == expected
+    assert (app.CONF_D / "home.json").read_bytes() == old_before
+    assert (app.CONF_D / "office.json").read_bytes() == office_before
+    assert app.ACTIVE_CONFIG.read_bytes() == active_before
+    assert app._active_name() == "home"
+    assert client.get("/api/failover").get_json()["chain"] == ["home", "office"]
+
+
+def test_same_name_put_response_stays_compatible(client, app):
+    _create(client)
+    r = client.put("/api/configs/home", headers=CSRF, json={
+        "name": "home", "listen": "127.0.0.1:1080",
+        "upstream": "other.example.com", "username": "user", "password": ""})
+    assert r.status_code == 200
+    assert r.get_json() == {"name": "home", "previous_name": "home",
+                            "renamed": False, "updated": True, "restart": None}
+    assert json.loads((app.CONF_D / "home.json").read_text())["proxy"] == \
+        "https://user:p%40ss%3Aword@other.example.com"
+
+
+def test_rename_write_failure_rolls_back_everything(client, app, env, monkeypatch):
+    stub, marker = _stub_init(env)
+    app.cfg.INIT_SCRIPT = stub
+    _create(client)
+    _create(client, name="backup")
+    assert client.put("/api/failover", headers=CSRF, json={
+        "enabled": True, "chain": ["home", "backup"],
+        "auto_return": True}).status_code == 200
+    assert client.post("/api/configs/home/activate", headers=CSRF).status_code == 200
+    marker.write_text("")
+    old_before = (app.CONF_D / "home.json").read_bytes()
+    fo_before = app.FAILOVER_CONF.read_bytes()
+    active_before = app.ACTIVE_CONFIG.read_bytes()
+    real_save = app.pres._save_json
+    failed = {"done": False}
+
+    def fail_failover_once(path, data):
+        if path == app.FAILOVER_CONF and not failed["done"]:
+            failed["done"] = True
+            raise OSError("disk full")
+        return real_save(path, data)
+
+    monkeypatch.setattr(app.pres, "_save_json", fail_failover_once)
+    r = client.put("/api/configs/home", headers=CSRF, json={
+        "name": "office", "listen": "127.0.0.1:1080",
+        "upstream": "proxy.example.com", "username": "user", "password": ""})
+    assert r.status_code == 500
+    assert failed["done"] is True
+    assert (app.CONF_D / "home.json").read_bytes() == old_before
+    assert not (app.CONF_D / "office.json").exists()
+    assert app.FAILOVER_CONF.read_bytes() == fo_before
+    assert app.ACTIVE_CONFIG.read_bytes() == active_before
+    assert app._active_name() == "home"
+    assert marker.read_text() == ""
+
+
+def test_rename_restart_failure_rolls_back_everything(client, app, env, monkeypatch):
+    stub, _ = _stub_init(env)
+    app.cfg.INIT_SCRIPT = stub
+    _create(client)
+    _create(client, name="backup")
+    assert client.put("/api/failover", headers=CSRF, json={
+        "enabled": True, "chain": ["home", "backup"],
+        "auto_return": True}).status_code == 200
+    assert client.post("/api/configs/home/activate", headers=CSRF).status_code == 200
+    old_before = (app.CONF_D / "home.json").read_bytes()
+    fo_before = app.FAILOVER_CONF.read_bytes()
+    active_before = app.ACTIVE_CONFIG.read_bytes()
+    calls = []
+
+    def failed_restart(action):
+        calls.append(action)
+        return {"rc": 3, "stderr": "boom"}
+
+    monkeypatch.setattr(app.svc, "_service", failed_restart)
+    r = client.put("/api/configs/home", headers=CSRF, json={
+        "name": "office", "listen": "127.0.0.1:1082",
+        "upstream": "proxy.example.com", "username": "user", "password": ""})
+    assert r.status_code == 500
+    assert "rollback" in r.get_data(as_text=True)
+    assert "boom" in r.get_data(as_text=True)
+    assert calls == ["restart", "restart"]
+    assert (app.CONF_D / "home.json").read_bytes() == old_before
+    assert not (app.CONF_D / "office.json").exists()
+    assert app.FAILOVER_CONF.read_bytes() == fo_before
+    assert app.ACTIVE_CONFIG.read_bytes() == active_before
+    assert app._active_name() == "home"
+
+
+def test_rename_is_serialized_with_activate_and_failover(client, app, env, monkeypatch):
+    stub, _ = _stub_init(env)
+    app.cfg.INIT_SCRIPT = stub
+    _create(client)
+    _create(client, name="backup")
+    assert client.put("/api/failover", headers=CSRF, json={
+        "enabled": True, "chain": ["home", "backup"],
+        "auto_return": False}).status_code == 200
+    assert client.post("/api/configs/home/activate", headers=CSRF).status_code == 200
+
+    started = threading.Event()
+    release = threading.Event()
+    rename_result = {}
+    rename_errors = []
+
+    def blocked_restart(action):
+        assert app.pres._PRESET_LOCK.locked()
+        started.set()
+        assert release.wait(timeout=10)
+        return {"rc": 0}
+
+    real_save = app.pres._save_json
+
+    def checked_save(path, data):
+        if path == app.FAILOVER_CONF:
+            assert app.pres._PRESET_LOCK.locked(), "failover write bypassed preset lock"
+        return real_save(path, data)
+
+    monkeypatch.setattr(app.svc, "_service", blocked_restart)
+    monkeypatch.setattr(app.pres, "_save_json", checked_save)
+
+    def rename():
+        try:
+            with app.app.test_client() as c:
+                rename_result["response"] = c.put("/api/configs/home", headers=CSRF, json={
+                    "name": "office", "listen": "127.0.0.1:1082",
+                    "upstream": "proxy.example.com", "username": "user", "password": ""})
+        except Exception as exc:  # noqa: BLE001 - передаём сбой в основной поток
+            rename_errors.append(exc)
+
+    thread = threading.Thread(target=rename)
+    thread.start()
+    assert started.wait(timeout=10)
+    responses = {}
+
+    def activate_stale():
+        with app.app.test_client() as c:
+            responses["activate"] = c.post("/api/configs/home/activate", headers=CSRF)
+
+    def write_failover():
+        with app.app.test_client() as c:
+            responses["failover"] = c.put("/api/failover", headers=CSRF, json={
+                "enabled": True, "chain": ["office", "backup"],
+                "auto_return": False})
+
+    def unblock():
+        time.sleep(0.05)
+        release.set()
+
+    _run_concurrently(activate_stale, write_failover, unblock)
+    thread.join(timeout=15)
+    assert not thread.is_alive(), "rename thread hung"
+    assert rename_errors == []
+    assert rename_result["response"].status_code == 200
+    assert responses["activate"].status_code == 404
+    assert responses["failover"].status_code == 200
+    assert app._active_name() == "office"
+    assert client.get("/api/failover").get_json()["chain"] == ["office", "backup"]
+    assert not (app.CONF_D / "home.json").exists()
+    for name in client.get("/api/failover").get_json()["chain"]:
+        assert (app.CONF_D / f"{name}.json").exists()
+    audit = (app.PANEL_AUDIT.parent / "audit.jsonl").read_text()
+    assert "p@ss:word" not in audit and "p%40ss%3Aword" not in audit
+
+
+def test_failover_put_takes_preset_lock(client, app, monkeypatch):
+    _create(client)
+    real_save = app.pres._save_json
+
+    def checked_save(path, data):
+        if path == app.FAILOVER_CONF:
+            assert app.pres._PRESET_LOCK.locked()
+        return real_save(path, data)
+
+    monkeypatch.setattr(app.pres, "_save_json", checked_save)
+    r = client.put("/api/failover", headers=CSRF, json={
+        "enabled": True, "chain": ["home"], "auto_return": False})
+    assert r.status_code == 200
+
+
 # --- сериализация service-операций (REL-02) -----------------------------------
 
 def _concurrency_probe(app, monkeypatch, rc=0):

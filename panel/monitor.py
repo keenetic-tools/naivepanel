@@ -21,6 +21,7 @@ import re
 import socket
 import ssl
 import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -1441,41 +1442,171 @@ def _tail_path(path: Path, lines: int = 100) -> str:
 _SERVICE_LOCK = threading.Lock()
 
 
-def _apply_active(name: str, cfgd: dict[str, Any]) -> dict[str, Any]:
-    """config.json/.active + рестарт под _SERVICE_LOCK, с откатом при фейле.
+def _snapshot_paths(paths: list[Path]) -> dict[Path, bytes | None]:
+    snapshot: dict[Path, bytes | None] = {}
+    for path in paths:
+        try:
+            snapshot[path] = path.read_bytes()
+        except FileNotFoundError:
+            snapshot[path] = None
+    return snapshot
 
-    Рестарт с новым конфигом упал (rc != 0) → файлы не должны врать, будто
-    конфиг применён: восстанавливаем прежний config.json/.active и пробуем
-    вернуть сервис на старом конфиге. Неудача отката не скрывается —
-    результат помечается degraded, обе ошибки видны вызывающему/UI.
-    """
+
+def _restore_paths(snapshot: dict[Path, bytes | None]) -> list[str]:
+    """Восстановить bytes атомарно по файлам; вернуть только ошибки rollback."""
+    errors = []
+    for path, content in snapshot.items():
+        tmp: Path | None = None
+        try:
+            if content is None:
+                path.unlink(missing_ok=True)
+                continue
+            path.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp_name = tempfile.mkstemp(
+                dir=str(path.parent), prefix=f".{path.name}.", suffix=".rollback")
+            tmp = Path(tmp_name)
+            with os.fdopen(fd, "wb") as fh:
+                os.fchmod(fh.fileno(), 0o600)
+                fh.write(content)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, path)
+            os.chmod(path, 0o600)
+        except OSError as exc:
+            errors.append(f"{path.name}: {exc}")
+        finally:
+            if tmp is not None:
+                tmp.unlink(missing_ok=True)
+    return errors
+
+
+def _apply_active_locked(name: str, cfgd: dict[str, Any]) -> dict[str, Any]:
+    """Тело _apply_active; _SERVICE_LOCK уже захвачен вызывающим."""
+    prev_name = pres._active_name()
+    prev_cfg = None
+    if prev_name is not None:
+        try:
+            prev_cfg = json.loads(cfg.ACTIVE_CONFIG.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            prev_cfg = None
+    pres._write_active(name, cfgd)
+    restart = svc._service("restart") if cfg.INIT_SCRIPT.exists() \
+        else {"rc": None, "note": "no init script"}
+    if restart.get("rc") not in (None, 0):
+        restart = dict(restart)
+        restart["degraded"] = True
+        if prev_cfg is not None and prev_name is not None:
+            pres._write_active(prev_name, prev_cfg)
+            restart["rollback"] = svc._service("restart") \
+                if cfg.INIT_SCRIPT.exists() else {"rc": None, "note": "no init script"}
+        else:
+            # до активации ничего не работало — не оставляем ссылки на
+            # неприменённый конфиг
+            cfg.ACTIVE_CONFIG.unlink(missing_ok=True)
+            cfg.ACTIVE_POINTER.unlink(missing_ok=True)
+        log.warning(
+            "activate %s degraded: restart rc=%s, restored=%s",
+            name, restart.get("rc"), prev_name)
+    return restart
+
+
+def _apply_active(name: str, cfgd: dict[str, Any]) -> dict[str, Any]:
+    """config.json/.active + рестарт под _SERVICE_LOCK, с откатом при фейле."""
     with _SERVICE_LOCK:
-        prev_name = pres._active_name()
-        prev_cfg = None
-        if prev_name is not None:
+        return _apply_active_locked(name, cfgd)
+
+
+def _update_preset(old_name: str, data: dict[str, Any]) -> dict[str, Any]:
+    """Обновить пресет и, если name изменилось, все ссылки на него."""
+    with pres._PRESET_LOCK:
+        if not cfg.NAME_RE.match(old_name):
+            abort(400, description="invalid name")
+        new_raw = data.get("name", old_name)
+        if not isinstance(new_raw, str):
+            abort(400, description="invalid name")
+        new_name = new_raw.strip()
+        if not cfg.NAME_RE.match(new_name):
+            abort(400, description="invalid name")
+        old_path = cfg.CONF_D / f"{old_name}.json"
+        old = pres._load_json(old_path)  # 404, если пресета нет
+        cfgd = pres._build_payload(data, old_proxy=old.get("proxy"))
+        pres._validate_cfg(cfgd, new_name)
+
+        if new_name == old_name:
+            pres._save_json(old_path, cfgd)
+            restart = None
+            if pres._active_name() == old_name and cfgd != old:
+                restart = _apply_active(old_name, cfgd)
+            return {"name": new_name, "previous_name": old_name,
+                    "renamed": False, "updated": True, "restart": restart}
+
+        if new_name in cfg.RESERVED_NAMES:
+            abort(400, description=f"name {new_name!r} is reserved")
+        new_path = cfg.CONF_D / f"{new_name}.json"
+        if new_path.exists():
+            abort(409, description=f"preset {new_name!r} already exists")
+
+        with _SERVICE_LOCK, _FAILOVER_LOCK:
+            is_active = pres._active_name() == old_name
+            affected = [old_path, new_path, cfg.FAILOVER_CONF]
+            if is_active:
+                affected += [cfg.ACTIVE_CONFIG, cfg.ACTIVE_POINTER]
+            snapshot: dict[Path, bytes | None] = {}
+            restart = None
+            restart_succeeded = False
             try:
-                prev_cfg = json.loads(cfg.ACTIVE_CONFIG.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                prev_cfg = None
-        pres._write_active(name, cfgd)
-        restart = svc._service("restart") if cfg.INIT_SCRIPT.exists() \
-            else {"rc": None, "note": "no init script"}
-        if restart.get("rc") not in (None, 0):
-            restart = dict(restart)
-            restart["degraded"] = True
-            if prev_cfg is not None and prev_name is not None:
-                pres._write_active(prev_name, prev_cfg)
-                restart["rollback"] = svc._service("restart") \
-                    if cfg.INIT_SCRIPT.exists() else {"rc": None, "note": "no init script"}
-            else:
-                # до активации ничего не работало — не оставляем ссылки на
-                # неприменённый конфиг
-                cfg.ACTIVE_CONFIG.unlink(missing_ok=True)
-                cfg.ACTIVE_POINTER.unlink(missing_ok=True)
-            log.warning(
-                "activate %s degraded: restart rc=%s, restored=%s",
-                name, restart.get("rc"), prev_name)
-        return restart
+                snapshot = _snapshot_paths(affected)
+                try:
+                    raw_fo = json.loads(cfg.FAILOVER_CONF.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    raw_fo = None
+                new_fo = None
+                if isinstance(raw_fo, dict) and isinstance(raw_fo.get("chain"), list):
+                    if old_name in raw_fo["chain"]:
+                        new_fo = dict(raw_fo)
+                        new_fo["chain"] = [new_name if n == old_name else n
+                                           for n in raw_fo["chain"]]
+
+                pres._save_json(new_path, cfgd)
+                if new_fo is not None:
+                    pres._save_json(cfg.FAILOVER_CONF, new_fo)
+                if is_active:
+                    if cfgd != old:
+                        restart = _apply_active_locked(new_name, cfgd)
+                        restart_succeeded = restart.get("rc") == 0
+                        if restart.get("degraded"):
+                            rollback = restart.get("rollback") or {}
+                            raise RuntimeError(
+                                "restart degraded: "
+                                + str(restart.get("stderr") or restart.get("stdout")
+                                      or restart.get("rc"))
+                                + "; rollback: "
+                                + str(rollback.get("stderr") or rollback.get("stdout")
+                                      or rollback.get("rc")))
+                    else:
+                        # Чистый rename не меняет работающий config и не требует restart.
+                        cfg.ACTIVE_POINTER.write_text(new_name + "\n", encoding="utf-8")
+                        os.chmod(cfg.ACTIVE_POINTER, 0o600)
+                old_path.unlink()
+            except Exception as exc:
+                rollback_errors = _restore_paths(snapshot)
+                if restart_succeeded:
+                    # Файлы уже снова старые — вернуть и процесс на старый config.
+                    rollback_restart = svc._service("restart") if cfg.INIT_SCRIPT.exists() \
+                        else {"rc": None}
+                    if rollback_restart.get("rc") not in (None, 0):
+                        rollback_errors.append(
+                            "service restart: " + str(rollback_restart.get("stderr")
+                                                     or rollback_restart.get("rc")))
+                log.warning("preset rename %s → %s failed: %s; rollback errors: %s",
+                            old_name, new_name, exc, rollback_errors or "none")
+                if rollback_errors:
+                    abort(500, description="preset rename failed; rollback incomplete: "
+                                  + str(exc))
+                abort(500, description="preset rename failed; changes rolled back: "
+                              + str(exc))
+        return {"name": new_name, "previous_name": old_name,
+                "renamed": True, "updated": True, "restart": restart}
 
 
 def _activate_preset(name: str) -> dict[str, Any]:
@@ -1486,12 +1617,13 @@ def _activate_preset(name: str) -> dict[str, Any]:
     """
     if not cfg.NAME_RE.match(name):
         abort(400, description="invalid name")
-    src = cfg.CONF_D / f"{name}.json"
-    if not src.exists():
-        abort(404, description=f"preset {name!r} not found")
-    cfgd = pres._load_json(src)
-    pres._validate_cfg(cfgd, name)  # битый конфиг не должен ронять рабочий прокси
-    restart = _apply_active(name, cfgd)
+    with pres._PRESET_LOCK:
+        src = cfg.CONF_D / f"{name}.json"
+        if not src.exists():
+            abort(404, description=f"preset {name!r} not found")
+        cfgd = pres._load_json(src)
+        pres._validate_cfg(cfgd, name)  # битый конфиг не должен ронять рабочий прокси
+        restart = _apply_active(name, cfgd)
     return {"name": name, "active": True, "restart": restart}
 
 def _http_get(url: str, timeout: float = 6.0) -> str:
@@ -1548,6 +1680,7 @@ __all__ = [
     "_UPDATE_FETCH_LOCK",
     "_Watchdog",
     "_activate_preset",
+    "_update_preset",
     "_active_listen",
     "_active_listen_ports",
     "_active_listen_uris",

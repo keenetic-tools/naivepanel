@@ -283,74 +283,64 @@ def api_configs_parse():
 @app.route("/api/configs", methods=["POST"])
 def api_configs_create():
     data = request.get_json(silent=True) or {}
-    name = (data.get("name") or "").strip()
-    if not cfg.NAME_RE.match(name):
-        abort(400, description="invalid name")
-    if name in cfg.RESERVED_NAMES:
-        abort(400, description=f"name {name!r} is reserved")
-    cfgd = pres._build_payload(data)
-    pres._validate_cfg(cfgd, name)
-    path = cfg.CONF_D / f"{name}.json"
-    if path.exists():
-        abort(409, description=f"preset {name!r} already exists")
-    cfg._ensure_dirs()
-    pres._save_json(path, cfgd)
+    with pres._PRESET_LOCK:
+        name = (data.get("name") or "").strip()
+        if not cfg.NAME_RE.match(name):
+            abort(400, description="invalid name")
+        if name in cfg.RESERVED_NAMES:
+            abort(400, description=f"name {name!r} is reserved")
+        cfgd = pres._build_payload(data)
+        pres._validate_cfg(cfgd, name)
+        path = cfg.CONF_D / f"{name}.json"
+        if path.exists():
+            abort(409, description=f"preset {name!r} already exists")
+        cfg._ensure_dirs()
+        pres._save_json(path, cfgd)
     sec._audit("preset.create", name=name)
     return jsonify({"name": name, "saved": True}), 201
 
 
 @app.route("/api/configs/<name>", methods=["PUT"])
 def api_configs_update(name: str):
-    if not cfg.NAME_RE.match(name):
-        abort(400, description="invalid name")
     data = request.get_json(silent=True) or {}
-    if "name" in data and data["name"] != name:
-        abort(400, description="name in body must match URL")
-    path = cfg.CONF_D / f"{name}.json"
-    old = pres._load_json(path)  # 404, если пресета нет
-    cfgd = pres._build_payload(data, old_proxy=old.get("proxy"))
-    pres._validate_cfg(cfgd, name)
-    pres._save_json(path, cfgd)
-    restart = None
-    if pres._active_name() == name:
-        # Активный пресет = работающий конфиг: применяем сразу, как activate,
-        # иначе «Сохранено» врало бы — файл обновлён, а naive работает старым.
-        restart = mon._apply_active(name, cfgd)
-    sec._audit("preset.update", name=name)
-    return jsonify({"name": name, "updated": True, "restart": restart})
+    result = mon._update_preset(name, data)
+    sec._audit("preset.update", name=result["name"],
+               previous_name=result["previous_name"], renamed=result["renamed"])
+    return jsonify(result)
 
 
 @app.route("/api/configs/<name>", methods=["DELETE"])
 def api_configs_delete(name: str):
-    if not cfg.NAME_RE.match(name):
-        abort(400, description="invalid name")
-    if pres._active_name() == name:
-        abort(409, description="cannot delete active preset")
-    path = cfg.CONF_D / f"{name}.json"
-    if not path.exists():
-        abort(404, description=f"preset {name!r} not found")
-    path.unlink()
-    # цепочка фейловера не должна ссылаться ни на удалённый пресет, ни на
-    # прочие stale-имена: mon._load_failover_conf уже отфильтровывает всё, чего
-    # нет в conf.d. Пишем нормализованный конфиг только если он отличается
-    # от сырых значений — иначе не трогаем файл (в т.ч. битый).
-    with mon._FAILOVER_LOCK:
-        try:
-            raw = json.loads(cfg.FAILOVER_CONF.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            raw = None
-        if isinstance(raw, dict):
-            conf = mon._load_failover_conf()
-            stored = {"enabled": raw.get("enabled"),
-                      "chain": raw.get("chain"),
-                      "auto_return": raw.get("auto_return")}
-            if conf != stored:
-                try:
-                    pres._save_json(cfg.FAILOVER_CONF, conf)
-                except OSError as exc:
-                    app.logger.warning(
-                        "failover cleanup after deleting %s failed: %s",
-                        name, exc)
+    with pres._PRESET_LOCK:
+        if not cfg.NAME_RE.match(name):
+            abort(400, description="invalid name")
+        if pres._active_name() == name:
+            abort(409, description="cannot delete active preset")
+        path = cfg.CONF_D / f"{name}.json"
+        if not path.exists():
+            abort(404, description=f"preset {name!r} not found")
+        path.unlink()
+        # цепочка фейловера не должна ссылаться ни на удалённый пресет, ни на
+        # прочие stale-имена: mon._load_failover_conf уже отфильтровывает всё, чего
+        # нет в conf.d. Пишем нормализованный конфиг только если он отличается
+        # от сырых значений — иначе не трогаем файл (в т.ч. битый).
+        with mon._FAILOVER_LOCK:
+            try:
+                raw = json.loads(cfg.FAILOVER_CONF.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                raw = None
+            if isinstance(raw, dict):
+                conf = mon._load_failover_conf()
+                stored = {"enabled": raw.get("enabled"),
+                          "chain": raw.get("chain"),
+                          "auto_return": raw.get("auto_return")}
+                if conf != stored:
+                    try:
+                        pres._save_json(cfg.FAILOVER_CONF, conf)
+                    except OSError as exc:
+                        app.logger.warning(
+                            "failover cleanup after deleting %s failed: %s",
+                            name, exc)
     sec._audit("preset.delete", name=name)
     return jsonify({"name": name, "deleted": True})
 
@@ -370,40 +360,40 @@ def api_configs_duplicate(name: str):
     а create требует креды для host-only upstream. Копирование файла на
     сервере сохраняет работоспособный конфиг без повторного ввода секрета.
 
-    Имя копии — необязательное поле `name` в теле. Имя пресета — ключ файла,
-    `.active` и цепочки фейловера, отдельного rename нет: «переименовать» —
-    это копия под новым именем, правка остальных полей и удаление старого.
-    Правила те же, что у create; без поля — name-copy, name-copy2…
+    Имя копии — необязательное поле `name` в теле. Правила те же, что у
+    create; без поля — name-copy, name-copy2… Копия самостоятельна: в active
+    и цепочку фейловера она не попадает автоматически.
     """
-    if not cfg.NAME_RE.match(name):
-        abort(400, description="invalid name")
-    src = cfg.CONF_D / f"{name}.json"
-    if not src.exists():
-        abort(404, description=f"preset {name!r} not found")
-    cfgd = pres._load_json(src)
     data = request.get_json(silent=True)
-    wanted = data.get("name") if isinstance(data, dict) else None
-    if wanted is not None and not isinstance(wanted, str):
-        abort(400, description="invalid name")
-    candidate = (wanted or "").strip()
-    if candidate:
-        if not cfg.NAME_RE.match(candidate):
+    with pres._PRESET_LOCK:
+        if not cfg.NAME_RE.match(name):
             abort(400, description="invalid name")
-        if candidate in cfg.RESERVED_NAMES:
-            abort(400, description=f"name {candidate!r} is reserved")
-        if (cfg.CONF_D / f"{candidate}.json").exists():
-            abort(409, description=f"preset {candidate!r} already exists")
-    else:
-        # имя копии: name-copy, при занятости name-copy2, name-copy3…
-        # cfg.NAME_RE допускает 64 символа — урезаем базу, чтобы суффикс влез
-        base = f"{name}-copy"[:58]
-        candidate, n = base, 2
-        while (cfg.CONF_D / f"{candidate}.json").exists():
-            if n > 99:
-                abort(409, description=f"too many copies of {name!r}")
-            candidate = f"{base}{n}"
-            n += 1
-    pres._save_json(cfg.CONF_D / f"{candidate}.json", cfgd)
+        src = cfg.CONF_D / f"{name}.json"
+        if not src.exists():
+            abort(404, description=f"preset {name!r} not found")
+        cfgd = pres._load_json(src)
+        wanted = data.get("name") if isinstance(data, dict) else None
+        if wanted is not None and not isinstance(wanted, str):
+            abort(400, description="invalid name")
+        candidate = (wanted or "").strip()
+        if candidate:
+            if not cfg.NAME_RE.match(candidate):
+                abort(400, description="invalid name")
+            if candidate in cfg.RESERVED_NAMES:
+                abort(400, description=f"name {candidate!r} is reserved")
+            if (cfg.CONF_D / f"{candidate}.json").exists():
+                abort(409, description=f"preset {candidate!r} already exists")
+        else:
+            # имя копии: name-copy, при занятости name-copy2, name-copy3…
+            # cfg.NAME_RE допускает 64 символа — урезаем базу, чтобы суффикс влез
+            base = f"{name}-copy"[:58]
+            candidate, n = base, 2
+            while (cfg.CONF_D / f"{candidate}.json").exists():
+                if n > 99:
+                    abort(409, description=f"too many copies of {name!r}")
+                candidate = f"{base}{n}"
+                n += 1
+        pres._save_json(cfg.CONF_D / f"{candidate}.json", cfgd)
     sec._audit("preset.duplicate", name=candidate, copied_from=name)
     return jsonify({"name": candidate, "copied_from": name}), 201
 
@@ -417,19 +407,20 @@ def api_configs_export():
     осознанное действие пользователя (Content-Disposition: attachment —
     файл уходит в Downloads, а не в кеш браузера).
     """
-    cfg._ensure_dirs()
-    presets: dict[str, Any] = {}
-    for p in sorted(cfg.CONF_D.glob("*.json")):
-        try:
-            presets[p.stem] = pres._load_json(p)
-        except Exception as exc:  # битый файл не должен ронять весь экспорт
-            app.logger.warning("export: skipping %s: %s", p.name, exc)
-    fo = mon._load_failover_conf()
-    # цепочка должна ссылаться только на реально экспортированные пресеты:
-    # нечитаемый файл пропущен выше, и импорт такой цепочки провалился бы.
-    fo["chain"] = [n for n in fo["chain"] if n in presets]
-    fo["enabled"] = fo["enabled"] and bool(fo["chain"])
-    fo["auto_return"] = fo["auto_return"] and fo["enabled"]
+    with pres._PRESET_LOCK, mon._FAILOVER_LOCK:
+        cfg._ensure_dirs()
+        presets: dict[str, Any] = {}
+        for p in sorted(cfg.CONF_D.glob("*.json")):
+            try:
+                presets[p.stem] = pres._load_json(p)
+            except Exception as exc:  # битый файл не должен ронять весь экспорт
+                app.logger.warning("export: skipping %s: %s", p.name, exc)
+        fo = mon._load_failover_conf()
+        # цепочка должна ссылаться только на реально экспортированные пресеты:
+        # нечитаемый файл пропущен выше, и импорт такой цепочки провалился бы.
+        fo["chain"] = [n for n in fo["chain"] if n in presets]
+        fo["enabled"] = fo["enabled"] and bool(fo["chain"])
+        fo["auto_return"] = fo["auto_return"] and fo["enabled"]
     resp = jsonify({
         "format": 1,
         "version": cfg.APP_VERSION,
@@ -459,26 +450,27 @@ def api_configs_import():
         abort(400, description="expected {presets: {name: config}}")
     imported: list[str] = []
     skipped: list[dict[str, str]] = []
-    for name, pc in sorted(incoming.items()):
-        if not cfg.NAME_RE.match(name or ""):
-            skipped.append({"name": name, "reason": "invalid name"})
-            continue
-        if name in cfg.RESERVED_NAMES:
-            skipped.append({"name": name, "reason": "reserved name"})
-            continue
-        if not isinstance(pc, dict):
-            skipped.append({"name": name, "reason": "expected object"})
-            continue
-        try:
-            pres._validate_cfg(pc, name)
-        except HTTPException as exc:
-            skipped.append({"name": name, "reason": str(exc.description)})
-            continue
-        if (cfg.CONF_D / f"{name}.json").exists():
-            skipped.append({"name": name, "reason": "already exists"})
-            continue
-        pres._save_json(cfg.CONF_D / f"{name}.json", pc)
-        imported.append(name)
+    with pres._PRESET_LOCK:
+        for name, pc in sorted(incoming.items()):
+            if not cfg.NAME_RE.match(name or ""):
+                skipped.append({"name": name, "reason": "invalid name"})
+                continue
+            if name in cfg.RESERVED_NAMES:
+                skipped.append({"name": name, "reason": "reserved name"})
+                continue
+            if not isinstance(pc, dict):
+                skipped.append({"name": name, "reason": "expected object"})
+                continue
+            try:
+                pres._validate_cfg(pc, name)
+            except HTTPException as exc:
+                skipped.append({"name": name, "reason": str(exc.description)})
+                continue
+            if (cfg.CONF_D / f"{name}.json").exists():
+                skipped.append({"name": name, "reason": "already exists"})
+                continue
+            pres._save_json(cfg.CONF_D / f"{name}.json", pc)
+            imported.append(name)
     fo_res: dict[str, Any] = {"applied": False, "reason": "no failover block"}
     incoming_fo = data.get("failover")
     if incoming_fo is not None:
@@ -525,7 +517,7 @@ def api_configs_import():
                 auto = incoming_fo.get("auto_return") is True
                 # check-and-set под локом: параллельный PUT не должен
                 # перезаписать уже существующую цепочку
-                with mon._FAILOVER_LOCK:
+                with pres._PRESET_LOCK, mon._FAILOVER_LOCK:
                     if mon._load_failover_conf()["chain"]:
                         fo_res = {"applied": False,
                                   "reason": "target already has a failover chain"}
@@ -682,7 +674,7 @@ def api_failover_put():
     chain_raw = data.get("chain")
     # read-modify-write failover.json: chain-less PUT читает текущую цепочку,
     # поэтому чтение, зависящая от неё валидация и запись — под одним локом.
-    with mon._FAILOVER_LOCK:
+    with pres._PRESET_LOCK, mon._FAILOVER_LOCK:
         if chain_raw is None:
             if enabled:
                 abort(400, description="chain required (non-empty list) when enabled")
@@ -718,7 +710,7 @@ def api_failover_put():
 
 @app.route("/api/failover", methods=["DELETE"])
 def api_failover_delete():
-    with mon._FAILOVER_LOCK:
+    with pres._PRESET_LOCK, mon._FAILOVER_LOCK:
         try:
             cfg.FAILOVER_CONF.unlink()
         except FileNotFoundError:

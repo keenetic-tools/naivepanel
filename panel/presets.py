@@ -16,6 +16,7 @@ import logging
 import os
 import re
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, unquote
@@ -25,6 +26,10 @@ from flask import abort
 from panel import config as cfg
 
 log = logging.getLogger("naivepanel")
+
+# Все записи пресетов и связанных ссылок (.active/failover) сериализуются
+# относительно друг друга. Вложенные service/failover locks берутся после него.
+_PRESET_LOCK = threading.Lock()
 
 
 def _load_json(path: Path) -> dict[str, Any]:
@@ -446,7 +451,8 @@ def _upstream_endpoint(upstream: str) -> tuple[str, int] | None:
 
 
 __all__ = [
-    "_DEFAULT_LISTEN", "_LISTEN_MAX", "_LISTEN_SCHEMES", "_active_name", "_build_payload",
+    "_DEFAULT_LISTEN", "_LISTEN_MAX", "_LISTEN_SCHEMES", "_PRESET_LOCK",
+    "_active_name", "_build_payload",
     "_for_edit", "_listen_problem", "_list_presets", "_load_json",
     "_mask_creds", "_name_suggest", "_normalize_listen", "_save_json",
     "_split_proxy", "_summary", "_upstream_endpoint", "_validate_cfg",
