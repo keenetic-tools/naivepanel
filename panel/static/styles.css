@@ -385,6 +385,7 @@
     /* кликабельные подписи-чекбоксы: строка целиком — цель, но и высоту
        держим пальцеприемлемой */
     label.chk { min-height:44px; }
+    .fo-advanced summary { min-height:44px; display:flex; align-items:center; }
     /* мини-крест закрытия тоста — исключение: сам тост остаётся большой
        кликабельной/тапабельной целью */
     .toast-x { min-height:0; min-width:0; }

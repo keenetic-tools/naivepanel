@@ -1538,9 +1538,25 @@ def test_save_is_reentry_guarded(app):
 
 def test_ui_guidelines_doc_pins_structure(app):
     doc = (APP_DIR / "docs" / "UI-GUIDELINES.md").read_text(encoding="utf-8")
-    for section in ("Обзор", "Диагностика", "Система", "Настройки"):
+    for section in ("Обзор", "Пресеты", "Диагностика", "Система", "Настройки"):
         assert section in doc, section
+    for contract in ("data-view-panel", "PUT", "↑↓", "DnD",
+                     "основной", "активен сейчас", "sidebar", "sticky"):
+        assert contract in doc, contract
+    assert "переименование" in doc.lower()
     assert "--sp-4" in doc and "inline-SVG" in doc
+
+
+def test_readme_documents_rename_and_unified_failover(app):
+    readme = (APP_DIR / "README.md").read_text(encoding="utf-8")
+    for stale in ("Отдельного переименования", "порядок — в отдельном диалоге",
+                  "Три колонки на широких экранах", "активный всегда первый"):
+        assert stale not in readme, stale
+    for contract in ("Пять представлений", "`PUT` | `/api/configs/<name>`",
+                     "previous_name", "renamed", "без перезапуска",
+                     "ровно один restart", "↑↓", "DnD",
+                     "основной", "активен сейчас", "не переименование"):
+        assert contract in readme, contract
 
 
 def test_design_tokens_defined(app):
@@ -7975,6 +7991,7 @@ def test_p0_mobile_targets_and_radio(app):
     assert re.search(
         r"input:not\(\[type=\"checkbox\"\]\):not\(\[type=\"radio\"\]\)[^{]*\{[^}]*min-height:44px",
         mobile)
+    assert re.search(r"\.fo-advanced summary \{[^}]*min-height:44px", mobile)
     assert re.search(r"\.rbrow input\[type=\"radio\"\][^{]*\{[^}]*flex:none", html)
 
 
