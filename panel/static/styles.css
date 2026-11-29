@@ -2,32 +2,30 @@
      data-theme всегда выставляется bootstrap-скриптом (localStorage или система). */
   :root { color-scheme:dark;
     --bg:#0f1115; --fg:#e6e6e6; --mut:#9aa; --acc:#5dd2a4; --err:#ff7070; --warn:#e0b657;
-    --btn-fg:#0f1115; --card:#181b22; --border:#2a2f38; --border-sel:#57606e;
+    --btn-fg:#0f1115; --card:#181b22; --surface-raised:#1c2028; --border:#2a2f38; --border-sel:#57606e;
     --sel-bg:rgba(255,255,255,.04); --hov:rgba(255,255,255,.07);
     --acc-tint:rgba(93,210,164,.07); --badge-bg:rgba(93,210,164,.18); --mut-tint:rgba(154,170,170,.18);
     --err-tint:rgba(255,112,112,.09);
     --badge-mut:#aab3bf;
     --input-bg:#0f1115; --log-bg:#000; --log-fg:#bfe;
-    --bg-glow:rgba(93,210,164,.045); --bg-glow2:rgba(97,140,255,.035);
     --hdr-bg:rgba(15,17,21,.96); --hdr-blur:rgba(15,17,21,.78);
     --dot-halo:rgba(93,210,164,.16);
     /* elevation: тени в тёмной теме едва заметны — держат форму карточек */
-    --shadow-1:0 1px 2px rgba(0,0,0,.25);
+    --shadow-1:0 1px 2px rgba(0,0,0,.18);
     --shadow-2:0 2px 6px rgba(0,0,0,.35), 0 10px 28px rgba(0,0,0,.30); }
   :root[data-theme="light"] { color-scheme:light;
     /* --acc #0b7a53: 5.35:1 на белом (WCAG AA для normal text; прежний
        #0e8a5f давал 4.36:1 — не проходил на бейджах/ссылках/галочках) */
     --bg:#f4f5f7; --fg:#1c2128; --mut:#69707a; --acc:#0b7a53; --err:#c43e3e; --warn:#8a6a1d;
-    --btn-fg:#ffffff; --card:#ffffff; --border:#d6dae0; --border-sel:#9aa3ad;
+    --btn-fg:#ffffff; --card:#ffffff; --surface-raised:#ffffff; --border:#d6dae0; --border-sel:#9aa3ad;
     --sel-bg:rgba(0,0,0,.04); --hov:rgba(0,0,0,.06);
     --acc-tint:rgba(11,122,83,.04); --badge-bg:#e8f5ef; --mut-tint:#eef0f2;
     --err-tint:rgba(196,62,62,.07);
     --badge-mut:#4f5762;
     --input-bg:#ffffff; --log-bg:#fbfcfd; --log-fg:#24292f;
-    --bg-glow:rgba(11,122,83,.05); --bg-glow2:rgba(58,106,255,.05);
     --hdr-bg:#ffffff; --hdr-blur:rgba(255,255,255,.72);
     --dot-halo:rgba(11,122,83,.15);
-    --shadow-1:0 1px 2px rgba(24,33,40,.06);
+    --shadow-1:0 1px 2px rgba(24,33,40,.04);
     --shadow-2:0 2px 6px rgba(24,33,40,.07), 0 10px 28px rgba(24,33,40,.10); }
   /* Semantic tokens (docs/UI-GUIDELINES.md): новые правила — только токены;
      существующие переводятся по мере правки. Тематические цвета через
@@ -35,7 +33,9 @@
      их не нужно. */
   :root {
     --sp-1:4px; --sp-2:8px; --sp-3:12px; --sp-4:16px; --sp-5:20px; --sp-6:24px;
-    --fs-11:11px; --fs-12:12px; --fs-13:13px; --fs-14:14px; --fs-16:16px;
+    --sp-8:32px;
+    --fs-12:12px; --fs-13:13px; --fs-14:14px; --fs-16:16px; --fs-18:18px;
+    --fs-24:24px; --fs-32:32px;
     --font-mono:ui-monospace,Menlo,monospace;
     --r-s:8px; --r-m:10px; --r-l:12px;
     --z-header:5; --z-nav:6; --z-banner:9; --z-toast:10;
@@ -47,18 +47,10 @@
   /* Авторские display-правила (например .spark) сильнее UA-правила [hidden];
      атрибут обязан скрывать элемент всегда, пока его не снимут из JS. */
   [hidden] { display:none !important; }
-  /* Фон на html красит канву напрямую, включая зону overscroll («резинку»).
-     Распространение фона body на канву Safari ломает на композитных слоях
-     (backdrop-filter шапки, fixed body::before) — внизу мигала полоса цвета
-     системной темы. */
+  /* Фон на html красит канву напрямую, включая зону overscroll («резинку»). */
   html { background:var(--bg); }
   body { margin:0; font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;
          background:var(--bg); color:var(--fg); }
-  /* Тонкий статичный градиент: один раз рисуется композитором, не анимируется */
-  body::before { content:""; position:fixed; inset:0; z-index:-1; pointer-events:none;
-    background:
-      radial-gradient(1100px 480px at 18% -12%, var(--bg-glow), transparent 70%),
-      radial-gradient(900px 420px at 108% 8%, var(--bg-glow2), transparent 65%); }
   header { position:sticky; top:0; z-index:var(--z-header); padding:14px var(--sp-5); display:flex; gap:12px; align-items:center;
            border-bottom:1px solid var(--border); background:var(--hdr-bg); }
   @supports (backdrop-filter:blur(8px)) or (-webkit-backdrop-filter:blur(8px)) {
@@ -69,9 +61,7 @@
           background:linear-gradient(135deg, var(--acc), #4a8cf7);
           display:inline-flex; align-items:center; justify-content:center;
           color:#fff; font-weight:800; font-size:13px; box-shadow:var(--shadow-1); }
-  #status { color:var(--mut); margin-left:auto; min-width:0; max-width:52%;
-            overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
-            font-variant-numeric:tabular-nums; }
+  header #themeToggle { margin-left:auto; }
   .on { color:var(--acc); } .off { color:var(--err); }
   /* Живая точка статуса: пульс только на transform/opacity, один элемент.
      prefers-reduced-motion — без анимации (доступность). */
@@ -96,13 +86,28 @@
     main { padding:14px; }
   }
   .card { background:var(--card); border:1px solid var(--border); border-radius:var(--r-l);
-          padding:var(--sp-4); box-shadow:var(--shadow-1); }
-  .card h2 { margin:0 0 12px; font-size:12px; font-weight:600; text-transform:uppercase;
-             letter-spacing:.09em; color:var(--mut); display:flex; align-items:center; gap:8px; }
-  .card h2::after { content:""; flex:1; height:1px; background:var(--border); opacity:.6; }
-  h2.sect { margin-top:24px; padding-top:18px; border-top:1px solid var(--border); }
-  h2.sect::after { display:none; }
-  /* ✕ закрытия редактора: order=2 ставит его за разделительной линией заголовка */
+          padding:var(--sp-6); box-shadow:var(--shadow-1); }
+  .card h2 { margin:0 0 var(--sp-3); font-size:var(--fs-18); font-weight:650;
+             color:var(--fg); display:flex; align-items:center; gap:8px; }
+  h2.sect { margin-top:var(--sp-8); padding-top:var(--sp-5); border-top:1px solid var(--border); }
+  .view-header { margin-bottom:var(--sp-6); }
+  .view-header h2 { margin:0; font-size:var(--fs-24); line-height:1.25; letter-spacing:-.01em; }
+  .status-hero { min-width:0; padding:var(--sp-8); background:var(--surface-raised);
+                 border:1px solid var(--border); border-radius:var(--r-l); box-shadow:var(--shadow-1); }
+  .status-heading { display:flex; align-items:flex-end; justify-content:space-between;
+                    gap:var(--sp-5); margin-bottom:var(--sp-8); }
+  .status-title { font-size:var(--fs-32); line-height:1.2; font-weight:700; letter-spacing:-.02em; }
+  .status-title .dot { width:10px; height:10px; margin-right:var(--sp-2); vertical-align:2px; }
+  .active-route { display:flex; flex-direction:column; align-items:flex-end; min-width:0; text-align:right; }
+  .active-route > span { color:var(--mut); font-size:var(--fs-12); }
+  #activePreset { max-width:100%; font-size:var(--fs-18); overflow-wrap:anywhere; }
+  #activeHost { max-width:100%; font-family:var(--font-mono); overflow-wrap:anywhere; }
+  .panel-section { margin-top:var(--sp-6); padding-top:var(--sp-5); border-top:1px solid var(--border); }
+  .status-check { display:grid; grid-template-columns:auto minmax(0,1fr);
+                  align-items:center; gap:var(--sp-3) var(--sp-4); }
+  .check-result { min-width:0; color:var(--mut); font-size:var(--fs-13); overflow-wrap:anywhere; }
+  .status-check .spark { grid-column:1 / -1; margin:0; }
+  /* ✕ закрытия редактора — компактная кнопка в конце заголовка */
   #editorTitle .close { order:2; flex:none; background:none; border:none; box-shadow:none;
                         color:var(--mut); font-size:13px; font-weight:400; padding:2px 7px;
                         border-radius:6px; cursor:pointer; }
@@ -110,17 +115,20 @@
   .svcinfo { display:grid; grid-template-columns:1fr 1fr; gap:2px 14px; margin-bottom:14px; font-size:13px; }
   .svcinfo .kv { display:flex; justify-content:space-between; gap:10px; min-width:0;
                  padding:2px 6px; margin:0 -6px; border-radius:6px; }
-  /* длинные значения (имя пресета, аптайм с доступностью) — во всю ширину;
-     значение переносится, а не обрезается многоточием */
-  .svcinfo .kv.wide { grid-column:1 / -1; }
-  .svcinfo .kv.wide b { white-space:normal; text-align:right; }
   .spark { display:flex; flex-direction:column; gap:3px; margin-bottom:14px; }
   .spark svg { display:block; width:100%; height:16px; border-radius:3px; overflow:hidden; }
-  .spark .cap { font-size:11px; color:var(--mut); white-space:nowrap;
+  .spark .cap { font-size:var(--fs-12); color:var(--mut); white-space:nowrap;
                 overflow:hidden; text-overflow:ellipsis; }
   .svcinfo .kv span { color:var(--mut); white-space:nowrap; }
   .svcinfo .kv b { font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
                    font-variant-numeric:tabular-nums; }
+  .status-metrics { grid-template-columns:minmax(0,2fr) repeat(2,minmax(0,1fr));
+                    gap:var(--sp-5); margin:0; font-variant-numeric:tabular-nums; }
+  .status-metrics .kv { flex-direction:column; align-items:flex-start; justify-content:flex-start;
+                        gap:var(--sp-1); padding:0; margin:0; }
+  .status-metrics .kv b { overflow:visible; text-overflow:clip; white-space:normal;
+                          font-size:var(--fs-24); line-height:1.25; overflow-wrap:anywhere; }
+  .status-metrics .metric-uptime b { font-size:var(--fs-16); }
   ul.presets { list-style:none; padding:0; margin:0; }
   #search { margin-bottom:10px; }
   /* Строка пресета — две строки: имя+статус сверху, host/роли снизу;
@@ -129,7 +137,7 @@
                   display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center;
                   background:var(--input-bg); min-width:0;
                   transition:border-color .14s ease, transform .14s ease, box-shadow .14s ease; }
-  ul.presets li:hover { border-color:var(--acc); transform:translateY(-1px); box-shadow:var(--shadow-1); }
+  ul.presets li:hover { border-color:var(--border-sel); }
   ul.presets li.selected { border-color:var(--border-sel); background:var(--sel-bg); }
   /* active (запущенный) важнее selected — его зелёная рамка переопределяет */
   ul.presets li.active { border-color:var(--acc); background:var(--acc-tint); }
@@ -146,7 +154,7 @@
   ul.presets .proxy { min-width:0; flex:1 1 auto; overflow:hidden;
                       text-overflow:ellipsis; white-space:nowrap; }
   ul.presets .pbadges { display:flex; align-items:center; gap:4px; flex:none; margin-left:auto; }
-  ul.presets .badge { font-size:11px; font-weight:600; padding:2px 7px; border-radius:999px;
+  ul.presets .badge { font-size:var(--fs-12); font-weight:600; padding:2px 7px; border-radius:999px;
                       background:var(--badge-bg); color:var(--acc); white-space:nowrap; }
   ul.presets .badge.listen { background:var(--mut-tint); color:var(--badge-mut); }
   ul.presets .kebab { width:36px; height:36px; padding:0; margin-right:4px;
@@ -167,13 +175,13 @@
     .skel { animation:skel 1.4s ease-in-out infinite; }
     @keyframes skel { 0%,100% { opacity:.55; } 50% { opacity:1; } }
   }
-  .hint-bad { color:var(--err); font-size:11px; margin-top:4px; display:none; }
+  .hint-bad { color:var(--err); font-size:var(--fs-12); margin-top:4px; display:none; }
   .hint-bad.show { display:block; }
   button { background:var(--acc); color:var(--btn-fg); border:none; border-radius:var(--r-s); padding:7px 13px;
            cursor:pointer; font-weight:600; box-shadow:var(--shadow-1);
            transition:filter .12s ease, transform .08s ease, box-shadow .14s ease; }
-  button:hover:not(:disabled) { filter:brightness(1.1); box-shadow:var(--shadow-2); }
-  button:active:not(:disabled) { transform:scale(.97); box-shadow:var(--shadow-1); }
+  button:hover:not(:disabled) { filter:brightness(1.05); box-shadow:var(--shadow-1); }
+  button:active:not(:disabled) { transform:scale(.99); box-shadow:var(--shadow-1); }
   button.ghost, a.btn { background:transparent; color:var(--fg); border:1px solid var(--border); box-shadow:none; }
   /* Включённое состояние ghost-переключателей (aria-pressed=true):
      button.ghost по специфичности перебивает голый .on, поэтому здесь */
@@ -223,13 +231,11 @@
      «Что нового» — скрытый sibling, nth-child его считает, odd-tail
      правило resting-состояние не накроет */
   .actions > .solo { grid-column:1 / -1; }
-  /* Сервисные кнопки «Обзора» — ровная сетка вместо рваного flex-wrap:
-     пара Стоп/Рестарт делит строку поровну, Запуск и утилиты — во всю
-     ширину карточки. Проверить прокси — последняя строка, сразу над
-     #e2eInfo (кнопка рядом с её результатом). Запуск при остановленном
-     сервисе — единственная кнопка строки (hidden-кнопки grid не занимает) */
-  .svcbtns { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:14px; }
-  .svcbtns > #btnStart, .svcbtns > #btnE2e, .svcbtns > #btnPac { grid-column:1 / -1; }
+  /* Проверка прокси — primary в .status-check; управление сервисом и PAC —
+     вторичные действия ниже. Стоп/Рестарт делят строку, Запуск/PAC — во всю ширину. */
+  .svcbtns { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:var(--sp-5); }
+  .svcbtns > #btnStart, .svcbtns > #btnPac { grid-column:1 / -1; }
+  .secondary-actions { max-width:560px; }
   pre.log { background:var(--log-bg); color:var(--log-fg); padding:var(--sp-3); border:1px solid var(--border);
             border-radius:var(--r-m); box-shadow:inset 0 1px 4px rgba(0,0,0,.12);
             max-height:260px; overflow:auto; font:12px/1.55 ui-monospace,Menlo,monospace;
@@ -317,7 +323,8 @@
              clip:rect(0 0 0 0); white-space:nowrap; }
   /* Пять представлений: sidebar на desktop, sticky-лента на меньших экранах. */
   #secNav { display:flex; gap:var(--sp-1); padding:var(--sp-1) 14px; overflow-x:auto;
-            background:var(--hdr-blur); border-bottom:1px solid var(--border); }
+            scrollbar-width:none; background:var(--hdr-blur); border-bottom:1px solid var(--border); }
+  #secNav::-webkit-scrollbar { display:none; }
   #secNav .nav-brand { display:none; }
   #secNav a { display:flex; align-items:center; flex:none; min-height:44px;
               padding:8px 10px; border-radius:999px;
@@ -327,7 +334,7 @@
   #secNav a[aria-current="page"] { color:var(--acc); background:var(--acc-tint); }
   section[id] { scroll-margin-top:64px; }
   /* чип состояния редактора: активен / изменено / сохранено (UX-04) */
-  .edstate { font-size:var(--fs-11); font-weight:400; color:var(--mut);
+  .edstate { font-size:var(--fs-12); font-weight:400; color:var(--mut);
              border:1px solid var(--border); border-radius:999px;
              padding:1px 8px; margin-left:var(--sp-2); }
   .edstate.dirty { color:var(--warn); border-color:var(--warn); }
@@ -367,12 +374,19 @@
   /* sticky-навигация под шапкой на планшете и телефоне. */
   @media (max-width:1023px) {
     :root { --nav-h:53px; }
-    #status { font-size:12px; }
     #secNav { position:sticky; top:var(--hdr-h); z-index:var(--z-nav);
               backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(8px); }
     section[id], h2[id^="sec-"], #editorTitle { scroll-margin-top:calc(var(--hdr-h) + var(--nav-h) + 8px); }
   }
   @media (max-width:800px) {
+    .card, .status-hero { padding:var(--sp-5); }
+    .status-heading { flex-direction:column; align-items:flex-start; margin-bottom:var(--sp-6); }
+    .active-route { align-items:flex-start; text-align:left; }
+    .status-metrics { grid-template-columns:1fr 1fr; }
+    .status-metrics .metric-uptime { grid-column:1 / -1; }
+    .status-check { grid-template-columns:1fr; }
+    .status-check .spark { grid-column:auto; }
+    .secondary-actions { max-width:none; }
     #secNav a { min-height:44px; }
     #btnCloseEditor { min-width:44px; }
     #btnQuickUri { min-width:44px; }

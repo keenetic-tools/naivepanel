@@ -418,7 +418,7 @@ function setOffline(on) {
       ? new Date(lastOkAt).toLocaleTimeString('ru-RU', {hour:'2-digit', minute:'2-digit'})
       : '';
     $('connText').textContent = 'Нет связи с панелью' + (at ? ' · последнее обновление ' + at : '');
-    $('status').innerHTML = '<span class="off"><span class="dot off" aria-hidden="true"></span>нет связи</span>';
+    $('status').innerHTML = '<span class="off"><span class="dot off" aria-hidden="true"></span>Нет связи</span>';
     lastStatusHtml = '';
     // offline уже true: предикат в renderServiceButtons выключит кнопки и
     // заодно уведёт фокус с кнопки, которую сейчас скроет.
@@ -580,18 +580,16 @@ function renderStatus(st) {
     $('btnLogout').hidden = !st.auth.enabled;
   }
   const dotOn = '<span class="dot on" aria-hidden="true"></span>', dotOff = '<span class="dot off" aria-hidden="true"></span>';
-  // Шапка без версии и без «пресет:» — на телефоне она уходила в ellipsis.
   // innerHTML трогаем только при изменении: 3-секундный поллинг с одинаковой
   // строкой дёргал aria-live="polite" и скринридер перечитывал статус.
   const statusHtml = st.active
-    ? '<span class="on">' + dotOn + ' работает</span>'
-      + (st.current ? ' · ' + escapeHtml(st.current) : '')
-    : '<span class="off">' + dotOff + ' остановлен</span>'
-      + (st.current ? ' · ' + escapeHtml(st.current) : '');
+    ? '<span class="on">' + dotOn + ' Работает</span>'
+    : '<span class="off">' + dotOff + ' Остановлен</span>';
   if (statusHtml !== lastStatusHtml) {
     $('status').innerHTML = statusHtml;
     lastStatusHtml = statusHtml;
   }
+  renderActivePreset(st);
   const conn = st.connections;
   const connTip = 'ESTABLISHED на listen-портах активного пресета, включая локальный форвардер';
   // аптайм: серия текущего запуска + доступность 24ч/7д из журнала переходов;
@@ -607,16 +605,12 @@ function renderStatus(st) {
   // «Обзор» — только рантайм прокси; панель-уровень (версия, watchdog)
   // живёт в карточке «Система»
   const rows = [
-    ['состояние', st.active ? '<span class="on">'+dotOn+' работает</span>' : '<span class="off">'+dotOff+' остановлен</span>'],
-    ['пресет', st.current ? escapeHtml(st.current) : '—'],
     ['аптайм', upVal],
     ['pid', st.active && st.pid != null ? String(st.pid) : '—'],
     ['соединений', conn ? '<span title="'+connTip+'">'+conn.established+'</span>' : '—'],
   ];
-  // длинные значения — во всю ширину колонки, коротышы (pid, соединений) — пара
-  const wideRow = new Set(['состояние', 'пресет', 'аптайм']);
   const svcHtml = rows.map(([k, v]) =>
-    '<div class="kv'+(wideRow.has(k) ? ' wide' : '')+'"><span>'+k+'</span><b>'+v+'</b></div>').join('');
+    '<div class="kv'+(k === 'аптайм' ? ' metric-uptime' : '')+'"><span>'+k+'</span><b>'+v+'</b></div>').join('');
   if (svcHtml !== lastSvcHtml) {
     $('svcinfo').innerHTML = svcHtml;
     $('svcinfo').title = 'обновлено ' + new Date().toLocaleTimeString();
@@ -849,6 +843,13 @@ function proxyHost(proxy) {
   return tail.replace(/\/+$/, '') || s;
 }
 
+function renderActivePreset(st) {
+  const name = st && st.current;
+  const p = name && lastPresets.find(item => item.name === name);
+  $('activePreset').textContent = name || '—';
+  $('activeHost').textContent = p ? proxyHost(p.proxy) : '';
+}
+
 function presetMeta(p) {
   const m = String(p.proxy || '').match(/^([a-z]+):\/\//i);
   const scheme = m ? m[1].toLowerCase() : '';
@@ -900,6 +901,7 @@ function restoreFocus(f) {
 
 function renderPresets(presets) {
   lastPresets = presets;
+  renderActivePreset(lastStatus);
   syncEditorChrome();
   // Счётчик цепочки зависит и от списка: после восстановления связи
   // refreshPresets не трогает renderFailover, и «N из 0» залипал бы.
@@ -2113,7 +2115,7 @@ function renderRollback() {
       + '<input type="radio" name="rbVer" value="' + escapeHtml(v.version) + '"'
       + (isCur ? ' disabled' : (checked ? ' checked' : '')) + '>'
       + '<span class="rbname">' + escapeHtml(v.version)
-      + (isCur ? ' <span style="color:var(--mut);font-size:11px">— текущая</span>' : '') + '</span>'
+      + (isCur ? ' <span style="color:var(--mut);font-size:12px">— текущая</span>' : '') + '</span>'
       + '<span class="rbmeta">' + fmtBytes(v.size) + '</span>'
       + '<button type="button" class="del" aria-label="Удалить бэкап '
       + escapeHtml(v.version) + '" title="Удалить бэкап ' + escapeHtml(v.version)

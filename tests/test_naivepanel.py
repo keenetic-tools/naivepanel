@@ -1550,6 +1550,84 @@ def test_design_tokens_defined(app):
         assert token in html, token
 
 
+def test_overview_has_single_status_hero(app):
+    html = _ui_html()
+    overview = re.search(
+        r'<section\b[^>]*data-view-panel="overview"[\s\S]*?</section>', html)
+    assert overview, "overview panel не найдена"
+    panel = overview.group(0)
+    heroes = re.findall(r'class="[^"]*\bstatus-hero\b[^"]*"', panel)
+    assert len(heroes) == 1, "Обзор должен содержать ровно один status hero"
+    for selector in ("status-heading", "status-metrics"):
+        assert re.search(rf'class="[^"]*\b{selector}\b', panel), selector
+    for element_id in ("status", "activePreset", "activeHost", "svcinfo",
+                       "e2eSpark", "e2eInfo", "btnE2e"):
+        assert f'id="{element_id}"' in panel, element_id
+    primary = re.search(r'<button\b[^>]*id="btnE2e"[^>]*>', panel).group(0)
+    assert "ghost" not in primary and "danger" not in primary, \
+        "Проверка прокси — единственное accent-действие обзора"
+    for element_id in ("presets", "log", "sysinfo", "tgForm"):
+        assert f'id="{element_id}"' not in panel, element_id
+
+
+def test_calm_design_tokens_and_typography(app):
+    css = UI_CSS.read_text(encoding="utf-8")
+    for token in ("--fs-18:", "--fs-24:", "--fs-32:", "--sp-8:",
+                  "--surface-raised:"):
+        assert token in css, token
+    headings = re.search(r"\.card h2\s*\{([^}]*)\}", css)
+    assert headings and "text-transform:uppercase" not in headings.group(1)
+    view_heading = re.search(r"\.view-header h2\s*\{([^}]*)\}", css)
+    assert view_heading and "--fs-24" in view_heading.group(1)
+    assert "text-transform:uppercase" not in view_heading.group(1)
+    for selector in (r"\.spark \.cap", r"\.hint-bad", r"\.edstate"):
+        rule = re.search(selector + r"\s*\{([^}]*)\}", css)
+        assert rule, selector
+        assert "11px" not in rule.group(1) and "--fs-11" not in rule.group(1)
+    metrics = re.findall(r"\.status-metrics\s*\{([^}]*)\}", css)
+    assert any("font-variant-numeric:tabular-nums" in rule for rule in metrics)
+
+
+def test_calm_mobile_hero_rules_follow_base_cascade(app):
+    css = UI_CSS.read_text(encoding="utf-8")
+    for mobile, base in (
+            (".status-heading { flex-direction:column", ".status-heading { display:flex"),
+            (".active-route { align-items:flex-start", ".active-route { display:flex"),
+            (".status-check { grid-template-columns:1fr", ".status-check { display:grid")):
+        assert css.index(mobile) > css.index(base), mobile
+
+
+def test_calm_surfaces_avoid_decorative_noise(app):
+    html = _ui_html()
+    css = UI_CSS.read_text(encoding="utf-8")
+    assert not re.search(r"body::before\s*\{[^}]*radial-gradient", css)
+    assert "--focus-ring:" in css and ":focus-visible" in css
+    for selector in (r"\.on", r"\.off", r"button\.danger"):
+        rule = re.search(selector + r"\s*\{([^}]*)\}", css)
+        assert rule and "gradient" not in rule.group(1), selector
+    for panel in re.finditer(
+            r'<section\b[^>]*data-view-panel="[^"]+"[^>]*>([\s\S]*?)</section>', html):
+        assert not re.search(r'<(?:div|section)\b[^>]*class="[^"]*\bcard\b',
+                             panel.group(1)), "nested card-in-card в shell"
+
+
+def test_sidebar_and_mobile_navigation_breakpoints(app):
+    css = UI_CSS.read_text(encoding="utf-8")
+    desktop = "\n".join(re.findall(
+        r"@media \(min-width:1024px\) \{([\s\S]*?)\n  \}", css))
+    assert re.search(r"#secNav\s*\{[^}]*position:fixed", desktop)
+    compact = "\n".join(re.findall(
+        r"@media \(max-width:1023px\) \{([\s\S]*?)\n  \}", css))
+    assert re.search(r"#secNav\s*\{[^}]*position:sticky", compact)
+    assert "top:var(--hdr-h)" in compact
+    mobile = "\n".join(re.findall(
+        r"@media \(max-width:800px\) \{[\s\S]*?\n  \}", css))
+    assert re.search(r"button\s*\{[^}]*min-height:44px", mobile)
+    assert re.search(r"input, textarea, select\s*\{[^}]*font-size:16px", mobile)
+    assert "@media (prefers-reduced-motion: no-preference)" in css
+    assert "scroll-behavior:smooth" in css
+
+
 def test_five_view_panels_and_nav_exist(app):
     html = _ui_html()
     views = ("overview", "presets", "diagnostics", "system", "settings")
@@ -7054,17 +7132,14 @@ def test_ui_uptime_stats_row(app):
 
 
 def test_ui_overview_system_split(app):
-    """«Обзор» — только рантайм прокси; версия панели и watchdog — в «Системе».
-
-    Длинные значения (пресет, аптайм) идут wide-строкой: в полуколонке 288px
-    они обрезались («gw1.aig…», «19ч 28…») — v0.24.2.
-    """
+    """«Обзор» — runtime-метрики; статус/маршрут — в heading, панель — в «Системе»."""
     html = _ui_all()
     m = re.search(r"function renderStatus\(st\) \{.*?\n\}", html, re.S)
     assert m, "renderStatus() не найден"
     body = m.group(0)
-    # wide-строки задаются явно по множеству ключей, а не «первая строка»
-    assert "wideRow" in body and "'состояние'" in body and "'аптайм'" in body
+    assert "metric-uptime" in body and "['аптайм'" in body
+    assert "['состояние'" not in body and "['пресет'" not in body
+    assert "renderActivePreset(st)" in body
     # панель-уровень ушёл из svcinfo в sysinfo
     assert "['панель'" not in body, "строка «панель» должна жить в #sysinfo"
     assert "sysRows" in body and "$('sysinfo')" in body, "нет рендера #sysinfo"
@@ -7077,28 +7152,27 @@ def test_ui_overview_system_split(app):
 
 
 def test_ui_overview_button_grid(app):
-    """Сервисные кнопки «Обзора» — ровной сеткой, не рваным flex-wrap (v0.24.3).
-
-    Пара Стоп/Рестарт делит строку поровну; Запуск и утилиты (Проверить
-    прокси, Скопировать PAC) — во всю ширину карточки.
-    """
+    """E2E — primary; сервисные действия — компактной вторичной сеткой."""
     html = _ui_html()
-    assert 'class="svcbtns"' in html, "кнопки Обзора не переведены на сетку .svcbtns"
-    grid = html.split('class="svcbtns"', 1)[1].split("</div>", 1)[0]
-    for bid in ("btnStart", "btnStop", "btnRestart", "btnE2e", "btnPac"):
+    match = re.search(r'<div class="svcbtns secondary-actions"[^>]*>([\s\S]*?)</div>', html)
+    assert match, "вторичные кнопки Обзора не переведены на сетку .svcbtns"
+    grid = match.group(1)
+    for bid in ("btnStart", "btnStop", "btnRestart", "btnPac"):
         assert f'id="{bid}"' in grid, f"{bid} не в .svcbtns"
-    # spanning-правило обязано накрывать Запуск и обе утилиты
+    assert 'id="btnE2e"' not in grid
+    check = re.search(r'<div class="status-check panel-section">([\s\S]*?)</div>\s*</div>', html)
+    assert check and 'id="btnE2e"' in check.group(1) and 'id="e2eInfo"' in check.group(1)
     css = html.split("</style>", 1)[0]
-    assert ".svcbtns > #btnStart, .svcbtns > #btnE2e, .svcbtns > #btnPac" in css, \
-        "нет spanning-правила для Запуск/Проверить/PAC"
+    assert ".svcbtns > #btnStart, .svcbtns > #btnPac" in css, \
+        "нет spanning-правила для Запуск/PAC"
 
 
 def test_ui_actions_button_grid(app):
     """Кнопочные группы всех карточек — той же сеткой, что и «Обзор»
     (после v0.25.0): .actions — grid 1fr 1fr, нечётный хвост — во всю
-    ширину; ряд редактора переведён с .row на .actions; «Проверить
-    прокси» — последняя строка svcbtns, рядом со своим результатом
-    #e2eInfo; мёртвый button.wide (сетка тянет одиночки сама) убран."""
+    ширину; ряд редактора переведён с .row на .actions; primary «Проверить
+    прокси» стоит в .status-check рядом с #e2eInfo до вторичных действий;
+    мёртвый button.wide (сетка тянет одиночки сама) убран."""
     html = _ui_html()
     css = html.split("</style>", 1)[0]
     assert ".actions { display:grid; grid-template-columns:1fr 1fr" in css, \
@@ -7109,9 +7183,8 @@ def test_ui_actions_button_grid(app):
         "остался мёртвый .wide"
     assert ".row {" not in css and 'class="row"' not in html, \
         "ряд редактора не переведён с .row на .actions"
-    # «Проверить прокси» ниже «Скопировать PAC» — кнопка рядом с результатом
-    assert html.index('id="btnPac"') < html.index('id="btnE2e"'), \
-        "Проверить прокси должен идти после Скопировать PAC (рядом с #e2eInfo)"
+    # Primary и его результат идут до вторичных service/PAC-действий.
+    assert html.index('id="btnE2e"') < html.index('id="e2eInfo"') < html.index('id="btnPac"')
     # скрытый #importFile — не ребёнок группы пресетов: он сбивает
     # nth-child-подсчёт spanning-правила (поймано live bbox-проверкой)
     grp = html.split('data-action="newPreset"', 1)[1].split("</div>", 1)[0]
@@ -7144,8 +7217,8 @@ def test_ui_actions_button_grid(app):
 
 def test_ui_serious_buttons_outlined_danger(app):
     """Три веса подсветки действий: сплошной danger — необратимое (Удалить
-    пресет, Отключить TG) и «Стоп»; акцент без класса — рестарт-потоки
-    (Рестарт, Перезапуск, «Перезапустить SSH», «Откат версий…»); контурный
+    пресет, Отключить TG) и «Стоп»; акцент без класса — системные рестарт-потоки
+    (Перезапуск, «Перезапустить SSH», «Откат версий…»); контурный
     ghost danger — серьёзное, но обратимое, внутри диалогов (оба «Откатить»,
     «Оставить только последнюю», «Сменить» пароль)."""
     html = _ui_html()
@@ -7165,9 +7238,11 @@ def test_ui_serious_buttons_outlined_danger(app):
         tag = button_tag(key)
         assert 'class="danger"' in tag and "ghost" not in tag, \
             f"{key} должен быть сплошным danger"
-    # акцент (как «Сохранить»): рестарт-потоки дашборда, без класса вовсе
-    for key in ('id="btnRestart"', 'data-action="panelRestart"',
-                'data-action="rollbackOpen"', 'data-action="sshRestart"'):
+    # Рестарт прокси на спокойном обзоре — secondary, не второй accent.
+    assert 'class="ghost"' in button_tag('id="btnRestart"')
+    # акцент (как «Сохранить»): системные рестарт-потоки, без класса вовсе
+    for key in ('data-action="panelRestart"', 'data-action="rollbackOpen"',
+                'data-action="sshRestart"'):
         tag = button_tag(key)
         assert "class=" not in tag, \
             f"{key} должен быть акцентной кнопкой без класса"

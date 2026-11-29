@@ -25,7 +25,6 @@
   <button class="ghost iconbtn" id="themeToggle" data-action="theme" title="Переключить тему (светлая/тёмная)"><svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="3"/><path d="M8 1.2v1.6M8 13.2v1.6M1.2 8h1.6M13.2 8h1.6M3.2 3.2l1.1 1.1M11.7 11.7l1.1 1.1M12.8 3.2l-1.1 1.1M4.3 11.7l-1.1 1.1"/></svg></button>
   <button class="ghost iconbtn" id="btnLogout" data-action="logout" hidden
           title="Выйти — браузер забудет пароль и попросит его заново" aria-label="Выйти"><svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2.5H4A1.5 1.5 0 0 0 2.5 4v8A1.5 1.5 0 0 0 4 13.5h2"/><path d="M9.5 5l3 3-3 3"/><path d="M5 8h7.5"/></svg></button>
-  <span id="status" aria-live="polite">…</span>
 </header>
 <nav id="secNav" aria-label="Разделы панели">
   <div class="nav-brand"><span class="logo" aria-hidden="true">N</span>NaivePanel</div>
@@ -52,24 +51,34 @@
   </div>
 </div>
 <main>
-  <section class="card view-panel" id="sec-overview" data-view-panel="overview">
-    <h2 data-view-title tabindex="-1">Обзор</h2>
-    <div class="svcinfo" id="svcinfo"></div>
-    <div id="e2eSpark" class="spark" hidden></div>
-    <div class="svcbtns">
-      <button data-action="svc" data-arg="start" id="btnStart" disabled>Запуск</button>
+  <section class="view-panel status-hero" id="sec-overview" data-view-panel="overview">
+    <div class="view-header"><h2 data-view-title tabindex="-1">Обзор</h2></div>
+    <div class="status-heading">
+      <div id="status" class="status-title" aria-live="polite">…</div>
+      <div class="active-route">
+        <span>Активный пресет</span>
+        <strong id="activePreset">—</strong>
+        <span id="activeHost"></span>
+      </div>
+    </div>
+    <div class="svcinfo status-metrics" id="svcinfo"></div>
+    <div class="status-check panel-section">
+      <button data-action="e2e" id="btnE2e" disabled
+              title="Реальный запрос через listen-порт активного пресета: туннель до echo-сервера и exit-IP. TCP-пинг upstream есть в редакторе">Проверить прокси</button>
+      <div id="e2eInfo" class="check-result">проверка: ещё не выполнялась</div>
+      <div id="e2eSpark" class="spark" hidden></div>
+    </div>
+    <div class="svcbtns secondary-actions" role="group" aria-label="Управление прокси">
+      <button class="ghost" data-action="svc" data-arg="start" id="btnStart" disabled>Запуск</button>
       <button class="danger" data-action="svc" data-arg="stop" id="btnStop" disabled>Стоп</button>
-      <button data-action="svc" data-arg="restart" id="btnRestart" disabled>Рестарт</button>
+      <button class="ghost" data-action="svc" data-arg="restart" id="btnRestart" disabled>Рестарт</button>
       <button class="ghost" data-action="copyPac" id="btnPac"
               title="Скопировать адрес PAC-файла — вставьте его в настройки автопрокси устройства (прокси = listen активного пресета; адрес, по которому открыта панель, должен быть достижим с устройства)">Скопировать PAC</button>
-      <button class="ghost" data-action="e2e" id="btnE2e" disabled
-              title="Реальный запрос через listen-порт активного пресета: туннель до echo-сервера и exit-IP. TCP-пинг upstream есть в редакторе">Проверить прокси</button>
     </div>
-    <div id="e2eInfo" style="font-size:12px;color:var(--mut);margin-top:8px">проверка: ещё не выполнялась</div>
   </section>
 
   <section class="card view-panel" id="sec-presets" data-view-panel="presets" hidden>
-    <h2 data-view-title tabindex="-1">Пресеты и фейловер</h2>
+    <div class="view-header"><h2 data-view-title tabindex="-1">Пресеты и фейловер</h2></div>
     <h2 class="sect">Пресеты</h2>
     <input id="search" placeholder="Поиск пресета — /" aria-label="Поиск пресета"
            autocomplete="off" spellcheck="false">
@@ -126,7 +135,7 @@
 
       <label for="f_listen">Listen — один или несколько адресов (можно оставить пустым)</label>
       <textarea id="f_listen" rows="2" placeholder="по умолчанию 127.0.0.1:1080" style="min-height:48px"></textarea>
-      <div style="font-size:11px;color:var(--mut);margin-top:4px">
+      <div style="font-size:12px;color:var(--mut);margin-top:4px">
         Пустое поле — <code style="color:var(--acc)">127.0.0.1:1080</code>,
         как у самого naive. По одному на строку или через запятую. Без схемы
         добавляется <code style="color:var(--acc)">socks://</code>; разрешены схемы
@@ -153,7 +162,7 @@
         <input id="f_password" type="password" autocomplete="new-password" placeholder="••••••••" style="flex:1">
         <button type="button" class="ghost" id="btnPw" data-action="togglePw">показать</button>
       </div>
-      <div style="font-size:11px;color:var(--mut);margin-top:4px">
+      <div style="font-size:12px;color:var(--mut);margin-top:4px">
         Пароль не возвращается из API: пустое поле при сохранении переиспользует
         прежний, введённый — заменяет. Спецсимволы кодируются автоматически.
       </div>
@@ -190,7 +199,7 @@
   </section>
 
   <section class="card view-panel" id="sec-diag" data-view-panel="diagnostics" hidden>
-    <h2 data-view-title tabindex="-1">Диагностика</h2>
+    <div class="view-header"><h2 data-view-title tabindex="-1">Диагностика</h2></div>
     <div class="actions" style="margin-top:0;margin-bottom:10px" role="group" aria-label="Источник лога">
       <button class="ghost iconbtn" id="btnSrcProxy" data-action="logSrc" data-arg="proxy"
               aria-pressed="true" title="naiveproxy.log — вывод прокси">прокси</button>
@@ -209,7 +218,7 @@
   </section>
 
   <section class="card view-panel" id="sec-system" data-view-panel="system" hidden>
-    <h2 data-view-title tabindex="-1">Система</h2>
+    <div class="view-header"><h2 data-view-title tabindex="-1">Система</h2></div>
     <h2 class="sect">Бинарник naive</h2>
     <div id="nvInfo" style="font-size:12px;color:var(--mut);margin-top:10px">бинарник: проверка…</div>
     <div class="actions" style="margin-top:8px">
@@ -240,7 +249,7 @@
   </section>
 
   <section class="card view-panel" id="sec-settings" data-view-panel="settings" hidden>
-    <h2 data-view-title tabindex="-1">Настройки</h2>
+    <div class="view-header"><h2 data-view-title tabindex="-1">Настройки</h2></div>
     <div class="actions" style="margin-top:10px">
       <button class="ghost danger" data-action="pwOpen" id="btnPwChange" hidden
               title="Сменить пароль текущего администратора (без SSH)">Сменить пароль…</button>
