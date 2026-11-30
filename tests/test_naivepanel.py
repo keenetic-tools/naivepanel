@@ -1559,6 +1559,16 @@ def test_readme_documents_rename_and_unified_failover(app):
         assert contract in readme, contract
 
 
+def test_docs_describe_dialog_editor_and_1040_column(app):
+    doc = (APP_DIR / "docs" / "UI-GUIDELINES.md").read_text(encoding="utf-8")
+    readme = (APP_DIR / "README.md").read_text(encoding="utf-8")
+    for contract in ("presetDlg", "1040px", "полноэкран"):
+        assert contract in doc, contract
+    assert "Пресет не выбран" not in readme
+    assert "1040" in readme
+    assert "диалоге" in readme
+
+
 def test_design_tokens_defined(app):
     html = _ui_all()
     for token in ("--sp-4:", "--fs-16:", "--font-mono:", "--r-l:",
@@ -1673,6 +1683,21 @@ def test_five_view_panels_and_nav_exist(app):
     assert re.search(r"@media \(max-width:1023px\)", css)
 
 
+def test_content_column_is_1040_and_centered(app):
+    css = UI_CSS.read_text(encoding="utf-8")
+    assert "--content-w:1040px" in css
+    assert "--nav-w:216px" in css
+    assert "max-width:1200px" not in css
+    assert "1340px" not in css
+    main = re.search(r"\bmain \{[^}]*\}", css, re.S).group(0)
+    assert "min(var(--content-w), calc(100% - var(--nav-w) - 2 * var(--pad-x)))" in main
+    assert "max(var(--pad-x), (100% - var(--nav-w) - var(--content-w)) / 2)" in main
+    assert "padding:var(--sp-5) 0" in main
+    banner = re.search(r"#rtBanner \{[^}]*\}", css, re.S).group(0)
+    assert "min(var(--content-w), calc(100% - var(--nav-w)))" in banner
+    assert "max(0px, (100% - var(--nav-w) - var(--content-w)) / 2)" in banner
+
+
 def test_hash_router_supports_new_and_legacy_links(app):
     html = _ui_all()
     for view in ("overview", "presets", "diagnostics", "system", "settings"):
@@ -1756,14 +1781,15 @@ def test_view_hashes_do_not_match_element_ids(app):
     assert "lastPresets.length) renderPresets(lastPresets)" in _ui_fn(js, "foRerender")
 
 
-def test_editor_stays_in_presets_view_without_diagnostics(app):
-    html = _ui_html()
+def test_presets_view_owns_editor_entry_points(app):
+    html = UI_HTML.read_text(encoding="utf-8")
     presets = re.search(r'<section[^>]*data-view-panel="presets"[\s\S]*?</section>', html)
     diag = re.search(r'<section[^>]*data-view-panel="diagnostics"[\s\S]*?</section>', html)
-    assert presets and 'id="editorBlock"' in presets.group(0)
+    assert presets and 'id="presetList"' in presets.group(0)
     assert 'id="log"' not in presets.group(0)
     assert diag and 'id="log"' in diag.group(0)
-    assert 'id="editorBlock"' not in diag.group(0)
+    dlg = re.search(r'<dialog id="presetDlg"[\s\S]*?</dialog>', html)
+    assert dlg and 'id="log"' not in dlg.group(0)
     html_all = _ui_all()
     assert "syncRoute();" in html_all
     assert "selectPreset(route.preset, true)" in _ui_fn(html_all, "syncRoute")
@@ -1904,15 +1930,67 @@ def test_ui_has_single_light_palette_definition(app):
     assert html.count("--bg:#f4f5f7") == 1
 
 
-def test_ui_editor_closable_by_button_and_esc(app):
-    # Редактор закрывается ✕ в заголовке и по Esc; Esc проверяет видимость
-    # редактора, а не current — работает и в режиме нового пресета (current === null)
-    html = _ui_all()
+def test_ui_editor_closes_by_button_cancel_and_dirty_guard(app):
+    # Крестик и нативный cancel закрывают диалог только через dirty-guard.
+    js = UI_JS.read_text(encoding="utf-8")
+    html = UI_HTML.read_text(encoding="utf-8")
     for marker in ('data-action="closeEditor"', 'id="btnCloseEditor"',
-                   'id="editorTitleText"', 'closeEditor: () => closeEditor(),',
-                   "if (isEditorOpen()"):
-        assert marker in html, marker
-    assert "&& current &&" not in html  # Esc не привязан к выбранному пресету
+                   'id="editorTitleText"', 'closeEditor: () => closeEditor()',
+                   "addEventListener('cancel'"):
+        assert marker in js or marker in html, marker
+    assert "document.addEventListener('keyup'" not in js
+    assert "escSawDialog" not in js
+    assert "&& current &&" not in js  # закрытие не привязано к выбранному пресету
+
+
+def test_preset_editor_uses_native_dialog(app):
+    html = UI_HTML.read_text(encoding="utf-8")
+    dlg = re.search(r'<dialog id="presetDlg"[\s\S]*?</dialog>', html)
+    assert dlg, 'редактор должен жить в <dialog id="presetDlg">'
+    body = dlg.group(0)
+    assert 'aria-labelledby="editorTitle"' in body
+    assert 'id="editor"' in body and 'id="f_name"' in body
+    assert 'class="edlg-body"' in body and 'class="edlg-foot"' in body
+    assert 'id="btnCloseEditor"' in body
+    for gone in ('id="editorBlock"', 'id="editorEmpty"', 'id="mainCard"'):
+        assert gone not in html, gone
+    assert html.count('id="editorState"') == 1
+
+
+def test_editor_dialog_closes_only_through_dirty_guard(app):
+    js = UI_JS.read_text(encoding="utf-8")
+    assert "function isEditorOpen() { return $('presetDlg').open; }" in js
+    assert "addEventListener('cancel'" in js
+    cancel = re.search(r"\$\('presetDlg'\)\.addEventListener\('cancel'[\s\S]*?\n\}\);", js)
+    assert cancel and "preventDefault" in cancel.group(0)
+    assert "closeEditor" in cancel.group(0)
+    hide = _ui_fn(js, "hideEditor")
+    assert "$('presetDlg')" in hide and "dlg.close()" in hide
+    assert "editorBlock" not in hide
+
+
+def test_editor_dialog_keeps_state_when_navigation_is_cancelled(app):
+    html = _ui_all()
+    nav = _ui_fn(html, "navigate")
+    assert nav.index("maybeDiscard()") < nav.index("hideEditor()")
+    assert "history.replaceState(null, '', acceptedHash)" in nav
+    assert "return false" in nav
+    sync = _ui_fn(html, "syncRoute")
+    assert "closeEditor:!route.preset" in sync
+
+
+def test_preset_dialog_sizing_contract(app):
+    css = UI_CSS.read_text(encoding="utf-8")
+    dlg = re.search(r"#presetDlg \{[^}]*\}", css, re.S)
+    assert dlg and "min(640px" in dlg.group(0) and "100dvh" in dlg.group(0)
+    for cls in (".edlg-head", ".edlg-body", ".edlg-foot"):
+        assert cls in css, cls
+    assert re.search(r"@media \(max-width:800px\)[\s\S]*?#presetDlg \{[^}]*100dvh", css)
+    assert re.search(r"#presetDlg #editor \{ height:100dvh; max-height:100dvh; \}", css)
+    assert "#editorTitle:focus-visible" in css
+    assert re.search(r"#editorTitleText \{[^}]*min-width:0[^}]*"
+                     r"text-overflow:ellipsis", css)
+    assert re.search(r"#editorState \{[^}]*flex:none", css)
 
 
 # --- duplicate ------------------------------------------------------------------
@@ -7864,22 +7942,22 @@ def test_p0_empty_state_layout(app):
     assert "focusQuick" in body
 
 
-def test_p0_editor_opens_visible_and_focuses_title(app):
-    # Тап по строке пресета на телефоне открывает редактор: страница
-    # переходит к заголовку, заголовок получает программный фокус.
+def test_p0_editor_dialog_opens_and_focuses_title(app):
+    # Тап по строке пресета открывает модальный диалог; заголовок получает
+    # программный фокус, страница под диалогом не прокручивается.
     html = _ui_html()
-    assert 'id="editorBlock" hidden' in html
-    assert 'id="editorEmpty"' in html
+    assert 'id="presetDlg"' in html
     assert "$('editor').style.display" not in html
     assert 'id="editor" style=' not in html
     assert re.search(r'<h2 id="editorTitle"[^>]*tabindex="-1"', html), \
         "заголовок редактора должен принимать программный фокус"
     sel = _ui_fn(html, "selectPreset")
-    assert "editorBlock" in sel
-    assert "scrollInstant(" in sel
+    assert "openEditorDialog()" in sel
+    assert "showModal" in _ui_fn(html, "openEditorDialog")
     assert ".focus(" in sel
+    assert "editorBlock" not in sel
     sync = _ui_fn(html, "syncEditorChrome")
-    assert "$('editorEmpty').hidden" in sync and "no-editor" in sync
+    assert "editorEmpty" not in sync and "mainCard" not in sync
     assert "function isEditorOpen(" in html
     assert "function scrollInstant(" in html
     si = _ui_fn(html, "scrollInstant")
@@ -7896,7 +7974,7 @@ def test_p0_editor_close_returns_focus(app):
     assert "focusPresetRow" in close
     assert "focusPresetRow(name)" in close
     hide = _ui_fn(html, "hideEditor")
-    assert "editorBlock" in hide
+    assert "$('presetDlg')" in hide and "dlg.close()" in hide
     del_fn = _ui_fn(html, "del")
     assert "hideEditor()" in del_fn
     assert del_fn.index("await jdel") < del_fn.index("wasCurrent")

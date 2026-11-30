@@ -40,6 +40,7 @@
     --r-s:8px; --r-m:10px; --r-l:12px;
     --z-header:5; --z-nav:6; --z-banner:9; --z-toast:10;
     --conn-banner-h:66px; --hdr-h:53px; --nav-h:0px;
+    --nav-w:0px; --content-w:1040px;
     --focus-ring:2px solid var(--acc);
     --status-ok:var(--acc); --status-err:var(--err); --status-warn:var(--warn);
   }
@@ -76,14 +77,19 @@
     0%, 100% { transform:scale(1); opacity:1; }
     50% { transform:scale(1.35); opacity:.55; }
   }
-  main { display:block; max-width:1200px; padding:var(--sp-5); }
+  main { display:block; --pad-x:0px;
+         width:min(var(--content-w), calc(100% - var(--nav-w) - 2 * var(--pad-x)));
+         margin-left:calc(var(--nav-w) + max(var(--pad-x), (100% - var(--nav-w) - var(--content-w)) / 2));
+         padding:var(--sp-5) 0; }
   .view-panel { min-width:0; }
+  @media (max-width:1023px) { main { --pad-x:var(--sp-5); } }
   @media (min-width:1024px) {
-    header, main, #rtBanner { margin-left:216px; }
+    :root { --nav-w:216px; }
+    header { margin-left:216px; }
     header h1 { display:none; }
   }
   @media (max-width:800px) {
-    main { padding:14px; }
+    main { --pad-x:14px; padding:14px 0; }
   }
   .card { background:var(--card); border:1px solid var(--border); border-radius:var(--r-l);
           padding:var(--sp-6); box-shadow:var(--shadow-1); }
@@ -123,7 +129,7 @@
   .check-result { min-width:0; color:var(--mut); font-size:var(--fs-13); overflow-wrap:anywhere; }
   .status-check .spark { grid-column:1 / -1; margin:0; }
   /* ✕ закрытия редактора — компактная кнопка в конце заголовка */
-  #editorTitle .close { order:2; flex:none; background:none; border:none; box-shadow:none;
+  #editorTitle .close { order:2; flex:none; margin-left:auto; background:none; border:none; box-shadow:none;
                         color:var(--mut); font-size:13px; font-weight:400; padding:2px 7px;
                         border-radius:6px; cursor:pointer; }
   #editorTitle .close:hover { background:var(--hov); color:var(--fg); filter:none; box-shadow:none; }
@@ -241,7 +247,8 @@
   a.btn:hover { border-color:var(--acc); background:var(--hov); }
   /* фокус-кольцо — и у заголовка представления: он получает фокус при смене раздела */
   button:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus-visible,
-  a:focus-visible, pre.log:focus-visible, [data-view-title]:focus-visible {
+  a:focus-visible, pre.log:focus-visible, [data-view-title]:focus-visible,
+  #editorTitle:focus-visible {
     outline:var(--focus-ring); outline-offset:1px; }
   label { display:block; font-size:12px; color:var(--mut); margin-top:12px; }
   input,textarea { width:100%; padding:var(--sp-2) 11px; background:var(--input-bg); color:var(--fg);
@@ -309,6 +316,29 @@
            color:var(--fg); padding:18px; max-width:min(420px, calc(100vw - 32px));
            box-shadow:var(--shadow-2); }
   dialog::backdrop { background:rgba(0,0,0,.45); }
+  /* Редактор пресета: шапка и закреплённый футер не скроллятся, тело — да. */
+  #presetDlg { width:min(640px, calc(100vw - 32px)); max-width:none;
+               max-height:calc(100dvh - 32px); padding:0; overflow:hidden; }
+  #presetDlg #editor { display:flex; flex-direction:column;
+                       max-height:calc(100dvh - 34px); }
+  .edlg-head { padding:var(--sp-4) var(--sp-4) 0; }
+  #editorTitle { display:flex; align-items:center; gap:var(--sp-2); margin:0;
+                 font-size:var(--fs-18); font-weight:650; }
+  /* Длинное имя (до 64 символов) сжимается с ellipsis, не выталкивая чип и ✕. */
+  #editorTitleText { min-width:0; overflow:hidden; text-overflow:ellipsis;
+                     white-space:nowrap; }
+  #editorState { flex:none; }
+  .edlg-body { min-height:0; overflow:auto; padding:0 var(--sp-4); }
+  .edlg-foot { padding:var(--sp-3) var(--sp-4) var(--sp-4);
+               border-top:1px solid var(--border); background:var(--card); }
+  @media (max-width:800px) {
+    #presetDlg { position:fixed; inset:0; width:100%; height:100dvh;
+                 max-width:100%; max-height:100dvh; margin:0;
+                 border:0; border-radius:0; }
+    #presetDlg #editor { height:100dvh; max-height:100dvh; }
+    #presetDlg .edlg-body { flex:1; }
+    .edlg-foot { padding-bottom:calc(var(--sp-4) + env(safe-area-inset-bottom)); }
+  }
   #confirmMsg { margin:0; white-space:pre-line; }
   .dlgtitle { margin:0; font-weight:600; }
   .dlgsub { margin:4px 0 0; font-size:12px; color:var(--mut); }
@@ -366,13 +396,6 @@
              padding:1px 8px; margin-left:var(--sp-2); }
   .edstate.dirty { color:var(--warn); border-color:var(--warn); }
   .edstate.active { color:var(--status-ok); border-color:var(--acc); }
-  /* Пустое состояние центральной карточки: редактор закрыт, но пресеты есть.
-     Закрытый редактор не оставляет пустой заголовок с линией. */
-  .edempty { display:flex; align-items:center; flex-wrap:wrap; gap:10px;
-             font-size:13px; color:var(--mut); padding:2px 0 14px;
-             border-bottom:1px solid var(--border); margin-bottom:14px; }
-  #mainCard.no-editor #sec-diag { margin-top:0; padding-top:0; border-top:0; }
-  #editorTitle { scroll-margin-top:64px; }
   /* Телефон (≤800px): пальцы вместо мыши — цели ≥44px; поля 16px, иначе
      iOS приближает страницу при фокусе (UX-02). Блок обязан идти ПОСЛЕ
      базовых input/button правил — cascade. */
@@ -408,7 +431,7 @@
     :root { --nav-h:53px; }
     #secNav { position:sticky; top:var(--hdr-h); z-index:var(--z-nav);
               backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(8px); }
-    section[id], h2[id^="sec-"], #editorTitle { scroll-margin-top:calc(var(--hdr-h) + var(--nav-h) + 8px); }
+    section[id], h2[id^="sec-"] { scroll-margin-top:calc(var(--hdr-h) + var(--nav-h) + 8px); }
   }
   @media (max-width:800px) {
     .card, .status-hero { padding:var(--sp-5); }
@@ -429,7 +452,8 @@
      страницы; боковые отступы повторяет у main, чтобы стоять с ним в одну
      колонку. Вес — предупреждение: сплошной красный здесь только у
      необратимого. Кнопки — той же парной сеткой, что .actions карточек. */
-  #rtBanner { margin:var(--sp-5) max(var(--sp-5), calc((100% - 1340px)/2)) 0;
+  #rtBanner { width:min(var(--content-w), calc(100% - var(--nav-w)));
+              margin:var(--sp-5) 0 0 calc(var(--nav-w) + max(0px, (100% - var(--nav-w) - var(--content-w)) / 2));
               padding:var(--sp-3) var(--sp-4); border:1px solid var(--warn);
               border-left-width:3px; border-radius:var(--r-m); background:var(--card);
               box-shadow:var(--shadow-1); font-size:var(--fs-13); }
@@ -440,14 +464,14 @@
   /* рецепт для SSH — моноширинным, длинная команда переносится, а не рвёт вьюпорт */
   #rtBanner .rt-hint code { font-family:var(--font-mono); font-size:var(--fs-12);
                             color:var(--fg); overflow-wrap:anywhere; }
+  @media (max-width:1023px) {
+    #rtBanner { width:calc(100% - 2 * var(--sp-5)); margin:var(--sp-5) auto 0; }
+  }
   .rt-actions { display:grid; grid-template-columns:1fr 1fr; gap:var(--sp-2); margin-top:var(--sp-3); }
   /* телефон: отступы — как у main, кнопки — в столбик (после базовых правил:
      та же специфичность, мобильные должны идти позже по каскаду) */
   @media (max-width:800px) {
-    #rtBanner { margin:14px 14px 0; }
+    #rtBanner { width:calc(100% - 28px); margin:14px auto 0; }
     .rt-actions { grid-template-columns:1fr; }
-  }
-  @media (min-width:1024px) {
-    #rtBanner { margin-left:calc(216px + var(--sp-5)); }
   }
   @media (prefers-reduced-motion: no-preference) { html { scroll-behavior:smooth; } }

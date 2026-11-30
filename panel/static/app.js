@@ -1074,9 +1074,13 @@ function openPresetMenu(name) {
 
 function escapeHtml(s) { return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 
-// Редактор открыт/закрыт: единственный признак — видимость обёртки.
-// У формы #editor своего display нет, иначе два источника истины разъедутся.
-function isEditorOpen() { return !$('editorBlock').hidden; }
+// Редактор открыт/закрыт: единственный признак — состояние нативного диалога.
+function isEditorOpen() { return $('presetDlg').open; }
+
+function openEditorDialog() {
+  const dlg = $('presetDlg');
+  if (!dlg.open) dlg.showModal();
+}
 
 // Мгновенный переход без smooth-анимации. behavior:'instant' поддерживают не
 // все движки: неизвестное значение enum бросает TypeError. Без фолбэка это
@@ -1116,8 +1120,6 @@ function syncEditorChrome() {
   const noPresets = !lastPresets.length;
   $('foSection').hidden = lastPresets.length < 2;
   $('btnExport').hidden = noPresets;
-  $('editorEmpty').hidden = noPresets || isEditorOpen();
-  $('mainCard').classList.toggle('no-editor', !isEditorOpen());
 }
 
 async function selectPreset(name, fromRoute = false) {
@@ -1146,9 +1148,9 @@ async function selectPreset(name, fromRoute = false) {
     current = name;
     const listen = Array.isArray(cfg.listen) ? cfg.listen.join('\n') : (cfg.listen || '');
     $('editorTitleText').textContent = 'Редактор — '+name;
-    $('editorBlock').hidden = false;
-    syncEditorChrome();
     $('btnCloseEditor').hidden = false;
+    openEditorDialog();
+    syncEditorChrome();
     $('f_name').value = name;
     $('f_name').disabled = false;
     $('f_listen').value = listen.replace(/^socks:\/\//gm, '');
@@ -1169,11 +1171,9 @@ async function selectPreset(name, fromRoute = false) {
     // «Пресетов пока нет» поверх skeleton: подсветить нечего.
     if (lastPresets.length) renderPresets(lastPresets);
     $('msg').textContent = '';
-    // Телефон: строка списка далеко внизу — сразу переходим к редактору
-    // и отдаём фокус заголовку (tabindex="-1"), а не оставляем его на <body>.
-    const title = $('editorTitle');
-    scrollInstant(title, 'start');
-    title.focus({preventScroll:true});
+    // Диалог сам ловит фокус; отдаём его заголовку (tabindex="-1"),
+    // а не оставляем на кнопке закрытия.
+    $('editorTitle').focus({preventScroll:true});
   } catch (e) { flash(e.message, false); }
 }
 
@@ -1181,9 +1181,9 @@ async function newPreset() {
   if (!(await maybeDiscard())) return;
   current = null;
   $('editorTitleText').textContent = 'Редактор — новый';
-  $('editorBlock').hidden = false;
-  syncEditorChrome();
   $('btnCloseEditor').hidden = false;
+  openEditorDialog();
+  syncEditorChrome();
   $('f_name').disabled = false;
   ['f_name','f_listen','f_upstream','f_username','f_password','f_log','f_host_resolver_rules','f_extra_headers','f_insecure_concurrency']
     .forEach(id => $(id).value = '');
@@ -1234,11 +1234,22 @@ function hideEditor() {
   current = null;
   editorOriginalPayload = null;
   dirty = false;
-  $('editorBlock').hidden = true;
+  const dlg = $('presetDlg');
+  if (dlg.open) dlg.close();
   setHash(null);
   setEditorState();
   syncEditorChrome();
 }
+
+// Esc в диалоге: нативный cancel сам форму не закрывает — сначала dirty-guard.
+let editorClosing = false;
+$('presetDlg').addEventListener('cancel', async (e) => {
+  e.preventDefault();
+  if (editorClosing) return;
+  editorClosing = true;
+  try { await closeEditor(); }
+  finally { editorClosing = false; }
+});
 
 // Чип состояния редактора (UX-04): ровно три состояния — «активен»
 // (открытый пресет сейчас работает), «изменено» (несохранённые правки),
@@ -2555,10 +2566,10 @@ function validateUpstream() {
 $('f_upstream').addEventListener('input', validateUpstream);
 window.addEventListener('beforeunload', (e) => { if (dirty) { e.preventDefault(); e.returnValue = ''; } });
 
-// Горячие клавиши: Ctrl/Cmd+S — сохранить, «/» — поиск, Esc — закрыть редактор.
+// Горячие клавиши: Ctrl/Cmd+S — сохранить, «/» — поиск. Esc обрабатывает
+// нативный cancel диалога редактора (см. обработчик #presetDlg).
 // e.code — физическая клавиша: Ctrl+S работает и в русской раскладке («ы»),
 // e.key остаётся fallback для браузеров без KeyboardEvent.code.
-let escSawDialog = false;
 document.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && (e.code === 'KeyS' || e.key.toLowerCase() === 's')) {
     if (isEditorOpen()) { e.preventDefault(); save(null); }
@@ -2566,20 +2577,10 @@ document.addEventListener('keydown', (e) => {
   }
   if ((e.code === 'Slash' || e.key === '/') && !e.ctrlKey && !e.metaKey
       && !/^(INPUT|TEXTAREA)$/.test(e.target.tagName)) {
+    if (isEditorOpen()) return; // фон диалога инертен — не уводим фокус из формы
     e.preventDefault(); $('search').focus();
     return;
   }
-  // Esc на keydown только запоминает, был ли открыт dialog: тот закроется сам,
-  // и keyup не должен переоткрыть confirm поверх только что закрытого
-  if (e.key === 'Escape') escSawDialog = !!document.querySelector('dialog[open]');
-});
-// Esc закрываем редактор по keyup: close-watcher того же Esc успевает отменить
-// confirm, открытый при dirty-форме из keydown (замер: cancel через +0.3мс)
-document.addEventListener('keyup', (e) => {
-  if (e.key !== 'Escape' || escSawDialog || document.querySelector('dialog[open]')) return;
-  // Условие — видимость редактора, а не current: Esc работает и в режиме
-  // нового пресета (current === null); SUMMARY — Esc там закрыл <details>
-  if (isEditorOpen() && e.target.tagName !== 'SUMMARY') closeEditor();
 });
 
 // Следим за «прилипанием»: пользователь у самого низа → автоскролл включён,
