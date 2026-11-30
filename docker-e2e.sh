@@ -275,6 +275,47 @@ grep -qi "stale" /tmp/stale-stop.log \
   && echo "stale-pid message: OK" \
   || { echo "FAIL: no stale-pid message in stop output"; cat /tmp/stale-stop.log; exit 1; }
 
+echo "==> boot self-heal: break flask and restart"
+# Имитируем opkg upgrade python3: пакеты остались в site-packages старого
+# интерпретатора. Рестарт init-скрипта должен заметить это и починить в фоне,
+# не задерживая запуск S99naiveproxy.
+BOOT_SITE=\$(/opt/bin/python3 -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')
+echo "boot self-heal site-packages: \$BOOT_SITE"
+rm -rf /tmp/boot-selfheal-bak
+mkdir -p /tmp/boot-selfheal-bak
+mv "\$BOOT_SITE/flask" /tmp/boot-selfheal-bak/
+for d in "\$BOOT_SITE"/flask-*.dist-info; do mv "\$d" /tmp/boot-selfheal-bak/; done
+/opt/etc/init.d/S99naivepanel restart >/tmp/boot-selfheal-restart.log 2>&1 || true
+grep -q "deps repair" /opt/var/log/naivepanel.log || {
+  echo "FAIL: init did not schedule deps repair"
+  cat /tmp/boot-selfheal-restart.log
+  tail -n 30 /opt/var/log/naivepanel.log
+  exit 1
+}
+boot_ok=0
+for i in \$(seq 1 90); do
+  if curl -fsS --connect-timeout 2 --max-time 3 http://127.0.0.1:8089/api/status \
+      >/tmp/boot-selfheal-status.json 2>/dev/null; then
+    boot_ok=1
+    break
+  fi
+  sleep 2
+done
+[ "\$boot_ok" = "1" ] || {
+  echo "FAIL: panel did not come back after boot self-heal"
+  tail -n 40 /opt/var/log/naivepanel.log
+  exit 1
+}
+/opt/bin/python3 -c 'import flask' \
+  || { echo "FAIL: flask not importable after boot self-heal"; exit 1; }
+/opt/bin/python3 - <<'PY'
+import json
+status = json.load(open("/tmp/boot-selfheal-status.json", encoding="utf-8"))
+assert status["runtime"]["state"] == "ok", status["runtime"]
+PY
+rm -rf /tmp/boot-selfheal-bak
+echo "boot self-heal: OK (init repaired flask and started the panel)"
+
 echo "==> naive binary: auto-install via install.sh (real GitHub API + asset)"
 # контейнер той же архитектуры, что хост; musl-static сборка запускается в
 # Debian реальным --version. НО: klzgrad не выпускает x86_64-static, а

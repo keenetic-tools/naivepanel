@@ -19,15 +19,21 @@
 # shellcheck disable=SC2034  # читает rc.func при source
 ENABLED=yes
 PROG=naivepanel
-APP=/opt/etc/naive/panel/naivepanel.py
-PIDFILE=/opt/var/run/naivepanel.pid
-LOGFILE=/opt/var/log/naivepanel.log
-CONF=/opt/etc/naive/panel/panel.conf
+APP=${APP:-/opt/etc/naive/panel/naivepanel.py}
+PIDFILE=${PIDFILE:-/opt/var/run/naivepanel.pid}
+LOGFILE=${LOGFILE:-/opt/var/log/naivepanel.log}
+CONF=${CONF:-/opt/etc/naive/panel/panel.conf}
+PANEL_DIR=${PANEL_DIR:-/opt/etc/naive/panel}
+PIP=${PIP:-/opt/bin/pip3}
 
 # python в Entware живёт в /opt/bin; fallback — системный
-PYTHON=/opt/bin/python3
+PYTHON_ENTWARE=${PYTHON_ENTWARE:-/opt/bin/python3}
+PYTHON=${PYTHON:-$PYTHON_ENTWARE}
 [ -x "$PYTHON" ] || PYTHON=/opt/bin/python
 [ -x "$PYTHON" ] || PYTHON=$(command -v python3 || echo python3)
+
+REPAIR_PID="$PIDFILE.repair"
+STOPFILE="$PIDFILE.stop"
 
 # --- PID identity (SEC-05) ---------------------------------------------------
 # comm у панели — python3, как и у любого другого python-процесса роутера:
@@ -51,6 +57,189 @@ running() {
     return 0
 }
 
+# --- Python deps self-heal (boot) -------------------------------------------
+# После `opkg upgrade python3` старый интерпретатор продолжает работать, а
+# pip-пакеты и C-расширения (bcrypt) остаются в site-packages прежней версии.
+# Перед запуском проверяем импорты; если сломано — ремонтируем в фоне, чтобы
+# S99naiveproxy и naive не ждали opkg/pip. Отключается NAIVEPANEL_SELFHEAL=0.
+#@np-selfheal-begin
+conf_get() {  # $1=KEY → последнее значение; кавычки и пробелы как у панели
+    sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$CONF" 2>/dev/null \
+        | tail -n 1 \
+        | tr -d '\r' \
+        | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' \
+              -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//"
+}
+
+panel_bind() {
+    local b
+    b=${NAIVEPANEL_BIND:-}
+    [ -n "$b" ] || b=$(conf_get NAIVEPANEL_BIND)
+    echo "${b:-127.0.0.1:8089}"
+}
+
+bind_host() {  # → хост bind-адреса: [::1]:8089, localhost:8089, ::1
+    local b
+    b=$(panel_bind)
+    case "$b" in
+        \[*\]*) b=${b#\[}; b=${b%%\]*} ;;
+        *:*:*) ;;
+        *:*) b=${b%:*} ;;
+    esac
+    echo "$b"
+}
+
+is_loopback_bind() {
+    case "$(bind_host)" in
+        localhost|127.*|::1) return 0 ;;
+    esac
+    return 1
+}
+
+deps_list() {
+    echo flask
+    is_loopback_bind || echo waitress
+    if [ -f "$PANEL_DIR/admin.pass" ]; then
+        echo bcrypt
+    fi
+}
+
+deps_ok() {
+    NP_DEPS="$(deps_list)" "$PYTHON" -c '
+import os, sys
+if sys.version_info < (3, 10):
+    sys.exit(1)
+for m in os.environ.get("NP_DEPS", "").split():
+    __import__(m)
+' >/dev/null 2>&1
+}
+
+deps_log() {
+    echo "deps: $*" >>"$LOGFILE"
+}
+
+run_cmd() {
+    if command -v timeout >/dev/null 2>&1; then
+        timeout 120 "$@"
+    else
+        "$@"
+    fi
+}
+
+python_ok() {
+    "$PYTHON" -c 'import sys; sys.exit(0 if sys.version_info >= (3,10) else 1)' 2>/dev/null
+}
+
+ensure_deps() {
+    deps_ok && return 0
+    if command -v opkg >/dev/null 2>&1; then
+        run_cmd opkg update >/dev/null 2>&1 || true
+    fi
+    if [ ! -x "$PYTHON" ] || ! python_ok; then
+        if command -v opkg >/dev/null 2>&1; then
+            deps_log "python3 missing or older than 3.10; installing via opkg"
+            run_cmd opkg install python3 >>"$LOGFILE" 2>&1 \
+                || deps_log "opkg install python3 failed"
+            # после установки Entware-интерпретатор важнее системного fallback:
+            # пакеты ставились для него, им же должна стартовать панель
+            if [ -x "$PYTHON_ENTWARE" ]; then
+                PYTHON=$PYTHON_ENTWARE
+            elif [ -x /opt/bin/python ]; then
+                PYTHON=/opt/bin/python
+            fi
+        fi
+    fi
+    for m in $(deps_list); do
+        "$PYTHON" -c "import $m" >/dev/null 2>&1 && continue
+        case "$m" in
+            bcrypt)
+                if command -v opkg >/dev/null 2>&1; then
+                    deps_log "bcrypt missing; reinstalling python3-bcrypt"
+                    run_cmd opkg install --force-reinstall python3-bcrypt >>"$LOGFILE" 2>&1 \
+                        || deps_log "opkg install python3-bcrypt failed"
+                else
+                    deps_log "bcrypt missing; opkg not found"
+                fi
+                ;;
+            *)
+                if [ "$m" = flask ]; then
+                    pkg=python3-flask
+                else
+                    pkg=python3-waitress
+                fi
+                if command -v opkg >/dev/null 2>&1; then
+                    deps_log "$m missing; installing $pkg"
+                    if run_cmd opkg install "$pkg" >>"$LOGFILE" 2>&1; then
+                        "$PYTHON" -c "import $m" >/dev/null 2>&1 && continue
+                        # opkg считает пакет установленным, но файлы остались
+                        # в site-packages старого Python: пересобираем/ставим
+                        deps_log "$pkg is up to date but $m still missing; force-reinstall"
+                        run_cmd opkg install --force-reinstall "$pkg" \
+                            >>"$LOGFILE" 2>&1 || true
+                        "$PYTHON" -c "import $m" >/dev/null 2>&1 && continue
+                    else
+                        deps_log "$pkg unavailable; falling back to pip"
+                    fi
+                    run_cmd opkg install python3-pip >>"$LOGFILE" 2>&1 \
+                        || deps_log "opkg install python3-pip failed"
+                else
+                    deps_log "$m missing; opkg not found; trying pip"
+                fi
+                run_cmd "$PIP" install --no-cache-dir "$m" >>"$LOGFILE" 2>&1 \
+                    || deps_log "pip install $m failed"
+                ;;
+        esac
+    done
+    deps_ok
+}
+
+repair_running() {
+    [ -f "$REPAIR_PID" ] || return 1
+    rpid=$(cat "$REPAIR_PID" 2>/dev/null) || return 1
+    [ -n "$rpid" ] || return 1
+    kill -0 "$rpid" 2>/dev/null || return 1
+    if [ -r "/proc/$rpid/cmdline" ]; then
+        grep -aq "S99naivepanel" "/proc/$rpid/cmdline" 2>/dev/null || return 1
+        grep -aq "repair-worker" "/proc/$rpid/cmdline" 2>/dev/null || return 1
+    fi
+    return 0
+}
+
+repair_worker() {
+    trap 'rm -f "$REPAIR_PID"' EXIT
+    trap 'rm -f "$REPAIR_PID"; exit 0' INT TERM
+    attempt=1
+    while [ "$attempt" -le 3 ]; do
+        deps_log "repair attempt $attempt/3"
+        if ensure_deps; then
+            if [ -f "$STOPFILE" ]; then
+                deps_log "stop requested; panel not started"
+                return 1
+            fi
+            start_panel
+            return $?
+        fi
+        attempt=$((attempt + 1))
+        if [ "$attempt" -le 3 ]; then
+            sleep "${NAIVEPANEL_SELFHEAL_DELAY:-20}"
+        fi
+    done
+    deps_log "repair failed after 3 attempts; fix over SSH:"
+    if [ ! -x "$PYTHON" ] || ! python_ok; then
+        deps_log "  opkg install python3"
+    fi
+    deps_log "  $PYTHON -m pip install --no-cache-dir flask waitress"
+    deps_log "  opkg install --force-reinstall python3-bcrypt"
+    deps_log "  $0 restart"
+    return 1
+}
+#@np-selfheal-end
+
+# panel.conf читает и сам naivepanel.py; здесь нужен только init-only ключ
+SELFHEAL_CONF=$(conf_get NAIVEPANEL_SELFHEAL)
+SELFHEAL=${NAIVEPANEL_SELFHEAL:-${SELFHEAL_CONF:-1}}
+
+
 # грубая ротация при старте: пока сервис работает, лог аппендится без
 # ограничений; между рестартами его периодически обрезает сам naivepanel.py
 # (фоновый поток, тот же порог 5M). Размер берём du -k (блоки, без чтения
@@ -65,19 +254,16 @@ truncate_log() {
     fi
 }
 
-start() {
+start_panel() {
+    [ -f "$STOPFILE" ] && { echo "stop requested; not starting $PROG"; return 1; }
     if running; then
         echo "$PROG already running (pid=$(cat "$PIDFILE"))"
         return 0
     fi
     [ -f "$APP" ] || { echo "no app: $APP"; return 1; }
-    [ -d /opt/var/log ] || mkdir -p /opt/var/log
-    [ -d /opt/var/run ] || mkdir -p /opt/var/run
     truncate_log
-    # bind показываем из panel.conf чисто для лога — сам файл шеллом не
-    # исполняется (сломанная строка в конфиге не должна уронить сервис)
-    bind=$(sed -n 's/^[[:space:]]*NAIVEPANEL_BIND=//p' "$CONF" 2>/dev/null | head -n 1 | tr -d '"')
-    echo "starting $PROG on ${bind:-127.0.0.1:8089}"
+    bind=$(panel_bind)
+    echo "starting $PROG on ${bind}"
     nohup "$PYTHON" "$APP" >>"$LOGFILE" 2>&1 &
     echo $! > "$PIDFILE"
     sleep 1
@@ -91,7 +277,53 @@ start() {
     fi
 }
 
+start() {
+    rm -f "$STOPFILE"
+    if running; then
+        echo "$PROG already running (pid=$(cat "$PIDFILE"))"
+        return 0
+    fi
+    [ -d "$(dirname "$LOGFILE")" ] || mkdir -p "$(dirname "$LOGFILE")"
+    [ -d "$(dirname "$PIDFILE")" ] || mkdir -p "$(dirname "$PIDFILE")"
+    if ! deps_ok; then
+        if [ "$SELFHEAL" = "0" ]; then
+            deps_log "python deps broken; self-heal disabled; fix over SSH:"
+            deps_log "  $PYTHON -m pip install --no-cache-dir flask waitress"
+            deps_log "  opkg install --force-reinstall python3-bcrypt"
+            deps_log "  $0 restart"
+            echo "deps broken; self-heal disabled (see $LOGFILE)"
+            return 1
+        fi
+        if repair_running; then
+            deps_log "deps repair already in progress (pid=$(cat "$REPAIR_PID"))"
+            echo "deps repair already in progress (see $LOGFILE)"
+            return 0
+        fi
+        deps_log "python deps broken; deps repair started in background"
+        nohup "$0" repair-worker >>"$LOGFILE" 2>&1 &
+        echo $! > "$REPAIR_PID"
+        echo "deps repair started in background (see $LOGFILE)"
+        return 0
+    fi
+    start_panel
+}
+
 stop() {
+    : > "$STOPFILE"
+    if repair_running; then
+        rpid=$(cat "$REPAIR_PID" 2>/dev/null)
+        echo "stopping deps repair (pid=$rpid)"
+        kill -TERM "$rpid" 2>/dev/null
+        for _ in 1 2 3 4 5; do
+            kill -0 "$rpid" 2>/dev/null || break
+            sleep 1
+        done
+        if kill -0 "$rpid" 2>/dev/null; then
+            echo "force-killing deps repair (pid=$rpid)"
+            kill -KILL "$rpid" 2>/dev/null
+        fi
+        rm -f "$REPAIR_PID"
+    fi
     if ! running; then
         echo "$PROG not running"
         rm -f "$PIDFILE"
@@ -126,6 +358,9 @@ status() {
     if running; then
         echo "$PROG is running (pid=$(cat "$PIDFILE"))"
         return 0
+    elif repair_running; then
+        echo "deps repair in progress (pid=$(cat "$REPAIR_PID"))"
+        return 1
     else
         echo "$PROG is NOT running"
         return 1
@@ -137,6 +372,7 @@ case "$1" in
     stop)    stop ;;
     restart) stop; start ;;
     status)  status ;;
+    repair-worker) repair_worker ;;
     *) echo "Usage: $0 {start|stop|restart|status}"; exit 1 ;;
 esac
 

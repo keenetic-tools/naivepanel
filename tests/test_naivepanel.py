@@ -1559,6 +1559,15 @@ def test_readme_documents_rename_and_unified_failover(app):
         assert contract in readme, contract
 
 
+def test_docs_describe_python_upgrade_selfheal(app):
+    readme = (APP_DIR / "README.md").read_text(encoding="utf-8")
+    doc = (APP_DIR / "docs" / "UI-GUIDELINES.md").read_text(encoding="utf-8")
+    for contract in ("opkg upgrade python3", "S99naivepanel",
+                     "NAIVEPANEL_SELFHEAL", "deps repair"):
+        assert contract in readme, contract
+    assert "фонов" in doc.lower()
+
+
 def test_docs_describe_dialog_editor_and_1040_column(app):
     doc = (APP_DIR / "docs" / "UI-GUIDELINES.md").read_text(encoding="utf-8")
     readme = (APP_DIR / "README.md").read_text(encoding="utf-8")
@@ -3568,9 +3577,11 @@ esac
 
 _DEPS_FAKE_OPKG = r"""#!/bin/sh
 echo "opkg $*" >> "$FAKE_STATE/calls"
+if [ -f "$FAKE_STATE/opkg.sleep" ]; then sleep 4; fi
 case "$1" in
   update) exit 0 ;;
   install)
+    if [ -f "$FAKE_STATE/opkg.noop" ]; then exit 0; fi
     case "$2" in
       # в фидах Entware этих пакетов нет — установщик уходит в pip
       python3-flask|python3-waitress) exit 1 ;;
@@ -3580,6 +3591,15 @@ case "$1" in
     esac ;;
 esac
 """
+
+# Тот же стаб, но умеет ещё играть роль запущенной панели: при вызове
+# `python3 /path/naivepanel.py` живёт, пока его не убьют.
+_DEPS_FAKE_PYTHON_APP = _DEPS_FAKE_PYTHON.replace(
+    "#!/bin/sh\n", """#!/bin/sh
+if [ "$1" != "-c" ]; then
+    while :; do sleep 1; done
+fi
+""", 1)
 
 _DEPS_FAKE_PIP = r"""#!/bin/sh
 echo "pip $*" >> "$FAKE_STATE/calls"
@@ -6567,6 +6587,337 @@ def test_s99naivepanel_checks_pid_identity(app):
     assert "cmdline" in body and "naivepanel\\.py" in body
     m = re.search(r"running\(\) \{(.*?)\n\}", src, re.S)
     assert m and "pid_is_ours" in m.group(1), "running() не проверяет identity"
+
+
+def _run_selfheal_block(tmp_path, *, missing=(), bind=None, admin_pass=False,
+                        pip_disabled=False, selfheal="1", worker=False,
+                        python_missing=False, bind_line=None):
+    state = Path(tempfile.mkdtemp(prefix="selfheal", dir=tmp_path))
+    for mod in missing:
+        (state / f"{mod}.missing").write_text("")
+    if pip_disabled:
+        (state / "pip.disabled").write_text("")
+    panel = state / "panel"
+    panel.mkdir()
+    if admin_pass:
+        (panel / "admin.pass").write_text("admin:$2b$12$x\n")
+    if bind_line is not None:
+        (panel / "panel.conf").write_text(bind_line)
+    elif bind:
+        (panel / "panel.conf").write_text(f'NAIVEPANEL_BIND="{bind}"\n')
+    bin_dir = state / "bin"
+    bin_dir.mkdir()
+    for name, body in (("python3", _DEPS_FAKE_PYTHON),
+                       ("opkg", _DEPS_FAKE_OPKG), ("pip3", _DEPS_FAKE_PIP)):
+        (bin_dir / name).write_text(body)
+        (bin_dir / name).chmod(0o755)
+    block = (APP_DIR / "S99naivepanel").read_text(encoding="utf-8")
+    block = block.split("#@np-selfheal-begin")[1].split("#@np-selfheal-end")[0]
+    harness = state / "harness.sh"
+    py = f"{bin_dir}/missing-python" if python_missing else f"{bin_dir}/python3"
+    harness.write_text(
+        "#!/bin/sh\nset -u\n"
+        f'PYTHON="{py}"; PYTHON_ENTWARE="{bin_dir}/python3"; PIP="{bin_dir}/pip3"\n'
+        f'PANEL_DIR="{panel}"; CONF="{panel}/panel.conf"\n'
+        f'LOGFILE="{state}/panel.log"; PIDFILE="{state}/panel.pid"\n'
+        f'REPAIR_PID="{state}/repair.pid"; STOPFILE="{state}/stop"\n'
+        f'NAIVEPANEL_SELFHEAL="{selfheal}"; NAIVEPANEL_SELFHEAL_DELAY="0"\n'
+        'start_panel() { echo start_panel >> "$FAKE_STATE/calls"; }\n'
+        f"{block}\n"
+        + ("repair_worker; echo worker=$?\n" if worker else
+           "deps_ok; echo deps_ok=$?\n"
+           "ensure_deps; echo ensure_deps=$?\n"),
+        encoding="utf-8")
+    harness.chmod(0o755)
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+           "FAKE_STATE": str(state)}
+    proc = subprocess.run(["/bin/sh", str(harness)], capture_output=True,
+                          text=True, env=env, timeout=60)
+    calls = (state / "calls").read_text() if (state / "calls").exists() else ""
+    return proc.returncode, proc.stdout + proc.stderr, calls, state
+
+
+def _make_init_env(tmp_path, *, missing=(), bind=None, admin_pass=False,
+                   pip_disabled=False, opkg_noop=False, opkg_sleep=False,
+                   conf_selfheal=None, selfheal_env=None):
+    """Полный init-скрипт с подменёнными путями: start/stop/status по-настоящему."""
+    state = Path(tempfile.mkdtemp(prefix="init", dir=tmp_path))
+    for mod in missing:
+        (state / f"{mod}.missing").write_text("")
+    if pip_disabled:
+        (state / "pip.disabled").write_text("")
+    if opkg_noop:
+        (state / "opkg.noop").write_text("")
+    if opkg_sleep:
+        (state / "opkg.sleep").write_text("")
+    panel = state / "panel"
+    panel.mkdir()
+    (panel / "naivepanel.py").write_text("# fake app\n")
+    if admin_pass:
+        (panel / "admin.pass").write_text("admin:$2b$12$x\n")
+    conf = panel / "panel.conf"
+    lines = []
+    if bind:
+        lines.append(f'NAIVEPANEL_BIND="{bind}"\n')
+    if conf_selfheal is not None:
+        lines.append(f"NAIVEPANEL_SELFHEAL={conf_selfheal}\n")
+    if lines:
+        conf.write_text("".join(lines))
+    bin_dir = state / "bin"
+    bin_dir.mkdir()
+    for name, body in (("python3", _DEPS_FAKE_PYTHON_APP),
+                       ("opkg", _DEPS_FAKE_OPKG), ("pip3", _DEPS_FAKE_PIP)):
+        (bin_dir / name).write_text(body)
+        (bin_dir / name).chmod(0o755)
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+           "FAKE_STATE": str(state),
+           "APP": str(panel / "naivepanel.py"),
+           "PIDFILE": str(state / "panel.pid"),
+           "LOGFILE": str(state / "panel.log"),
+           "CONF": str(conf),
+           "PANEL_DIR": str(panel),
+           "PYTHON": str(bin_dir / "python3"),
+           "PYTHON_ENTWARE": str(bin_dir / "python3"),
+           "PIP": str(bin_dir / "pip3"),
+           "NAIVEPANEL_SELFHEAL_DELAY": "0"}
+    env.pop("NAIVEPANEL_SELFHEAL", None)
+    if selfheal_env is not None:
+        env["NAIVEPANEL_SELFHEAL"] = selfheal_env
+    return state, env
+
+
+def _run_init(env, *args):
+    proc = subprocess.run(
+        ["/bin/sh", str(APP_DIR / "S99naivepanel"), *map(str, args)],
+        capture_output=True, text=True, env=env, timeout=60)
+    return proc.returncode, proc.stdout + proc.stderr
+
+
+def _wait_for(predicate, timeout=10):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def _stop_init(state, env):
+    _run_init(env, "stop")
+    pidfile = state / "panel.pid"
+    if pidfile.exists():
+        try:
+            os.kill(int(pidfile.read_text().strip()), 9)
+        except (ProcessLookupError, ValueError):
+            pass
+
+
+
+def test_s99naivepanel_selfheals_broken_python(app):
+    src = _init_src("S99naivepanel")
+    for marker in ("#@np-selfheal-begin", "#@np-selfheal-end",
+                   "deps_ok", "ensure_deps", "repair_worker",
+                   "repair_running", "NAIVEPANEL_SELFHEAL",
+                   "python3-flask", "python3-pip",
+                   "--force-reinstall python3-bcrypt", "timeout 120",
+                   "deps repair"):
+        assert marker in src, marker
+    start = re.search(r"start\(\) \{(.*?)\n\}", src, re.S).group(1)
+    assert "deps_ok" in start and "repair-worker" in start
+    assert start.index("deps_ok") < start.index("nohup")
+    stop = re.search(r"stop\(\) \{(.*?)\n\}", src, re.S).group(1)
+    assert "repair_running" in stop and "kill" in stop
+
+
+def test_selfheal_healthy_makes_no_package_calls(tmp_path):
+    rc, out, calls, _ = _run_selfheal_block(tmp_path)
+    assert rc == 0 and "deps_ok=0" in out and "ensure_deps=0" in out
+    assert calls == ""
+
+
+def test_selfheal_installs_missing_flask(tmp_path):
+    rc, out, calls, _ = _run_selfheal_block(tmp_path, missing=("flask",))
+    assert rc == 0 and "deps_ok=3" in out and "ensure_deps=0" in out
+    assert "opkg install python3-flask" in calls
+    assert "pip install --no-cache-dir flask" in calls
+
+
+def test_selfheal_skips_optional_modules(tmp_path):
+    rc, out, calls, _ = _run_selfheal_block(tmp_path, bind="127.0.0.1:8089")
+    assert rc == 0 and calls == ""
+    rc, out, calls, _ = _run_selfheal_block(tmp_path, bind="192.168.1.1:8089",
+                                            missing=("waitress",))
+    assert rc == 0 and "waitress" in calls
+    rc, out, calls, _ = _run_selfheal_block(tmp_path, admin_pass=True,
+                                            missing=("bcrypt",))
+    assert rc == 0 and "--force-reinstall python3-bcrypt" in calls
+
+
+def test_selfheal_retries_then_logs_recipe(tmp_path):
+    rc, out, calls, state = _run_selfheal_block(
+        tmp_path, missing=("flask",), pip_disabled=True, worker=True)
+    assert "worker=1" in out
+    assert calls.count("opkg update") == 3
+    assert "start_panel" not in calls
+    log = (state / "panel.log").read_text(encoding="utf-8")
+    assert "repair failed" in log and "pip install --no-cache-dir flask" in log
+
+
+def test_selfheal_start_returns_before_repair(app):
+    src = _init_src("S99naivepanel")
+    start = re.search(r"start\(\) \{(.*?)\n\}", src, re.S).group(1)
+    assert start.index("deps_ok") < start.index("repair_running")
+    assert start.index("repair_running") < start.index('nohup "$0" repair-worker')
+    assert 'nohup "$0" repair-worker' in start and "return 0" in start
+
+
+def test_selfheal_does_not_spawn_second_worker(app):
+    src = _init_src("S99naivepanel")
+    start = re.search(r"start\(\) \{(.*?)\n\}", src, re.S).group(1)
+    assert start.index("repair_running") < start.index('nohup "$0" repair-worker')
+
+
+def test_selfheal_stop_kills_worker(app):
+    src = _init_src("S99naivepanel")
+    stop = re.search(r"stop\(\) \{(.*?)\n\}", src, re.S).group(1)
+    assert stop.index("repair_running") < stop.index("kill")
+
+
+def test_selfheal_opt_out_is_fast_and_clean(app):
+    src = _init_src("S99naivepanel")
+    start = re.search(r"start\(\) \{(.*?)\n\}", src, re.S).group(1)
+    assert 'SELFHEAL' in start and 'self-heal disabled' in start
+    assert start.index("self-heal disabled") < start.index('nohup "$0" repair-worker')
+
+
+@pytest.mark.parametrize("value", ["0", '"0"', "'0'", " 0 ", "0\r"])
+def test_selfheal_opt_out_parses_panel_conf_forms(tmp_path, value):
+    state, env = _make_init_env(tmp_path, missing=("flask",),
+                                conf_selfheal=value)
+    rc, out = _run_init(env, "start")
+    assert rc == 1, out
+    assert not (state / "calls").exists(), "self-heal touched packages"
+    assert not (state / "panel.pid").exists()
+    assert not (state / "repair.pid").exists()
+    log = (state / "panel.log").read_text(encoding="utf-8")
+    assert "self-heal disabled" in log
+
+
+def test_selfheal_start_returns_before_repair_behavioral(tmp_path):
+    state, env = _make_init_env(tmp_path, missing=("flask",), opkg_sleep=True)
+    try:
+        started = time.monotonic()
+        rc, out = _run_init(env, "start")
+        elapsed = time.monotonic() - started
+        assert rc == 0, out
+        assert elapsed < 2.5, f"start waited {elapsed:.1f}s for repair"
+        assert (state / "panel.pid.repair").exists()
+        assert not (state / "panel.pid").exists()
+        assert _wait_for(
+            lambda: (state / "calls").exists()
+            and "opkg update" in (state / "calls").read_text(), 5)
+    finally:
+        _stop_init(state, env)
+
+
+def test_selfheal_external_fix_does_not_duplicate_panel(tmp_path):
+    state, env = _make_init_env(tmp_path, missing=("flask",), opkg_sleep=True)
+    try:
+        rc, out = _run_init(env, "start")
+        assert rc == 0, out
+        calls = state / "calls"
+        assert _wait_for(
+            lambda: calls.exists() and "opkg update" in calls.read_text(), 5)
+        (state / "flask.missing").unlink()  # «починили по SSH» во время ремонта
+        rc2, out2 = _run_init(env, "start")
+        assert rc2 == 0, out2
+        assert _wait_for(lambda: (state / "panel.pid").exists(), 5)
+        pid1 = (state / "panel.pid").read_text().strip()
+        assert _wait_for(lambda: not (state / "panel.pid.repair").exists(), 15)
+        log = (state / "panel.log").read_text(encoding="utf-8")
+        starts = (out + out2 + log).count("starting naivepanel")
+        assert starts == 1, f"duplicate panel start: {starts}"
+        assert (state / "panel.pid").read_text().strip() == pid1
+        assert "already running" in log
+    finally:
+        _stop_init(state, env)
+
+
+def test_selfheal_stop_during_repair_behavioral(tmp_path):
+    state, env = _make_init_env(tmp_path, missing=("flask",),
+                                pip_disabled=True, opkg_sleep=True)
+    rc, out = _run_init(env, "start")
+    assert rc == 0, out
+    calls = state / "calls"
+    assert _wait_for(
+        lambda: calls.exists() and "opkg update" in calls.read_text(), 5)
+    rc, out = _run_init(env, "stop")
+    assert rc == 0, out
+    assert (state / "panel.pid.stop").exists()
+    assert _wait_for(lambda: not (state / "panel.pid.repair").exists(), 7)
+    time.sleep(0.5)
+    assert not (state / "panel.pid").exists(), "panel started after stop"
+    log = (state / "panel.log").read_text(encoding="utf-8")
+    assert "starting naivepanel" not in log
+
+
+def test_selfheal_opkg_up_to_date_falls_back_to_pip(tmp_path):
+    state, env = _make_init_env(tmp_path, missing=("flask",), opkg_noop=True)
+    try:
+        rc, out = _run_init(env, "start")
+        assert rc == 0, out
+        assert _wait_for(lambda: (state / "panel.pid").exists(), 20), \
+            "panel did not start after opkg no-op"
+        calls = (state / "calls").read_text()
+        assert "opkg install --force-reinstall python3-flask" in calls
+        assert "pip install --no-cache-dir flask" in calls
+    finally:
+        _stop_init(state, env)
+
+
+@pytest.mark.parametrize("bind", [
+    "localhost", "localhost:8089", "::1", "[::1]", "[::1]:8089",
+    "127.0.0.1:8089",
+])
+def test_selfheal_loopback_forms_do_not_require_waitress(tmp_path, bind):
+    rc, out, calls, _ = _run_selfheal_block(
+        tmp_path, bind=bind, missing=("waitress",))
+    assert rc == 0 and "ensure_deps=0" in out, out
+    assert calls == "", f"{bind}: unnecessary waitress install"
+
+
+def test_selfheal_bind_conf_allows_spaces_and_single_quotes(tmp_path):
+    rc, out, calls, _ = _run_selfheal_block(
+        tmp_path, missing=("waitress",),
+        bind_line="NAIVEPANEL_BIND = '192.168.1.1:8089'\n")
+    assert rc == 0 and "ensure_deps=0" in out, out
+    assert "waitress" in calls
+
+
+def test_selfheal_skips_bcrypt_without_admin_pass(tmp_path):
+    rc, out, calls, _ = _run_selfheal_block(tmp_path, missing=("bcrypt",))
+    assert rc == 0 and "ensure_deps=0" in out
+    assert calls == ""
+
+
+def test_selfheal_repoints_to_entware_python(tmp_path):
+    rc, out, calls, _ = _run_selfheal_block(tmp_path, python_missing=True)
+    assert rc == 0 and "ensure_deps=0" in out, out
+    assert "opkg install python3" in calls
+
+
+def test_conf_accepts_selfheal_key(conf_env):
+    conf_env.write_text("NAIVEPANEL_SELFHEAL=0\n")
+    m = _reload()
+    assert "NAIVEPANEL_SELFHEAL" not in m._CONF_SKIPPED
+    assert os.environ.get("NAIVEPANEL_SELFHEAL") == "0"
+
+
+def test_docker_e2e_covers_boot_selfheal(app):
+    src = (APP_DIR / "docker-e2e.sh").read_text(encoding="utf-8")
+    assert "boot self-heal" in src
+    assert "S99naivepanel restart" in src
+    assert "repair in background" in src or "deps repair" in src
 
 
 def test_init_scripts_stop_does_not_hide_survivor(app):
