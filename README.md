@@ -99,7 +99,9 @@ HTML page — no CDN, no build step. MIT-licensed.
   первый же рестарт был бы последним. Теперь она это видит — баннер «Панель
   не запустится после перезапуска» с причиной, командой для SSH и кнопками
   «Исправить и перезапустить» / «Перепроверить»; «Перезапуск» и откат в этом
-  состоянии отвечают `409`, а «Обновить» чинит зависимости попутно.
+  состоянии отвечают `409`, а «Обновить» чинит зависимости попутно. При
+  загрузке `S99naivepanel` сам проверяет импорты и при поломке чинит их в
+  фоне, не задерживая `naive`.
 - Анти-перебор auth: >5 неудачных попыток ввода пароля с одного IP за 60с
   → 429 (анонимные запросы без `Authorization` не считаются).
 - Без пароля не отдаётся ничего, кроме текста `401 auth required` и
@@ -249,7 +251,7 @@ Entware с `opkg`). Скачивает файлы, закреплённые за
 контрольные суммы (`SHA256SUMS`), ставит init-скрипты и запускает панель:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/keenetic-tools/naivepanel/v0.32.0/install.sh | sh -s -- --with-auth
+curl -fsSL https://raw.githubusercontent.com/keenetic-tools/naivepanel/v0.33.0/install.sh | sh -s -- --with-auth
 ```
 
 Запуск через пайп безопасен: подтверждение установки и ввод пароля читаются
@@ -263,7 +265,7 @@ curl -fsSL https://raw.githubusercontent.com/keenetic-tools/naivepanel/v0.32.0/i
 | `--with-auth` | интерактивно создаёт `/opt/etc/naive/panel/admin.pass` (HTTP Basic) |
 | `--bind HOST:PORT` | пишет `NAIVEPANEL_BIND` в `/opt/etc/naive/panel/panel.conf` |
 | `--hosts LIST` | пишет `NAIVEPANEL_HOSTS` в `panel.conf` |
-| `--ref TAG` | устанавливает конкретный тег (по умолчанию `v0.32.0`) |
+| `--ref TAG` | устанавливает конкретный тег (по умолчанию `v0.33.0`) |
 | `--naive-target TGT` | openwrt-таргет бинарника naive, поверх авто-детекта |
 | `--naive-ref TAG` | конкретный тег klzgrad/naiveproxy вместо последнего |
 | `--naive-force` | переустановить бинарник naive, даже если он уже есть |
@@ -298,7 +300,7 @@ curl -fsSL https://raw.githubusercontent.com/keenetic-tools/naivepanel/v0.32.0/i
 Пример с LAN-доступом:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/keenetic-tools/naivepanel/v0.32.0/install.sh \
+curl -fsSL https://raw.githubusercontent.com/keenetic-tools/naivepanel/v0.33.0/install.sh \
   | sh -s -- --with-auth --bind 192.168.1.1:8089 --hosts '192.168.1.1:8089,router.local:8089'
 ```
 
