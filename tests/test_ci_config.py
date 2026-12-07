@@ -134,6 +134,13 @@ def test_dev_and_runtime_dependencies_are_exactly_pinned():
     assert "-r requirements-runtime.txt" in (APP_DIR / "requirements-dev.txt").read_text()
 
 
+def test_install_purge_removes_session_key():
+    # --purge убирает креды: admin.pass, panel.conf и ключ подписи сессий
+    src = (APP_DIR / "install.sh").read_text(encoding="utf-8")
+    purge = src.split('if [ "$PURGE" = 1 ]; then', 1)[1].split("fi", 1)[0]
+    assert "session.key" in purge
+
+
 def test_sha256sums_matches_every_shipped_file():
     sums: dict[str, str] = {}
     for line in (APP_DIR / "SHA256SUMS").read_text(encoding="utf-8").splitlines():

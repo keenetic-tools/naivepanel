@@ -21,7 +21,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from flask import (Flask, Response, abort, jsonify, make_response,
+from flask import (Flask, Response, abort, g, jsonify, make_response,
                    render_template, request)
 from werkzeug.exceptions import HTTPException
 
@@ -87,8 +87,15 @@ app.before_request(sec._require_auth)
 def _static_cache_headers(resp: Response) -> Response:
     """Статика не меняется внутри версии — кэш на год, бusting через ?v=."""
     if request.path.startswith("/static/"):
-        resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        if resp.status_code == 200:
+            resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        else:
+            # 401 на статике не должен попадать в общий кэш на год
+            resp.headers["Cache-Control"] = "no-store"
     return resp
+
+
+app.after_request(sec._issue_session_cookie)
 
 
 # --- Routes ---------------------------------------------------------------
@@ -757,9 +764,8 @@ def api_panel_restart():
 @app.route("/api/password", methods=["POST"])
 def api_password():
     """Смена пароля текущего Basic-пользователя без SSH и рестарта."""
-    try:
-        stored = cfg.PANEL_ADMIN_PASS.read_text(encoding="utf-8")
-    except OSError:
+    stored = sec._admin_pass_text()
+    if stored is None:
         abort(409, description="auth is disabled — no admin.pass to update")
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
@@ -767,7 +773,7 @@ def api_password():
     current = data.get("current")
     new = data.get("new")
     auth = request.authorization
-    user = (auth.username if auth else "") or ""
+    user = getattr(g, "np_session_user", "") or (auth.username if auth else "") or ""
     if not user:
         abort(401, description="authentication required")
     # str() по объекту/number дал бы «пароль» из repr и 200 — UI-баг молча
@@ -779,9 +785,24 @@ def api_password():
     if not 8 <= len(new.encode("utf-8")) <= 72:
         abort(400, description="new password must be 8–72 bytes")
     sec._write_admin_pass(user, new)
+    # Смена отпечатка инвалидировала старую cookie — этой вкладке выдаём новую.
+    g.np_session_user = user
+    g.np_session_refresh = True
     app.logger.info("password changed: user=%r addr=%s", user,
                     request.remote_addr)
     sec._audit("password.change", user=user)
+    return jsonify({"ok": True})
+
+
+@app.route("/api/logout", methods=["POST"])
+def api_logout():
+    """Выход: удалить сессионную cookie; Basic-кэш чистит клиент навигацией."""
+    auth = request.authorization
+    user = getattr(g, "np_session_user", "") or (auth.username if auth else "") or ""
+    g.np_session_logout = True
+    sec._audit("auth.logout",
+               actor=f"{user or '?'}@{request.remote_addr}",
+               user=user or None)
     return jsonify({"ok": True})
 
 
@@ -1354,6 +1375,7 @@ __all__ = [
     "api_failover_delete",
     "api_failover_get",
     "api_failover_put",
+    "api_logout",
     "api_logs",
     "api_naive_check",
     "api_naive_status",

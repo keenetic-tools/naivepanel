@@ -36,7 +36,7 @@ tests/test_release_sign.py). Продовый секрет: naivepanel-release.s
 | ARCH-03 | P1 | Вся статика inline в index.html (2751 строка), отдаётся с no-cache — каждая загрузка UI качает ~100 КБ заново через роутер; JS/CSS не кэшируются между визитами | 19 |
 | SEC-08 | P1 | Нет единого журнала действий: CRUD пресетов, activate, import/export, failover, обновления не логируются как аудит; auth-фейлы есть, действий — нет | 20 |
 | ARCH-02 | P2 | panel/monitor.py (1563 строк) совмещает 4 домена: E2E/история/аптайм, watchdog, failover, уведомления (~400 строк) | 21 |
-| SEC-09 | P2 | Basic-auth: креды с каждым запросом, logout — хак с навигацией на logout@host; нет session-альтернативы | 22 |
+| SEC-09 | P2 | Basic-auth: креды с каждым запросом, logout — хак с навигацией на logout@host; нет session-альтернативы. ~~Реализовано 2026-12-06: подписанная cookie `np_session` + `POST /api/logout`; границы — HTTP без `Secure`, Safari-Keychain.~~ | 22 |
 | SEC-10 | P2 | Мелкий hardening: нет Permissions-Policy/COOP; /api/password не троттлится по неудачным current; креды пробного naive ~15с в argv (видно через ps); маскирование кредов в логах regex'ом не ловит пароли с пробелами/переносами | 23 |
 | UX-07 | P2 | Поллинг /api/status каждые 3с идёт и при скрытой вкладке — зря жгёт CPU роутера | 24 |
 | UX-08 | P3 | Лог без follow-режима (автоскролл/пауза) и поиска; /api/probe возвращает ms, UI их не показывает | 25 |

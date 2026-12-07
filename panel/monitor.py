@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from flask import abort, has_request_context, request
+from flask import abort, g, has_request_context, request
 from werkzeug.exceptions import HTTPException
 
 from panel import config as cfg
@@ -679,6 +679,7 @@ def _status() -> dict[str, Any]:
     # _status() зовут и фоновые потоки (naive-update, rollback): вне request
     # context request.authorization бросил бы RuntimeError.
     auth = request.authorization if has_request_context() else None
+    session_user = getattr(g, "np_session_user", None) if has_request_context() else None
     channel = _notify_channel()
     # Счётчик диагностический: сбой чтения /proc не должен ронять статус.
     try:
@@ -703,7 +704,7 @@ def _status() -> dict[str, Any]:
                    "channel": channel,
                    "pending": len(_notify_pending_all())},
         "auth": {"enabled": cfg.PANEL_ADMIN_PASS.exists(),
-                 "user": auth.username if auth else None},
+                 "user": session_user or (auth.username if auth else None)},
         # момент старта процесса: UI отличает «та же панель» от перезапущенной
         # там, где версия не меняется (ремонт зависимостей)
         "panel": {"started": svc.PANEL_STARTED},
