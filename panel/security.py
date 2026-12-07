@@ -1,5 +1,5 @@
-"""Security-слой панели: CSP/nonce, Host-allowlist, CSRF, HTTP Basic auth,
-аудит действий (SEC-08).
+"""Security-слой панели: CSP/nonce, Host-allowlist, CSRF, HTTP Basic auth
+и сессионная cookie, аудит действий (SEC-08).
 
 Шаг 2/7 модульного разделения (ARCH-01). Функции перенесены из naivepanel.py
 дословно; регистрация хуков (before/after_request, context_processor)
@@ -13,12 +13,15 @@ host/fail-closed/CSRF раньше auth.
 Flask app.logger (как в panel/config.py).
 """
 
+import base64
 import hashlib
+import hmac
 import json
 import logging
 import os
 import secrets
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -143,13 +146,21 @@ def _csrf_protect():
 _AUTH_CACHE_TTL = 300.0
 _AUTH_CACHE_LIMIT = 64
 _auth_cache: dict[str, float] = {}  # sha256(user\x00pass) → expiry (monotonic)
-_admin_pass_stamp: tuple[int, int] | None = None
+_admin_pass_stamp: tuple[int, ...] | None = None
 
 # Анти-перебор: счётчик неудач на IP. До лимита — обычный 401; сверх лимита —
 # 429 без time.sleep (флуд не должен держать рабочие потоки роутера).
 _AUTH_FAIL_WINDOW = 60.0
 _AUTH_FAIL_LIMIT = 5
 _auth_fails: dict[str, list] = {}  # ip -> [count, window_start_monotonic]
+
+# --- Сессионная cookie (SEC-09) ---------------------------------------------
+# Safari привязывает Basic-креды к вкладке и после смены пароля не показывает
+# промпт заново; cookie переживает reload и даёт вкладке остаться авторизованной.
+_SESSION_COOKIE = "np_session"
+_SESSION_TTL = 12 * 3600
+_session_secret_value: bytes | None = None
+_session_lock = threading.Lock()
 
 
 def _auth_register_failure(ip: str) -> None:
@@ -177,25 +188,37 @@ def _require_auth():
     на строку. Создание: `htpasswd -B -c admin.pass user` (или python3-bcrypt —
     в Entware htpasswd отсутствует, см. README).
 
+    Сначала проверяется подписанная cookie np_session (см. _session_user):
+    она переживает reload после смены пароля и не требует bcrypt. Basic —
+    для клиентов без cookie.
+
     Исключение — public GET-пути (cfg._PUBLIC_GET_PATHS, сейчас только
     /proxy.pac): устройства LAN не умеют HTTP Basic, а PAC раскрывает лишь
     адрес прокси, который и так достижим из LAN. Host-allowlist и SEC-01
     на них продолжают работать.
 
-    Без пакета python3-bcrypt auth fail-closed (401 на любой запрос), в лог
-    пишется ошибка. Это намеренно: лучше сломанная панель, чем открытая.
+    Без пакета python3-bcrypt Basic fail-closed (401), в лог пишется ошибка;
+    валидная cookie при этом продолжает работать — это независимый
+    подписанный credential. Для Basic это намеренно: лучше сломанная панель,
+    чем открытая.
     """
     global _admin_pass_stamp
     if request.path in cfg._PUBLIC_GET_PATHS:
         return  # PAC: без auth по дизайну (см. докстринг)
     if not cfg.PANEL_ADMIN_PASS.exists():
         return  # auth выключен — только 127.0.0.1, публично не торчим
+    # Cookie раньше Basic: Safari шлёт закэшированные старые креды вместе с ней.
+    user = _session_user()
+    if user:
+        g.np_session_user = user
+        g.np_session_ok = True
+        return
     ip = request.remote_addr or ""
     if _auth_throttled(ip):
         abort(429, description="too many failed auth attempts, try later")
     try:
         st = cfg.PANEL_ADMIN_PASS.stat()
-        stamp = (st.st_mtime_ns, st.st_size)
+        stamp = (st.st_mtime_ns, st.st_size, st.st_ctime_ns, st.st_ino)
     except OSError:
         stamp = None
     if stamp != _admin_pass_stamp:
@@ -210,13 +233,22 @@ def _require_auth():
         exp = _auth_cache.get(key)
         if exp is not None and exp > now:
             _auth_fails.pop(ip, None)
+            g.np_session_user = auth.username or ""
+            g.np_session_ok = False
+            g.np_session_clear = False
             return
-        stored = cfg.PANEL_ADMIN_PASS.read_text(encoding="utf-8")
+        stored = _admin_pass_text()
+        if stored is None:
+            log.warning("admin.pass unreadable — auth fail-closed")
+            stored = ""
         if _htpasswd_verify(stored, auth.username or "", auth.password or ""):
             if len(_auth_cache) >= _AUTH_CACHE_LIMIT:
                 _auth_cache.clear()
             _auth_cache[key] = now + _AUTH_CACHE_TTL
             _auth_fails.pop(ip, None)
+            g.np_session_user = auth.username or ""
+            g.np_session_ok = False
+            g.np_session_clear = False  # битую cookie заменит новая
             return
     log.warning(
         "auth failed: user=%r addr=%s path=%s",
@@ -290,16 +322,15 @@ def _htpasswd_replace(stored: str, user: str, new_hash: str) -> str:
 
 def _write_admin_pass(user: str, new_password: str) -> None:
     """Атомарно заменить хэш пользователя; кэш успешных проверок сбросить."""
-    global _admin_pass_stamp
+    global _admin_pass_stamp, _admin_pass_snapshot
     import bcrypt  # type: ignore
 
     # bcrypt принимает не больше 72 байт: 5.x кидает ValueError, 4.x молча
     # обрезает. Проверяем до записи, чтобы файл не остался в странном виде.
     if not 8 <= len(new_password.encode("utf-8")) <= 72:
         abort(400, description="new password must be 8–72 bytes")
-    try:
-        stored = cfg.PANEL_ADMIN_PASS.read_text(encoding="utf-8")
-    except OSError:
+    stored = _admin_pass_text()
+    if stored is None:
         abort(409, description="auth is not configured")
     try:
         new_hash = bcrypt.hashpw(new_password.encode(), bcrypt.gensalt()).decode()
@@ -334,6 +365,205 @@ def _write_admin_pass(user: str, new_password: str) -> None:
                 pass
     _auth_cache.clear()
     _admin_pass_stamp = None
+    _admin_pass_snapshot = (None, None)
+
+
+def _b64e(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def _b64d(text: str) -> bytes:
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+def _session_secret_read_locked() -> bytes | None:
+    """Прочитать существующий ключ (или вернуть кэш), не создавая файл."""
+    global _session_secret_value
+    if _session_secret_value is not None:
+        return _session_secret_value
+    path = cfg.PANEL_SESSION_KEY
+    try:
+        st = path.stat()
+        if (st.st_mode & 0o777) != 0o600:
+            try:
+                os.chmod(path, 0o600)
+            except OSError:
+                pass
+        secret = _b64d(path.read_text(encoding="utf-8").strip())
+        if len(secret) != 32:
+            raise ValueError("bad session key length")
+    except (OSError, ValueError):
+        return None
+    _session_secret_value = secret
+    return secret
+
+
+def _session_secret_read() -> bytes | None:
+    with _session_lock:
+        return _session_secret_read_locked()
+
+
+def _session_secret() -> bytes:
+    """Ключ подписи cookie; создаётся при первой выдаче (после успешного auth).
+
+    Файл переживает рестарт и self-update. Если каталог недоступен, работаем
+    на случайном ключе в памяти: панель важнее, чем сохранность сессий.
+    """
+    global _session_secret_value
+    with _session_lock:
+        secret = _session_secret_read_locked()
+        if secret is not None:
+            return secret
+        secret = secrets.token_bytes(32)
+        path = cfg.PANEL_SESSION_KEY
+        tmp = None
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(dir=str(path.parent),
+                                       prefix=".session.key.", suffix=".tmp")
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                os.fchmod(fh.fileno(), 0o600)
+                fh.write(_b64e(secret) + "\n")
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, path)
+        except OSError as exc:
+            log.error("cannot persist %s: %s — sessions will not survive "
+                      "restart", path, exc)
+            if tmp is not None:
+                try:
+                    Path(tmp).unlink()
+                except OSError:
+                    pass
+        _session_secret_value = secret
+        return secret
+
+
+def _make_session(user: str, fingerprint: str) -> str:
+    payload = json.dumps(
+        {"u": user, "f": fingerprint, "iat": int(time.time())},
+        separators=(",", ":"), sort_keys=True,
+    ).encode()
+    body = _b64e(payload)
+    sig = hmac.new(_session_secret(), body.encode(), hashlib.sha256).digest()
+    return f"{body}.{_b64e(sig)}"
+
+
+def _parse_session(raw: str) -> dict[str, Any] | None:
+    """Проверить подпись и срок; любая ошибка — None (fail-closed)."""
+    if len(raw) > 4096:  # дешёвый отсев до HMAC/секрета
+        return None
+    secret = _session_secret_read()
+    if secret is None:
+        return None  # ключа ещё нет: до первого успешного Basic cookie невалидна
+    try:
+        body, sig = raw.split(".", 1)
+        expected = hmac.new(secret, body.encode(), hashlib.sha256).digest()
+        if not hmac.compare_digest(_b64d(sig), expected):
+            return None
+        data = json.loads(_b64d(body))
+        if not isinstance(data, dict):
+            return None
+        if not isinstance(data.get("u"), str) or not isinstance(data.get("f"), str):
+            return None
+        iat = data.get("iat")
+        if not isinstance(iat, int):
+            return None
+        now = time.time()
+        if iat > now + 60 or now - iat > _SESSION_TTL:
+            return None
+        return data
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+_admin_pass_snapshot: tuple[tuple[int, ...] | None, str | None] = (None, None)
+
+
+def _admin_pass_text() -> str | None:
+    """Содержимое admin.pass с кэшем по (mtime_ns, size); ошибки — None."""
+    global _admin_pass_snapshot
+    try:
+        st = cfg.PANEL_ADMIN_PASS.stat()
+    except OSError:
+        return None
+    stamp = (st.st_mtime_ns, st.st_size, st.st_ctime_ns, st.st_ino)
+    cached_stamp, cached_text = _admin_pass_snapshot
+    if cached_stamp == stamp and cached_text is not None:
+        return cached_text
+    try:
+        text = cfg.PANEL_ADMIN_PASS.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    _admin_pass_snapshot = (stamp, text)
+    return text
+
+
+def _admin_pass_fingerprint(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+def _htpasswd_has_user(stored: str, user: str) -> bool:
+    for line in stored.splitlines():
+        s = line.strip()
+        if not s or s.startswith("#") or ":" not in s:
+            continue
+        if s.split(":", 1)[0] == user:
+            return True
+    return False
+
+
+def _session_user() -> str | None:
+    """Пользователь из подписанной cookie; невалидная — на удаление."""
+    raw = request.cookies.get(_SESSION_COOKIE)
+    if not raw:
+        return None
+    data = _parse_session(raw)
+    if data is None:
+        g.np_session_clear = True
+        return None
+    text = _admin_pass_text()
+    if (text is None or _admin_pass_fingerprint(text) != data["f"]
+            or not _htpasswd_has_user(text, data["u"])):
+        g.np_session_clear = True
+        return None
+    return data["u"]
+
+
+def _session_identity() -> str | None:
+    """Кто авторизован в этом запросе (cookie или проверенный Basic)."""
+    return getattr(g, "np_session_user", None)
+
+
+def _issue_session_cookie(resp: Response) -> Response:
+    """Выдать/обновить cookie после успешного Basic; битую — удалить."""
+    if request.path.startswith("/static/"):
+        # статике cookie не нужна: её ставит документ/API. Иначе Set-Cookie
+        # может попасть в публичный годовой кэш статики.
+        return resp
+    if getattr(g, "np_session_logout", False):
+        resp.delete_cookie(_SESSION_COOKIE, path="/")
+        return resp
+    if getattr(g, "np_session_clear", False):
+        # Удаляем только на навигации: 401 фонового поллинга не должен
+        # затирать cookie, которую только что выдал ответ смены пароля.
+        if request.method == "GET" and request.path == "/":
+            resp.delete_cookie(_SESSION_COOKIE, path="/")
+        return resp
+    user = getattr(g, "np_session_user", "")
+    if not user:
+        return resp
+    if getattr(g, "np_session_ok", False) and not getattr(g, "np_session_refresh", False):
+        return resp
+    text = _admin_pass_text()
+    if text is None:
+        return resp
+    resp.set_cookie(
+        _SESSION_COOKIE,
+        _make_session(user, _admin_pass_fingerprint(text)),
+        max_age=_SESSION_TTL, httponly=True, samesite="Strict", path="/",
+    )
+    return resp
 
 
 def _require_local_or_auth() -> None:
@@ -354,7 +584,9 @@ def _audit_actor() -> str:
     Вне запроса (потоки монитора) caller обязан передать actor явно.
     """
     if has_request_context() and request.remote_addr:
-        user = request.authorization.username if request.authorization else None
+        user = getattr(g, "np_session_user", None)
+        if not user and request.authorization:
+            user = request.authorization.username
         return f"{user or '?'}@{request.remote_addr}"
     return "system"
 
@@ -377,8 +609,11 @@ __all__ = [
     "_AUTH_FAIL_WINDOW", "_admin_pass_stamp", "_auth_cache", "_auth_fails",
     "_auth_register_failure", "_auth_throttled", "_audit", "_audit_actor",
     "_csrf_protect", "_csp",
-    "_enforce_host_allowlist", "_htpasswd_replace", "_htpasswd_verify",
-    "_inject_csp_nonce", "_make_csp_nonce", "_panel_is_exposed_without_auth",
-    "_reject_unauthenticated_exposure", "_require_auth",
-    "_require_local_or_auth", "_security_headers", "_write_admin_pass",
+    "_enforce_host_allowlist", "_htpasswd_has_user", "_htpasswd_replace",
+    "_htpasswd_verify", "_inject_csp_nonce", "_make_csp_nonce",
+    "_make_session", "_panel_is_exposed_without_auth", "_parse_session",
+    "_issue_session_cookie", "_reject_unauthenticated_exposure", "_require_auth",
+    "_require_local_or_auth", "_security_headers", "_session_identity",
+    "_session_secret", "_session_user", "_SESSION_COOKIE", "_SESSION_TTL",
+    "_admin_pass_fingerprint", "_admin_pass_text", "_write_admin_pass",
 ]

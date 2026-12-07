@@ -308,22 +308,25 @@ function askConfirm(message, opts = {}) {
 
 async function doLogout() {
   const ok = await askConfirm(
-    'Выйти из панели?\nБраузер забудет пароль и попросит его при следующем входе.',
+    'Выйти из панели?\nСессия будет закрыта. Safari с сохранённым паролем '
+    + 'может войти снова.',
     {ok: 'Выйти'});
   if (!ok) return;
-  // Basic-креды кэширует сам браузер и шлёт их молча с каждым запросом —
-  // «отмена» нативного промпта их не снимает. Единственный рабочий выход:
-  // навигация с заведомо неверной парой в URL (logout@) — браузер затирает
-  // кэш кредов, сервер отвечает 401 и появляется нативный промпт.
-  // (fetch с фейковым Authorization кэш в актуальном Chromium НЕ меняет —
-  // проверено живым прогоном; навигация меняет.)
+  // Сессионную cookie убирает сервер; навигация ниже чистит Basic-кэш
+  // Chrome/Firefox. Safari с сохранённым в Keychain паролем может войти снова.
+  try { await jpost('/api/logout'); } catch (e) { /* cookie уже истекла */ }
   location.href = location.protocol + '//logout@' + location.host + '/';
 }
 
 function openPassword() {
   $('pwForm').reset();
   $('pwMsg').textContent = '';
-  $('btnPwSave').disabled = false;
+  ['pwCurrent','pwNew','pwRepeat'].forEach(id => { $(id).disabled = false; });
+  const btn = $('btnPwSave');
+  btn.disabled = false;
+  btn.type = 'submit';
+  btn.textContent = 'Сменить';
+  btn.onclick = null;
   $('pwDlg').showModal();
   $('pwCurrent').focus();
 }
@@ -338,13 +341,24 @@ async function changePassword(e) {
   if (nw !== $('pwRepeat').value) { msg.textContent = 'пароли не совпадают'; return; }
   const btn = $('btnPwSave');
   btn.disabled = true;
+  // Останавливаем поллинг до POST: старые креды не должны гоняться со сменой
+  // и получить 401, который мог бы удалить только что выданную cookie.
+  authChanged = true;
   msg.textContent = 'меняю…';
   try {
     await jpost('/api/password', {current: cur, new: nw});
-    authChanged = true; // остановить поллинг: старые креды не должны жечь throttle
-    msg.textContent = 'Пароль изменён. Войдите заново.';
-    setTimeout(() => location.reload(), 1500);
+    // Cookie уже стоит; reload не нужен — в Safari его блокирует системный
+    // лист Passwords, и вкладка выглядит зависшей. Показываем успех явно.
+    msg.textContent = 'Пароль изменён.';
+    btn.textContent = 'Готово';
+    btn.type = 'button';
+    btn.disabled = false;
+    btn.onclick = () => $('pwDlg').close();
+    ['pwCurrent','pwNew','pwRepeat'].forEach(id => { $(id).disabled = true; });
+    authChanged = false;
+    refreshAll();
   } catch (err) {
+    authChanged = false;
     msg.textContent = err.message;
     btn.disabled = false;
   }

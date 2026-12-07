@@ -4,6 +4,8 @@
 import, поэтому фикстура делает importlib.reload на каждый тест.
 """
 import base64
+import hashlib
+import hmac
 import importlib
 import io
 import json
@@ -304,12 +306,26 @@ def test_nothing_but_auth_notice_without_password(client, env):
     assert b"auth required" in r.data
 
 
-def test_logout_is_pure_client_side_no_public_endpoint(client, env):
-    # «Выход» (v0.25.0) — навигация на logout@host: /api/logout-эндпоинта
-    # нет, публичных путей кроме /proxy.pac не появилось
-    (env / "admin.pass").write_text("admin:$2b$12$shortbrokenhash\n")
-    r = client.post("/api/logout", headers=CSRF)
-    assert r.status_code == 401  # auth-гейт до 404: мутация не публична
+def test_logout_requires_auth_and_csrf(client, env):
+    (env / "admin.pass").write_text(_pass_file(env, "s3cret"))
+    assert client.post("/api/logout", headers=CSRF).status_code == 401
+    basic_only = {"Authorization": _basic("admin", "s3cret")["Authorization"]}
+    assert client.post("/api/logout", headers=basic_only).status_code == 403
+
+
+def test_logout_clears_session_cookie(client, env):
+    (env / "admin.pass").write_text(_pass_file(env, "s3cret"))
+    value = _session_cookie(client.get("/api/status", headers=_basic("admin", "s3cret")))
+    r = client.post("/api/logout", headers=_basic("admin", "s3cret"))
+    assert r.status_code == 200
+    hdrs = [h for h in r.headers.getlist("Set-Cookie")
+            if h.startswith("np_session=")]
+    # ровно одно удаление, без повторной выдачи
+    assert len(hdrs) == 1 and "Max-Age=0" in hdrs[0]
+    assert client.get_cookie("np_session") is None
+    # Старая подписанная cookie без серверного состояния остаётся валидной —
+    # как и Basic-пароль; ревокация наступает со сменой пароля/истечением TTL.
+    assert value
 
 
 def test_auth_throttles_after_repeated_failures(client, env, app):
@@ -336,12 +352,15 @@ def test_auth_success_clears_failure_counter(client, env, app):
     (env / "admin.pass").write_text(f"admin:{h}\n")
     bad = base64.b64encode(b"admin:wrong").decode()
     good = base64.b64encode(b"admin:s3cret").decode()
-    # прогреваем кэш: следующий успех пойдёт по fast-path, минуя bcrypt
+    # прогреваем кэш: следующий успех пойдёт по fast-path, минуя bcrypt.
+    # Cookie чистим — тест про Basic/throttle, а не про сессию.
     assert client.get("/api/status", headers={"Authorization": f"Basic {good}"}).status_code == 200
+    client.delete_cookie("np_session")
     for _ in range(app._AUTH_FAIL_LIMIT - 1):
         client.get("/api/status", headers={"Authorization": f"Basic {bad}"})
     # успех по кэшу тоже должен сбросить счётчик неудач
     assert client.get("/api/status", headers={"Authorization": f"Basic {good}"}).status_code == 200
+    client.delete_cookie("np_session")
     # счётчик сброшен: полный лимит ошибок снова даёт 401, а не 429
     for _ in range(app._AUTH_FAIL_LIMIT):
         assert client.get("/api/status", headers={"Authorization": f"Basic {bad}"}).status_code == 401
@@ -354,9 +373,385 @@ def _basic(user, pw):
         f"{user}:{pw}".encode()).decode(), **CSRF}
 
 
+def _session_cookie(resp, name="np_session"):
+    for h in resp.headers.getlist("Set-Cookie"):
+        if h.startswith(name + "="):
+            return h.split(";", 1)[0].split("=", 1)[1]
+    return None
+
+
 def _pass_file(env, password, user="admin"):
     bcrypt = pytest.importorskip("bcrypt")
     return f"{user}:{bcrypt.hashpw(password.encode(), bcrypt.gensalt()).decode()}\n"
+
+
+# --- сессионная cookie (Safari: без повторного Basic-промпта) -----------------
+
+def test_session_key_defaults_under_panel_dir(app, env):
+    assert app.cfg.PANEL_SESSION_KEY == env / "panel" / "session.key"
+
+
+def test_session_secret_created_0600_and_stable(app, env):
+    sec = app.sec
+    first = sec._session_secret()
+    path = app.cfg.PANEL_SESSION_KEY
+    assert path.exists()
+    assert (path.stat().st_mode & 0o777) == 0o600
+    assert sec._session_secret() == first
+    assert len(first) == 32
+
+
+def test_session_token_roundtrip_and_tamper(app):
+    sec = app.sec
+    token = sec._make_session("admin", "abc123")
+    data = sec._parse_session(token)
+    assert data["u"] == "admin" and data["f"] == "abc123"
+    # Портим payload, а не хвост base64: последний символ может кодировать
+    # незначащие биты, и тогда подпись осталась бы валидной.
+    body, sig = token.split(".", 1)
+    tampered = ("A" if body[0] != "A" else "B") + body[1:] + "." + sig
+    assert sec._parse_session(tampered) is None
+    assert sec._parse_session("garbage") is None
+
+
+def test_session_token_expired(app, monkeypatch):
+    sec = app.sec
+    token = sec._make_session("admin", "abc123")
+    monkeypatch.setattr(sec, "_SESSION_TTL", -1)
+    assert sec._parse_session(token) is None
+
+
+def test_session_parse_does_not_create_key(app):
+    # Cookie с точкой до первого успешного Basic не должна создавать файл
+    assert app.sec._parse_session("A." + "A" * 10) is None
+    assert not app.cfg.PANEL_SESSION_KEY.exists()
+
+
+def test_session_key_permissions_tightened(app, monkeypatch):
+    sec = app.sec
+    first = sec._session_secret()
+    path = app.cfg.PANEL_SESSION_KEY
+    os.chmod(path, 0o644)
+    monkeypatch.setattr(sec, "_session_secret_value", None)
+    assert sec._session_secret() == first
+    assert (path.stat().st_mode & 0o777) == 0o600
+
+
+def test_session_key_not_in_update_files(app):
+    assert app.cfg.PANEL_SESSION_KEY not in app.cfg.PANEL_UPDATE_FILES
+
+
+def test_session_secret_falls_back_when_unwritable(app, env, monkeypatch):
+    blocker = env / "not-a-dir"
+    blocker.write_text("x")
+    monkeypatch.setattr(app.cfg, "PANEL_SESSION_KEY", blocker / "session.key")
+    secret = app.sec._session_secret()
+    assert len(secret) == 32  # in-memory fallback, без исключения
+
+
+def test_session_fingerprint_and_user_lookup(app):
+    sec = app.sec
+    text = "admin:$2b$12$hash\n# comment\nalice:$2b$12$other\n"
+    assert sec._htpasswd_has_user(text, "admin") is True
+    assert sec._htpasswd_has_user(text, "alice") is True
+    assert sec._htpasswd_has_user(text, "bob") is False
+    assert sec._admin_pass_fingerprint(text) == sec._admin_pass_fingerprint(text)
+    assert sec._admin_pass_fingerprint(text) != sec._admin_pass_fingerprint(text + " ")
+
+
+def test_admin_pass_text_unreadable_returns_none(app, env):
+    (env / "admin.pass").write_bytes(b"\xff\xfe\x00")
+    assert app.sec._admin_pass_text() is None
+
+
+def test_admin_pass_text_cache_detects_same_mtime_size_change(app, env):
+    # Грубая mtime на некоторых ФС: тот же размер и mtime, но новый контент.
+    # Отпечаток/кэш обязан заметить это через ctime/ino.
+    p = env / "admin.pass"
+    p.write_text("admin:$2b$12$aaaaaaaa\n", encoding="utf-8")
+    os.utime(p, ns=(1_000_000_000, 1_000_000_000))
+    first = app.sec._admin_pass_text()
+    st = p.stat()
+    p.write_text("admin:$2b$12$bbbbbbbb\n", encoding="utf-8")  # тот же размер
+    os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns))
+    assert app.sec._admin_pass_text() != first
+
+
+def test_session_cookie_set_after_basic(client, env):
+    (env / "admin.pass").write_text(_pass_file(env, "s3cret"))
+    r = client.get("/api/status", headers=_basic("admin", "s3cret"))
+    assert r.status_code == 200
+    hdr = next(h for h in r.headers.getlist("Set-Cookie")
+               if h.startswith("np_session="))
+    assert "HttpOnly" in hdr and "SameSite=Strict" in hdr
+    assert "Path=/" in hdr and "Max-Age=43200" in hdr
+    assert "Secure" not in hdr  # панель по HTTP, см. дизайн
+
+
+def test_session_cookie_authenticates_without_basic(client, env):
+    (env / "admin.pass").write_text(_pass_file(env, "s3cret"))
+    r = client.get("/api/status", headers=_basic("admin", "s3cret"))
+    value = _session_cookie(r)
+    client.delete_cookie("np_session")
+    client.set_cookie("np_session", value)
+    assert client.get("/api/status").status_code == 200
+
+
+def test_session_cookie_wins_over_wrong_basic(client, env):
+    (env / "admin.pass").write_text(_pass_file(env, "s3cret"))
+    value = _session_cookie(client.get("/api/status", headers=_basic("admin", "s3cret")))
+    client.delete_cookie("np_session")
+    client.set_cookie("np_session", value)
+    wrong = {"Authorization": "Basic " + base64.b64encode(b"admin:wrong").decode()}
+    assert client.get("/api/status", headers=wrong).status_code == 200
+
+
+def test_session_cookie_invalid_after_admin_pass_change(client, env):
+    (env / "admin.pass").write_text(_pass_file(env, "s3cret"))
+    value = _session_cookie(client.get("/api/status", headers=_basic("admin", "s3cret")))
+    (env / "admin.pass").write_text(_pass_file(env, "another"))
+    client.delete_cookie("np_session")
+    client.set_cookie("np_session", value)
+    assert client.get("/api/status").status_code == 401
+
+
+def test_session_cookie_malformed_is_cleared(client, env):
+    (env / "admin.pass").write_text(_pass_file(env, "s3cret"))
+    client.set_cookie("np_session", "garbage")
+    r = client.get("/")
+    assert r.status_code == 401
+    hdr = next((h for h in r.headers.getlist("Set-Cookie")
+                if h.startswith("np_session=")), "")
+    assert "Max-Age=0" in hdr
+
+
+def test_session_cookie_not_issued_when_auth_disabled(client, env):
+    r = client.get("/api/status")
+    assert r.status_code == 200
+    assert _session_cookie(r) is None
+    assert not (env / "panel" / "session.key").exists()
+
+
+def test_status_reports_cookie_user(client, env):
+    (env / "admin.pass").write_text(_pass_file(env, "s3cret"))
+    value = _session_cookie(client.get("/api/status", headers=_basic("admin", "s3cret")))
+    client.delete_cookie("np_session")
+    client.set_cookie("np_session", value)
+    d = client.get("/api/status").get_json()
+    assert d["auth"] == {"enabled": True, "user": "admin"}
+
+
+def test_password_change_uses_session_user_over_stale_basic(client, env):
+    bcrypt = pytest.importorskip("bcrypt")
+    p = env / "admin.pass"
+    p.write_text(
+        "admin:" + bcrypt.hashpw(b"adminpass", bcrypt.gensalt()).decode() + "\n"
+        + "alice:" + bcrypt.hashpw(b"alicepass", bcrypt.gensalt()).decode() + "\n")
+    value = _session_cookie(client.get("/api/status", headers=_basic("admin", "adminpass")))
+    client.delete_cookie("np_session")
+    client.set_cookie("np_session", value)
+    # Старый Basic alice не должен менять цель: авторизована сессия admin.
+    r = client.post("/api/password",
+                    json={"current": "adminpass", "new": "newadmin1"},
+                    headers=_basic("alice", "alicepass"))
+    assert r.status_code == 200
+    client.delete_cookie("np_session")
+    assert client.get("/api/status", headers=_basic("admin", "newadmin1")).status_code == 200
+    client.delete_cookie("np_session")
+    assert client.get("/api/status", headers=_basic("alice", "alicepass")).status_code == 200
+
+
+def test_password_change_audit_actor_is_session_user(client, env):
+    p = env / "admin.pass"
+    p.write_text(_pass_file(env, "oldpass1"))
+    value = _session_cookie(client.get("/api/status", headers=_basic("admin", "oldpass1")))
+    client.delete_cookie("np_session")
+    client.set_cookie("np_session", value)
+    r = client.post("/api/password",
+                    json={"current": "oldpass1", "new": "newpass1"}, headers=CSRF)
+    assert r.status_code == 200
+    audit = (env / "panel" / "audit.jsonl").read_text(encoding="utf-8")
+    rec = [json.loads(line) for line in audit.splitlines()
+           if '"password.change"' in line][-1]
+    assert rec["actor"].startswith("admin@")
+
+
+def test_logout_cookie_only_and_audited(client, env):
+    (env / "admin.pass").write_text(_pass_file(env, "s3cret"))
+    value = _session_cookie(client.get("/api/status", headers=_basic("admin", "s3cret")))
+    client.delete_cookie("np_session")
+    client.set_cookie("np_session", value)
+    r = client.post("/api/logout", headers=CSRF)  # только cookie, без Basic
+    assert r.status_code == 200
+    hdr = next((h for h in r.headers.getlist("Set-Cookie")
+                if h.startswith("np_session=")), "")
+    assert "Max-Age=0" in hdr
+    audit = (env / "panel" / "audit.jsonl").read_text(encoding="utf-8")
+    assert '"auth.logout"' in audit and '"user": "admin"' in audit
+
+
+def test_session_cookie_invalid_after_other_user_change(client, env):
+    bcrypt = pytest.importorskip("bcrypt")
+    p = env / "admin.pass"
+    admin_line = ("admin:" + bcrypt.hashpw(b"adminpass", bcrypt.gensalt()).decode())
+    p.write_text(admin_line + "\n"
+                 + "alice:" + bcrypt.hashpw(b"alicepass", bcrypt.gensalt()).decode() + "\n")
+    value = _session_cookie(client.get("/api/status", headers=_basic("admin", "adminpass")))
+    # Меняем строку другого пользователя — отпечаток всего файла меняется.
+    p.write_text(admin_line + "\n"
+                 + "alice:" + bcrypt.hashpw(b"newalice", bcrypt.gensalt()).decode() + "\n")
+    client.delete_cookie("np_session")
+    client.set_cookie("np_session", value)
+    assert client.get("/api/status").status_code == 401
+
+
+def test_session_cookie_expired_over_http(client, env, monkeypatch, app):
+    (env / "admin.pass").write_text(_pass_file(env, "s3cret"))
+    value = _session_cookie(client.get("/api/status", headers=_basic("admin", "s3cret")))
+    monkeypatch.setattr(app.sec, "_SESSION_TTL", -1)
+    client.delete_cookie("np_session")
+    client.set_cookie("np_session", value)
+    r = client.get("/")
+    assert r.status_code == 401
+    hdr = next((h for h in r.headers.getlist("Set-Cookie")
+                if h.startswith("np_session=")), "")
+    assert "Max-Age=0" in hdr
+
+
+def test_invalid_cookie_not_deleted_on_api_401(client, env):
+    p = env / "admin.pass"
+    p.write_text(_pass_file(env, "oldpass1"))
+    old = _session_cookie(client.get("/api/status", headers=_basic("admin", "oldpass1")))
+    p.write_text(_pass_file(env, "newpass1"))
+    client.delete_cookie("np_session")
+    client.set_cookie("np_session", old)
+    r = client.get("/api/status")
+    assert r.status_code == 401
+    assert not [h for h in r.headers.getlist("Set-Cookie")
+                if h.startswith("np_session=")]
+
+
+def test_invalid_cookie_deleted_on_document_401(client, env):
+    p = env / "admin.pass"
+    p.write_text(_pass_file(env, "oldpass1"))
+    old = _session_cookie(client.get("/api/status", headers=_basic("admin", "oldpass1")))
+    p.write_text(_pass_file(env, "newpass1"))
+    client.delete_cookie("np_session")
+    client.set_cookie("np_session", old)
+    r = client.get("/")
+    assert r.status_code == 401
+    hdr = next((h for h in r.headers.getlist("Set-Cookie")
+                if h.startswith("np_session=")), "")
+    assert "Max-Age=0" in hdr
+
+
+def test_ui_password_change_keeps_tab_logged_in(app):
+    fn = _ui_fn(_ui_all(), "changePassword")
+    assert "Пароль изменён." in fn
+    assert "location.reload" not in fn  # reload блокирует лист Passwords в Safari
+    assert "authChanged = true" in fn
+    assert fn.index("authChanged = true") < fn.index("await jpost('/api/password'")
+    assert "authChanged = false" in fn
+    assert "btn.type = 'button'" in fn
+    assert "refreshAll()" in fn
+
+
+def test_ui_password_reopen_restores_form(app):
+    fn = _ui_fn(_ui_all(), "openPassword")
+    assert "disabled = false" in fn
+    assert "btn.type = 'submit'" in fn
+    assert "btn.textContent = 'Сменить'" in fn
+
+
+def test_static_response_never_sets_session_cookie(client, env):
+    (env / "admin.pass").write_text(_pass_file(env, "s3cret"))
+    r = client.get("/static/app.js", headers=_basic("admin", "s3cret"))
+    assert r.status_code == 200
+    assert _session_cookie(r) is None
+    assert "public" in r.headers.get("Cache-Control", "")
+
+
+def test_static_401_is_not_publicly_cached(client, env):
+    (env / "admin.pass").write_text(_pass_file(env, "s3cret"))
+    r = client.get("/static/app.js")
+    assert r.status_code == 401
+    assert "public" not in r.headers.get("Cache-Control", "")
+    assert _session_cookie(r) is None
+
+
+def test_auth_invalid_utf8_admin_pass_is_401(client, env):
+    (env / "admin.pass").write_bytes(b"\xff\xfe\x00")
+    token = base64.b64encode(b"admin:s3cret").decode()
+    r = client.get("/api/status", headers={"Authorization": f"Basic {token}"})
+    assert r.status_code == 401
+
+
+def test_write_admin_pass_invalid_utf8_is_409(app, env):
+    from werkzeug.exceptions import HTTPException
+    (env / "admin.pass").write_bytes(b"\xff\xfe\x00")
+    with app.app.test_request_context("/api/password", method="POST"):
+        with pytest.raises(HTTPException) as exc:
+            app.sec._write_admin_pass("admin", "newpass1")
+    assert exc.value.code == 409
+
+
+def test_session_token_non_dict_payload_rejected(app):
+    sec = app.sec
+    body = sec._b64e(json.dumps([1, 2]).encode())
+    sig = hmac.new(sec._session_secret(), body.encode(), hashlib.sha256).digest()
+    assert sec._parse_session(body + "." + sec._b64e(sig)) is None
+
+
+def test_session_token_overlong_rejected_before_secret(app, monkeypatch):
+    sec = app.sec
+
+    def boom():
+        raise AssertionError("secret must not be touched")
+
+    monkeypatch.setattr(sec, "_session_secret", boom)
+    assert sec._parse_session("A." + "A" * 5000) is None
+
+
+def test_password_change_reissues_session_cookie(client, env):
+    (env / "admin.pass").write_text(_pass_file(env, "oldpass1"))
+    r = client.post("/api/password", json={"current": "oldpass1", "new": "newpass1"},
+                    headers=_basic("admin", "oldpass1"))
+    assert r.status_code == 200
+    value = _session_cookie(r)
+    assert value
+    client.delete_cookie("np_session")
+    client.set_cookie("np_session", value)
+    assert client.get("/api/status").status_code == 200
+
+
+def test_password_change_invalidates_old_session_cookie(client, env):
+    p = env / "admin.pass"
+    p.write_text(_pass_file(env, "oldpass1"))
+    old = _session_cookie(client.get("/api/status", headers=_basic("admin", "oldpass1")))
+    r = client.post("/api/password", json={"current": "oldpass1", "new": "newpass1"},
+                    headers=_basic("admin", "oldpass1"))
+    assert r.status_code == 200
+    client.delete_cookie("np_session")
+    client.set_cookie("np_session", old)
+    assert client.get("/api/status").status_code == 401
+
+
+def test_password_change_via_cookie(client, env):
+    p = env / "admin.pass"
+    p.write_text(_pass_file(env, "oldpass1"))
+    old = _session_cookie(client.get("/api/status", headers=_basic("admin", "oldpass1")))
+    client.delete_cookie("np_session")
+    client.set_cookie("np_session", old)
+    r = client.post("/api/password", json={"current": "oldpass1", "new": "newpass1"},
+                    headers=CSRF)
+    assert r.status_code == 200
+    fresh = _session_cookie(r)
+    client.delete_cookie("np_session")
+    client.set_cookie("np_session", old)
+    assert client.get("/api/status").status_code == 401
+    client.delete_cookie("np_session")
+    client.set_cookie("np_session", fresh)
+    assert client.get("/api/status").status_code == 200
 
 
 def test_password_change_invalidates_old_credentials(client, env):
@@ -365,17 +760,24 @@ def test_password_change_invalidates_old_credentials(client, env):
     r = client.post("/api/password", json={"current": "oldpass1", "new": "newpass1"},
                     headers=_basic("admin", "oldpass1"))
     assert r.status_code == 200
+    # ответ смены ставит новую cookie; для проверки именно Basic её надо убрать
+    client.delete_cookie("np_session")
     assert client.get("/api/status", headers=_basic("admin", "oldpass1")).status_code == 401
     assert client.get("/api/status", headers=_basic("admin", "newpass1")).status_code == 200
 
 
 def test_password_change_rejects_wrong_current(client, env):
-    (env / "admin.pass").write_text(_pass_file(env, "oldpass1"))
+    p = env / "admin.pass"
+    original = _pass_file(env, "oldpass1")
+    p.write_text(original)
     r = client.post("/api/password", json={"current": "nope", "new": "newpass1"},
                     headers=_basic("admin", "oldpass1"))
     assert r.status_code == 400
     assert "current" in r.get_json()["error"]
+    # 400-ответ тоже выдал cookie; для проверки Basic её надо убрать
+    client.delete_cookie("np_session")
     assert client.get("/api/status", headers=_basic("admin", "oldpass1")).status_code == 200
+    assert p.read_text() == original
 
 
 def test_password_change_rejects_short_new(client, env):
@@ -434,7 +836,11 @@ def test_password_change_preserves_other_users(client, env, app):
     assert r.status_code == 200
     stored = p.read_text()
     assert "# keep" in stored and f"alice:{h}" in stored
+    # ответ смены ставит cookie admin'а — иначе она замаскирует креды alice
+    client.delete_cookie("np_session")
     assert client.get("/api/status", headers=_basic("alice", "alicepass")).status_code == 200
+    client.delete_cookie("np_session")
+    assert client.get("/api/status", headers=_basic("alice", "wrong")).status_code == 401
 
 
 def test_password_change_write_failure_keeps_original(client, env, monkeypatch):
@@ -623,7 +1029,29 @@ def test_auth_cache_avoids_bcrypt_rehash(client, env, monkeypatch):
     token = base64.b64encode(b"admin:s3cret").decode()
     for _ in range(3):  # поллинг UI шлёт одни и те же креды каждые 3с
         assert client.get("/api/status", headers={"Authorization": f"Basic {token}"}).status_code == 200
+        # cookie от ответа не должна подменять проверку Basic-кэша
+        client.delete_cookie("np_session")
     assert calls["n"] == 1  # проверка выполнена один раз, дальше — кэш
+
+
+def test_session_cookie_avoids_bcrypt(client, env, monkeypatch):
+    bcrypt = pytest.importorskip("bcrypt")
+    h = bcrypt.hashpw(b"s3cret", bcrypt.gensalt()).decode()
+    (env / "admin.pass").write_text(f"admin:{h}\n")
+    value = _session_cookie(client.get("/api/status", headers=_basic("admin", "s3cret")))
+    calls = {"n": 0}
+    real = bcrypt.checkpw
+
+    def counted(pw, hash_):
+        calls["n"] += 1
+        return real(pw, hash_)
+
+    monkeypatch.setattr(bcrypt, "checkpw", counted)
+    client.delete_cookie("np_session")
+    client.set_cookie("np_session", value)
+    for _ in range(3):
+        assert client.get("/api/status").status_code == 200
+    assert calls["n"] == 0  # cookie-путь не трогает bcrypt
 
 
 def test_auth_cache_reset_on_admin_pass_change(client, env):
@@ -7231,7 +7659,7 @@ def test_panel_package_security_extraction(app, env, monkeypatch):
                      "_reject_unauthenticated_exposure", "_csrf_protect",
                      "_require_auth"], names
     assert [f.__name__ for f in app.app.after_request_funcs[None]] == \
-        ["_security_headers", "_static_cache_headers"]
+        ["_security_headers", "_static_cache_headers", "_issue_session_cookie"]
     # security читает конфиг через атрибут модуля-владелеца: патч cfg виден
     monkeypatch.setattr(app.cfg, "_bind_is_loopback", lambda: False)
     assert sec._panel_is_exposed_without_auth() is True
@@ -8012,9 +8440,10 @@ def test_ui_serious_buttons_outlined_danger(app):
 
 
 def test_ui_logout_button(app):
-    """«Выход» в шапке (v0.25.0): виден только при включённом auth; клик —
-    навигация на logout@host, которая затирает кэш Basic-кредов браузера
-    (fetch с фейковым Authorization кэш в актуальном Chromium не меняет)."""
+    """«Выход» в шапке (v0.25.0): виден только при включённом auth; клик
+    сначала чистит сессионную cookie через POST /api/logout, затем уходит на
+    logout@host — навигация затирает кэш Basic-кредов браузера (fetch с
+    фейковым Authorization кэш в актуальном Chromium не меняет)."""
     html = _ui_html()
     hdr = html.split("</header>", 1)[0]
     assert 'id="btnLogout"' in hdr and 'data-action="logout"' in hdr, \
@@ -8025,10 +8454,10 @@ def test_ui_logout_button(app):
         "кнопка не привязана к st.auth.enabled"
     fn = _ui_fn(html, "doLogout")
     assert "askConfirm" in fn
+    assert "jpost('/api/logout')" in fn, \
+        "выход не очищает сессионную cookie на сервере"
     assert "location.protocol + '//logout@' + location.host" in fn, \
         "выход не затирает кэш браузера навигацией с фейковой парой"
-    # серверной части у выхода нет: /api/logout в шаблоне не упоминается
-    assert "/api/logout" not in html
 
 
 # --- busybox-тар без -J (фид 1.38): распаковка naive-тарболла -------------------

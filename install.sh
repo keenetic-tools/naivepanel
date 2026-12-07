@@ -188,10 +188,10 @@ if [ "$UNINSTALL" = 1 ]; then
         [ "$PURGE" = 1 ] && rm -f "$INIT_DIR/$init"
     done
     if [ "$PURGE" = 1 ]; then
-        rm -f "$PANEL_DIR/admin.pass" "$PANEL_CONF"
+        rm -f "$PANEL_DIR/admin.pass" "$PANEL_DIR/session.key" "$PANEL_CONF"
         rm -rf "$NAIVEPROXY_DIR" /opt/etc/naiveproxy /opt/etc/naivepanel /opt/naivepanel
         sed -i '/^[[:space:]]*NAIVEPANEL_BIND=/d;/^[[:space:]]*NAIVEPANEL_HOSTS=/d' "$RC_CONF" 2>/dev/null || true
-        info "purged configs (admin.pass, panel.conf, proxy configs, legacy rc.conf vars)"
+        info "purged configs (admin.pass, session.key, panel.conf, proxy configs, legacy rc.conf vars)"
     fi
     rm -f "$PANEL_DIR/naivepanel.py" /opt/naivepanel/naivepanel.py
     rm -rf "$PANEL_DIR/templates" /opt/naivepanel/templates
