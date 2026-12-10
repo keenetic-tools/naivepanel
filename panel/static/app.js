@@ -733,12 +733,43 @@ async function openListenerDialog() {
   } catch (e) { flash(e.message, false); }
 }
 
+// Ключ набора адресов: порядок строк в форме значения не имеет
+function listenerKey(rows) {
+  return (rows || []).map(r => r.scheme + '://' + r.address + ':' + r.port).sort().join(' ');
+}
+
+// Новый набор открывает прокси снаружи: 0.0.0.0 (все интерфейсы, включая
+// WAN) или WAN-адрес на порту, которого не было в сохранённом наборе
+function listenerOpensWan(rows, saved) {
+  const before = new Set((saved || []).map(r => r.address + ':' + r.port));
+  const wan = new Set((((listenerData || {}).interfaces) || [])
+    .filter(i => i.kind === 'wan').map(i => i.address));
+  return (rows || []).some(r => !before.has(r.address + ':' + r.port)
+    && (r.address === '0.0.0.0' || wan.has(r.address)));
+}
+
 async function saveListeners() {
   if (listenerBusy) return;
   const rows = listenerRowsPayload();
   if (!rows.length) {
     $('listenerMsg').textContent = 'Выберите хотя бы один адрес';
     return;
+  }
+  // Тот же набор, что уже сохранён: PUT переписал бы все пресеты и
+  // перезапустил naive ради ничего
+  const saved = (listenerData && listenerData.rows) || [];
+  if (listenerKey(rows) === listenerKey(saved)) {
+    $('listenerMsg').textContent = 'Изменений нет';
+    return;
+  }
+  // Сохранение перезапускает работающий прокси — как активация другого
+  // пресета, оно подтверждается; остановленный спросить не о чем
+  if (lastStatus && lastStatus.active) {
+    let msg = 'Локальный вход изменится во всех пресетах. Прокси перезапустится, '
+      + 'соединения оборвутся на несколько секунд.';
+    if (listenerOpensWan(rows, saved))
+      msg += '\nДобавлен адрес, доступный из интернета (WAN): прокси будет принимать соединения и извне.';
+    if (!(await askConfirm(msg, {ok: 'Сохранить'}))) return;
   }
   listenerBusy = true;
   $('btnListenerSave').disabled = true;
@@ -747,9 +778,10 @@ async function saveListeners() {
     const d = await jput('/api/listeners', {rows});
     listenerData = d;
     $('listenerDlg').close();
+    // restarted говорит сервер: без активного пресета меняются только файлы
     flash(d.pending_start
       ? 'Сохранено — применится при следующем запуске'
-      : 'Сохранено, сервис перезапущен', true);
+      : (d.restarted ? 'Сохранено, сервис перезапущен' : 'Сохранено'), true);
     await refreshAll();
   } catch (e) {
     $('listenerMsg').textContent = e.message;

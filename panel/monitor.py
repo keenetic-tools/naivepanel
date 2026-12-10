@@ -1606,7 +1606,8 @@ def _update_listeners(data: dict[str, Any]) -> dict[str, Any]:
                 migration["notice"] = False
                 conf["migration"] = migration
                 lst.save_conf(conf)
-        return {**_listeners_snapshot(), "pending_start": False}
+        return {**_listeners_snapshot(), "pending_start": False,
+                "restarted": False}
     if not isinstance(rows, list):
         abort(400, description="rows must be a list")
     uris = lst.rows_to_uris(rows)
@@ -1622,6 +1623,7 @@ def _update_listeners(data: dict[str, Any]) -> dict[str, Any]:
         abort(409, description="адреса не найдены на роутере: "
                                + ", ".join(missing))
     pending_start = False
+    restarted = False
     with pres._PRESET_LOCK, _SERVICE_LOCK:
         paths = [cfg.LISTENER_CONF,
                  *sorted(cfg.CONF_D.glob("*.json")),
@@ -1653,6 +1655,7 @@ def _update_listeners(data: dict[str, Any]) -> dict[str, Any]:
                         pending_start = True
                     else:
                         restart = _apply_active_locked(active, active_cfg)
+                        restarted = True
                         if restart.get("degraded"):
                             _restore_paths(snapshot)
                             abort(500, description=(
@@ -1664,7 +1667,10 @@ def _update_listeners(data: dict[str, Any]) -> dict[str, Any]:
         except (OSError, ValueError) as exc:
             _restore_paths(snapshot)
             abort(409, description=str(exc))
-    return {**_listeners_snapshot(), "pending_start": pending_start}
+    # restarted — был ли рестарт на самом деле: без активного пресета меняются
+    # только файлы, и тост «сервис перезапущен» врал бы
+    return {**_listeners_snapshot(), "pending_start": pending_start,
+            "restarted": restarted}
 
 
 def _update_preset(old_name: str, data: dict[str, Any]) -> dict[str, Any]:

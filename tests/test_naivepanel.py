@@ -2677,6 +2677,7 @@ def test_put_listeners_rewrites_and_restarts(client, app, env):
         {"scheme": "socks", "address": "127.0.0.1", "port": 1081}]})
     assert r.status_code == 200
     assert r.get_json()["pending_start"] is False
+    assert r.get_json()["restarted"] is True  # рестарт был — тост не врёт
     assert _stored(app, "home")["listen"] == "socks://127.0.0.1:1081"
     assert json.loads(app.ACTIVE_CONFIG.read_text())["listen"] == "socks://127.0.0.1:1081"
     assert marker.read_text().splitlines()[-1] == "restart"
@@ -2709,9 +2710,43 @@ def test_put_listeners_stopped_pending_start(client, app, env):
     r = client.put("/api/listeners", headers=CSRF, json={"rows": [
         {"scheme": "socks", "address": "127.0.0.1", "port": 1081}]})
     assert r.status_code == 200 and r.get_json()["pending_start"] is True
+    assert r.get_json()["restarted"] is False
     assert app.STOP_MARKER.exists()
     assert not marker.exists()
     assert json.loads(app.ACTIVE_CONFIG.read_text())["listen"] == "socks://127.0.0.1:1081"
+
+
+def test_put_listeners_same_set_does_not_restart(client, app, env):
+    """Тот же набор адресов: файлы переписаны, но рестарта нет — серверская
+    половина guards «Изменений нет» в диалоге (клиент такой PUT и не шлёт)."""
+    stub, marker = _stub_init(env)
+    app.cfg.INIT_SCRIPT = stub
+    _seed_listeners(app, "socks://127.0.0.1:1080")
+    app.pres._save_json(app.CONF_D / "home.json",
+                        {"listen": "socks://127.0.0.1:1080", "proxy": "https://u:p@h"})
+    app.pres._write_active("home", _stored(app, "home"))
+    r = client.put("/api/listeners", headers=CSRF, json={"rows": [
+        {"scheme": "socks", "address": "127.0.0.1", "port": 1080}]})
+    assert r.status_code == 200
+    assert r.get_json()["restarted"] is False
+    assert not marker.exists()
+
+
+def test_put_listeners_without_active_reports_no_restart(client, app, env):
+    """Активного пресета нет — меняются только файлы: restarted=False, иначе
+    тост «сервис перезапущен» врал бы."""
+    stub, marker = _stub_init(env)
+    app.cfg.INIT_SCRIPT = stub
+    _seed_listeners(app, "socks://127.0.0.1:1080")
+    app.pres._save_json(app.CONF_D / "home.json",
+                        {"listen": "socks://127.0.0.1:1080", "proxy": "https://u:p@h"})
+    r = client.put("/api/listeners", headers=CSRF, json={"rows": [
+        {"scheme": "socks", "address": "127.0.0.1", "port": 1081}]})
+    assert r.status_code == 200
+    d = r.get_json()
+    assert d["pending_start"] is False and d["restarted"] is False
+    assert _stored(app, "home")["listen"] == "socks://127.0.0.1:1081"
+    assert not marker.exists()
 
 
 def test_put_listeners_missing_ip_409(client, app):
@@ -2861,6 +2896,100 @@ def test_ui_listener_dialog_frame_matches_editor(app):
     # на ≤800px строка адреса двухрядная: подпись сверху, схема и порт рядом
     assert re.search(r"@media \(max-width:800px\)[\s\S]*?"
                      r"\.listener-row \.chk \{ flex:1 1 100%; \}", css)
+
+
+def test_ui_listener_save_behavior(app, tmp_path):
+    """saveListeners на стабах: тот же набор не уходит на сервер (PUT ради
+    ничего переписал бы все пресеты и перезапустил naive); при работающем
+    прокси смена подтверждается — с предупреждением о доступности извне, когда
+    добавляется 0.0.0.0 или WAN-адрес; отмена не шлёт запрос; тост обещает
+    рестарт только если сервер его сделал (restarted / pending_start)."""
+    html = _ui_all()
+    script = """
+const els = {};
+function el(id) {
+  if (!els[id]) els[id] = {innerHTML:'', checked:false, hidden:false, disabled:false,
+    value:'', textContent:'', open:false,
+    querySelector: () => null, querySelectorAll: () => [],
+    close() { els[id].open = false; }};
+  return els[id];
+}
+const $ = (id) => el(id);
+let listenerBusy = false, lastStatus = null, listenerData = null;
+let listenerRowsPayload = () => [];
+const log = {puts: [], confirms: [], toasts: [], refresh: 0, answer: false, resp: null};
+function jput(url, body) { log.puts.push(JSON.parse(JSON.stringify(body)));
+  return Promise.resolve(log.resp); }
+function askConfirm(msg, opts) { log.confirms.push({msg, opts}); return Promise.resolve(log.answer); }
+function flash(text) { log.toasts.push(text); }
+async function refreshAll() { log.refresh += 1; }
+""" + _ui_fn(html, "listenerKey") + _ui_fn(html, "listenerOpensWan") + _ui_fn(html, "saveListeners") + """
+(async () => {
+  const copy = (o) => JSON.parse(JSON.stringify(o));
+  const base = {rows: [{scheme:'socks', address:'127.0.0.1', port:1080}],
+                interfaces: [{name:'lo', address:'127.0.0.1', kind:'loopback', available:true},
+                             {name:'wan', address:'203.0.113.2', kind:'wan', available:true}]};
+  const out = {};
+  async function run(name, {saved, rows, running, answer, resp}) {
+    log.puts.length = log.confirms.length = log.toasts.length = 0;
+    listenerData = saved ? copy({...base, rows: saved}) : copy(base);
+    listenerRowsPayload = () => copy(rows);
+    lastStatus = {active: running ? 'nl-main' : null};
+    log.answer = answer; log.resp = resp || {...copy(base), rows: copy(rows),
+      restarted: true, pending_start: false};
+    await saveListeners();
+    out[name] = {puts: copy(log.puts), confirm: log.confirms[0] || null,
+                 confirmN: log.confirms.length, toasts: copy(log.toasts),
+                 refresh: log.refresh, msg: els.listenerMsg.textContent};
+  }
+  const port1081 = [{scheme:'socks', address:'127.0.0.1', port:1081}];
+  await run('noop', {saved: base.rows, rows: base.rows, running: true});
+  await run('cancel', {rows: port1081, running: true, answer: false});
+  await run('saved_running', {rows: port1081, running: true, answer: true});
+  await run('stopped_proxy', {rows: port1081, running: false});
+  await run('pending_start', {rows: port1081, running: false,
+    resp: {...copy(base), rows: copy(port1081), restarted: false, pending_start: true}});
+  await run('files_only', {rows: port1081, running: false,
+    resp: {...copy(base), rows: copy(port1081), restarted: false, pending_start: false}});
+  await run('wildcard_new', {rows: [...port1081, {scheme:'socks', address:'0.0.0.0', port:1080}],
+    running: true, answer: true});
+  await run('wildcard_saved', {saved: [{scheme:'socks', address:'0.0.0.0', port:1080},
+    {scheme:'socks', address:'127.0.0.1', port:1080}], rows: port1081, running: true, answer: true});
+  await run('wan_new', {rows: [...port1081, {scheme:'http', address:'203.0.113.2', port:8080}],
+    running: true, answer: true});
+  await run('lan_new_no_wan', {rows: [...port1081, {scheme:'http', address:'127.0.0.1', port:8080}],
+    running: true, answer: true});
+  await run('empty', {rows: [], running: true, answer: true});
+  console.log(JSON.stringify(out));
+})();
+"""
+    r = _ui_node(tmp_path, script)
+
+    # тот же набор: ни подтверждения, ни запроса, ни рестарта
+    assert r["noop"] == {"puts": [], "confirm": None, "confirmN": 0, "toasts": [],
+                         "refresh": 0, "msg": "Изменений нет"}
+    assert r["empty"]["msg"] == "Выберите хотя бы один адрес" and not r["empty"]["puts"]
+
+    # прокси работает: смена подтверждается, отмена не шлёт запрос
+    c = r["cancel"]
+    assert c["confirmN"] == 1 and c["puts"] == [] and c["toasts"] == []
+    assert "Прокси перезапустится, соединения оборвутся на несколько секунд." in c["confirm"]["msg"]
+    assert "WAN" not in c["confirm"]["msg"]
+    assert c["confirm"]["opts"] == {"ok": "Сохранить"}  # штатный флоу — без danger
+    ok = r["saved_running"]
+    assert ok["puts"] == [{"rows": [{"scheme": "socks", "address": "127.0.0.1", "port": 1081}]}]
+    assert ok["toasts"] == ["Сохранено, сервис перезапущен"] and ok["refresh"] == 1
+
+    # остановленный прокси спрашивать не о чем; тост — по ответу сервера
+    assert r["stopped_proxy"]["confirmN"] == 0 and len(r["stopped_proxy"]["puts"]) == 1
+    assert r["pending_start"]["toasts"] == ["Сохранено — применится при следующем запуске"]
+    assert r["files_only"]["toasts"] == ["Сохранено"]
+
+    # снаружи прокси открывает только новый 0.0.0.0/WAN
+    for name in ("wildcard_new", "wan_new"):
+        assert "WAN" in r[name]["confirm"]["msg"], name
+    for name in ("wildcard_saved", "lan_new_no_wan"):
+        assert "WAN" not in r[name]["confirm"]["msg"], name
 
 
 def test_ui_listener_rows_keep_legacy_ipv6_and_warn_wildcard(app, tmp_path):
