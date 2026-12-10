@@ -42,6 +42,10 @@ def _reload_or_import(name: str):
 _reload_or_import("panel.config")
 from panel import config as cfg  # noqa: F401  # модуль-владелец констант (патчи тестов — сюда)
 from panel.config import *  # noqa: F401,F403 — re-export для совместимости
+_reload_or_import("panel.listeners")
+from panel import listeners as lst  # noqa: F401  # общий listen/интерфейсы (патчи тестов — сюда)
+from panel.listeners import *  # noqa: F401,F403 — re-export для совместимости
+
 _reload_or_import("panel.security")
 from panel import security as sec  # noqa: F401  # модуль-владелец auth/CSRF/CSP (патчи тестов — сюда)
 from panel.security import *  # noqa: F401,F403 — re-export для совместимости
@@ -180,6 +184,10 @@ def _serve(application: Flask, host: str, port: int) -> None:
 
 if __name__ == "__main__":
     _ensure_dirs()
+    try:
+        mon._startup_listeners()
+    except Exception:  # noqa: BLE001 — сверка не должна мешать панели подняться
+        app.logger.warning("listener startup sync failed", exc_info=True)
     if _LOG_MAX_INVALID:
         app.logger.warning(
             "NAIVEPANEL_LOG_MAX=%r is not a number — using %d",

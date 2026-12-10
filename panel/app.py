@@ -26,6 +26,7 @@ from flask import (Flask, Response, abort, g, jsonify, make_response,
 from werkzeug.exceptions import HTTPException
 
 from panel import config as cfg
+from panel import listeners as lst
 from panel import monitor as mon
 from panel import presets as pres
 from panel import security as sec
@@ -379,6 +380,7 @@ def api_configs_duplicate(name: str):
         if not src.exists():
             abort(404, description=f"preset {name!r} not found")
         cfgd = pres._load_json(src)
+        cfgd, _ = lst.apply_to_preset(cfgd)
         wanted = data.get("name") if isinstance(data, dict) else None
         if wanted is not None and not isinstance(wanted, str):
             abort(400, description="invalid name")
@@ -457,6 +459,7 @@ def api_configs_import():
         abort(400, description="expected {presets: {name: config}}")
     imported: list[str] = []
     skipped: list[dict[str, str]] = []
+    listen_replaced: list[str] = []
     with pres._PRESET_LOCK:
         for name, pc in sorted(incoming.items()):
             if not cfg.NAME_RE.match(name or ""):
@@ -468,6 +471,9 @@ def api_configs_import():
             if not isinstance(pc, dict):
                 skipped.append({"name": name, "reason": "expected object"})
                 continue
+            pc, replaced = lst.apply_to_preset(pc)
+            if replaced:
+                listen_replaced.append(name)
             try:
                 pres._validate_cfg(pc, name)
             except HTTPException as exc:
@@ -548,7 +554,26 @@ def api_configs_import():
     sec._audit("presets.import", imported=len(imported),
                skipped=len(skipped))
     return jsonify({"imported": imported, "skipped": skipped,
+                    "listen_replaced": listen_replaced,
                     "failover": fo_res})
+
+
+@app.route("/api/listeners")
+def api_listeners_get():
+    lst.ensure_initialized()
+    resp = jsonify(mon._listeners_snapshot())
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@app.route("/api/listeners", methods=["PUT"])
+def api_listeners_put():
+    data = request.get_json(silent=True) or {}
+    lst.ensure_initialized()
+    result = mon._update_listeners(data)
+    sec._audit("listeners.update", count=len(result.get("listen") or []),
+               ack=data.get("ack_notice") is True)
+    return jsonify(result)
 
 
 @app.route("/api/probe", methods=["POST"])
@@ -1375,6 +1400,8 @@ __all__ = [
     "api_failover_delete",
     "api_failover_get",
     "api_failover_put",
+    "api_listeners_get",
+    "api_listeners_put",
     "api_logout",
     "api_logs",
     "api_naive_check",

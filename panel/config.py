@@ -230,6 +230,12 @@ _UPTIME_MIN_SPAN_S = 60  # меньше минуты наблюдений — п
 # основной, панель не возвращается сама — только вперёд (возврат ручной).
 # Штатный stop (маркер) и активный-вне-цепочки монитор не трогают.
 FAILOVER_CONF = NAIVEPROXY_DIR / "failover.json"
+
+# --- Общий локальный вход (listen) ------------------------------------------
+# listen больше не живёт в пресете: один набор адресов на сервис, раздаётся
+# во все conf.d/*.json. Файл рядом с failover.json, 0600.
+LISTENER_CONF = NAIVEPROXY_DIR / "listener.json"
+LISTEN_MAX = 8
 _FAILOVER_RAW = os.environ.get("NAIVEPANEL_FAILOVER", "1") or "1"
 FAILOVER_ENABLED = _FAILOVER_RAW.strip().lower() not in {"0", "no", "off", "false"}
 _FAILOVER_INTERVAL_RAW = os.environ.get("NAIVEPANEL_FAILOVER_INTERVAL", "30") or "30"
@@ -294,7 +300,7 @@ _ALLOWED_PROXY_SCHEMES = ("https://", "http://", "quic://")
 # Имена, занятые статическими маршрутами /api/configs/export|import:
 # такой пресет нельзя было бы получить через GET (роутинг отдаёт файл)
 RESERVED_NAMES = frozenset({"export", "import"})
-APP_VERSION = "0.34.0"
+APP_VERSION = "0.35.0"
 
 
 def _ensure_dirs() -> None:
@@ -420,7 +426,8 @@ __all__ = [
     "E2E_URL", "E2E_TIMEOUT", "E2E_HISTORY", "_E2E_KEEP_RAW", "E2E_KEEP",
     "UPTIME_HISTORY", "_UPTIME_KEEP_S", "_UPTIME_MIN_SPAN_S",
     "_E2E_KEEP_INVALID", "_E2E_TRIM_EVERY",
-    "FAILOVER_CONF", "_FAILOVER_RAW", "FAILOVER_ENABLED",
+    "FAILOVER_CONF", "LISTENER_CONF", "LISTEN_MAX",
+    "_FAILOVER_RAW", "FAILOVER_ENABLED",
     "_FAILOVER_INTERVAL_RAW", "FAILOVER_INTERVAL", "_FAILOVER_INTERVAL_INVALID",
     "_FAILOVER_FAST_RAW", "FAILOVER_FAST", "_FAILOVER_FAST_INVALID",
     "_FAILOVER_THRESHOLD_RAW", "FAILOVER_THRESHOLD",

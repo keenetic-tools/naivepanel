@@ -63,6 +63,15 @@
            title="Автофейловер включён, но активный пресет в цепочку не входит: при его сбое переключения на резерв не будет">вне цепочки фейловера — открыть «Пресеты»</a>
       </div>
     </div>
+    <div id="listenerBanner" class="listener-banner" role="status" hidden>
+      <p id="listenerBannerText"></p>
+      <div class="actions">
+        <button type="button" class="ghost" data-action="listenerBannerSetup"
+                id="btnListenerBannerSetup">Настроить</button>
+        <button type="button" class="ghost" data-action="listenerBannerAck"
+                id="btnListenerBannerAck">Понятно</button>
+      </div>
+    </div>
     <div class="svcinfo status-metrics" id="svcinfo"></div>
     <div class="status-check panel-section">
       <button data-action="e2e" id="btnE2e" disabled
@@ -187,6 +196,12 @@
     <div class="actions" style="margin-top:10px">
       <button class="ghost danger" data-action="pwOpen" id="btnPwChange" hidden
               title="Сменить пароль текущего администратора (без SSH)">Сменить пароль…</button>
+    </div>
+    <h2 class="sect">Локальный вход</h2>
+    <div id="listenerInfo" class="svcinfo">локальный вход: …</div>
+    <div class="actions" style="margin-top:8px">
+      <button class="ghost" data-action="listenersOpen" id="btnListeners"
+              title="Адреса и порты, которые слушает naive. Общие для всех пресетов">Изменить…</button>
     </div>
     <div id="ntInfo" style="font-size:12px;color:var(--mut);margin-top:10px"
          title="Уведомления: настраиваются ниже — токен бота и chat_id, либо webhook в panel.conf (NAIVEPANEL_NOTIFY_URL)">уведомления: …</div>
@@ -313,17 +328,8 @@
       <label for="f_name">Имя пресета (латиница, цифры, _ - .; до 64 символов)</label>
       <input id="f_name" pattern="[a-zA-Z0-9_\-.]{1,64}" autocomplete="off" spellcheck="false">
 
-      <label for="f_listen">Listen — один или несколько адресов (можно оставить пустым)</label>
-      <textarea id="f_listen" rows="2" placeholder="по умолчанию 127.0.0.1:1080" style="min-height:48px"></textarea>
-      <div style="font-size:12px;color:var(--mut);margin-top:4px">
-        Пустое поле — <code style="color:var(--acc)">127.0.0.1:1080</code>,
-        как у самого naive. По одному на строку или через запятую. Без схемы
-        добавляется <code style="color:var(--acc)">socks://</code>; разрешены схемы
-        <code style="color:var(--acc)">socks://</code>,
-        <code style="color:var(--acc)">socks5://</code>,
-        <code style="color:var(--acc)">http://</code> (порт 1–65535,
-        без path). <code style="color:var(--acc)">quic://</code> — это схема
-        upstream, не listen. 2+ адресов → массив в JSON.
+      <div id="listenerHint" class="hint" style="margin-top:0">
+        Локальный вход общий: … (изменить в «Настройках»)
       </div>
 
       <label for="f_upstream">Upstream URL (https://host или полный proxy URL)</label>
@@ -374,6 +380,48 @@
         <button type="button" class="danger" id="btnDelete"
                 data-action="del">Удалить</button>
       </div>
+    </div>
+  </form>
+</dialog>
+<dialog id="listenerDlg" aria-labelledby="listenerTitle">
+  <form id="listenerForm">
+    <div class="edlg-head">
+      <h2 id="listenerTitle" tabindex="-1">Локальный вход</h2>
+      <button type="button" class="close" id="btnListenerCancel"
+              data-action="listenersClose" aria-label="Закрыть"
+              title="Закрыть (Esc)"><svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+    </div>
+    <div class="edlg-body">
+      <p class="hint" style="margin-top:0">
+        Адреса, которые слушает naive. Один набор на сервис — он одинаково
+        записывается во все пресеты, поэтому фейловер не меняет порт.
+      </p>
+      <div id="listenerRows"></div>
+      <label class="chk" style="margin-top:10px">
+        <input type="checkbox" id="listenerSamePort">
+        одинаковый порт для всех выбранных
+      </label>
+      <details id="listenerAdvanced" class="listener-adv">
+        <summary>Дополнительно — VPN и прочие интерфейсы</summary>
+        <p class="hint" style="margin-top:6px">
+          Эти интерфейсы могут исчезнуть (VPN отключился) — тогда naive не
+          запустится. Для нестабильных случаев надёжнее <code>0.0.0.0</code>.
+        </p>
+        <div id="listenerAdvancedRows"></div>
+        <label class="chk" style="margin-top:8px">
+          <input type="checkbox" id="listenerShowWan">
+          показать WAN-адреса (доступны из интернета)
+        </label>
+      </details>
+      <div class="actions" style="margin-top:8px">
+        <button type="button" class="ghost" data-action="listenerDropMissing"
+                id="btnListenerDropMissing" hidden>Убрать недоступные</button>
+      </div>
+      <p id="listenerMsg" class="hint" role="status" style="min-height:16px;margin:10px 0 0"></p>
+    </div>
+    <div class="dlg-actions">
+      <button type="button" class="ghost" data-action="listenersClose">Отмена</button>
+      <button type="submit" id="btnListenerSave">Сохранить</button>
     </div>
   </form>
 </dialog>

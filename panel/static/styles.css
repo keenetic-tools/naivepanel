@@ -123,6 +123,12 @@
   /* активный пресет вне включённой цепочки: предупреждение-ссылка в «Пресеты» */
   .route-warn { margin-top:var(--sp-1); color:var(--warn); font-size:var(--fs-13); font-weight:600;
                 text-decoration:underline; text-underline-offset:2px; overflow-wrap:anywhere; }
+  .listener-banner { margin:var(--sp-3) 0 0; padding:var(--sp-3);
+                     border:1px solid var(--warn); border-radius:var(--r-m);
+                     background:var(--card); color:var(--fg);
+                     font-size:var(--fs-13); overflow-wrap:anywhere; }
+  .listener-banner p { margin:0 0 var(--sp-2); }
+  .listener-banner .actions { margin-top:0; flex-wrap:wrap; }
   .panel-section { margin-top:var(--sp-6); padding-top:var(--sp-5); border-top:1px solid var(--border); }
   .status-check { display:grid; grid-template-columns:auto minmax(0,1fr);
                   align-items:center; gap:var(--sp-3) var(--sp-4); }
@@ -338,6 +344,30 @@
     #presetDlg #editor { height:100dvh; max-height:100dvh; }
     #presetDlg .edlg-body { flex:1; }
     .edlg-foot { padding-bottom:calc(var(--sp-4) + env(safe-area-inset-bottom)); }
+  }
+  /* Локальный вход: тот же каркас, что у редактора пресета. */
+  #listenerDlg { width:min(560px, calc(100vw - 32px)); max-width:none;
+                 max-height:calc(100dvh - 32px); padding:0; overflow:hidden; }
+  #listenerDlg #listenerForm { display:flex; flex-direction:column;
+                               max-height:calc(100dvh - 34px); }
+  .listener-row { display:flex; align-items:center; gap:var(--sp-2);
+                  padding:var(--sp-2); margin-top:6px; border:1px solid var(--border);
+                  border-radius:var(--r-s); flex-wrap:wrap; }
+  .listener-row .chk { flex:1; min-width:170px; margin:0; }
+  .listener-row .laddr { font-family:var(--font-mono); font-size:var(--fs-13); }
+  .listener-row .lname { color:var(--mut); font-size:var(--fs-12); }
+  .listener-row select, .listener-row input[type="number"] { width:auto; }
+  .listener-row input[type="number"] { width:92px; }
+  .listener-row.invalid { border-color:var(--err); background:var(--err-tint); }
+  .listener-row .lwarn { color:var(--err); font-size:var(--fs-12); }
+  .listener-adv { margin-top:var(--sp-3); }
+  @media (max-width:800px) {
+    #listenerDlg { position:fixed; inset:0; width:100%; height:100dvh;
+                   max-width:none; max-height:100dvh; margin:0;
+                   border:0; border-radius:0; }
+    #listenerDlg #listenerForm { height:100dvh; max-height:100dvh; }
+    #listenerDlg .edlg-body { flex:1; }
+    #listenerDlg .dlg-actions { padding-bottom:calc(var(--sp-4) + env(safe-area-inset-bottom)); }
   }
   #confirmMsg { margin:0; white-space:pre-line; }
   .dlgtitle { margin:0; font-weight:600; }

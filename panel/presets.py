@@ -24,6 +24,7 @@ from urllib.parse import quote, unquote
 from flask import abort
 
 from panel import config as cfg
+from panel import listeners as lst
 
 log = logging.getLogger("naivepanel")
 
@@ -216,23 +217,13 @@ def _build_payload(data: dict[str, Any], old_proxy: str | None = None) -> dict[s
     name = (data.get("name") or "").strip()
     upstream = (data.get("upstream") or "").strip()
 
-    # listen — строка с разделителями (запятая/перенос), либо массив
-    listen_raw = data.get("listen") or []
-    if isinstance(listen_raw, str):
-        parts = [s for s in (p.strip() for p in re.split(r"[\n,]+", listen_raw)) if s]
-    elif isinstance(listen_raw, list):
-        parts = [s.strip() for s in listen_raw if isinstance(s, str) and s.strip()]
-    else:
-        parts = []
-    listen_uris = [u for u in (_normalize_listen(p) for p in parts) if u]
-
     if not (name and upstream):
         abort(400, description="name, upstream are required")
-    if not listen_uris:
-        listen_uris = [_DEFAULT_LISTEN]
 
-    # Один адрес → строка (компактнее), несколько → массив
-    listen = listen_uris[0] if len(listen_uris) == 1 else listen_uris
+    # listen больше не приходит из формы: общий адрес сервиса. Один адрес —
+    # строкой (компактнее), несколько — массивом.
+    listen_uris = lst.current_uris()
+    listen = listen_uris[0] if len(listen_uris) == 1 else list(listen_uris)
 
     if "@" in upstream:
         # Уже полный proxy URL с креденшалами

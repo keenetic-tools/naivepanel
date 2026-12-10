@@ -248,10 +248,10 @@ def test_put_reuses_password_when_omitted(client, app):
 
 
 def test_put_reuses_username_when_upstream_unchanged(client, app):
+    _seed_listeners(app, "socks://127.0.0.1:1080", "http://127.0.0.1:8080")
     _create(client)
     r = client.put("/api/configs/home", headers=CSRF, json={
         "name": "home",
-        "listen": "socks://127.0.0.1:1080,http://127.0.0.1:8080",  # заодно массив
         "upstream": "proxy.example.com",
     })
     assert r.status_code == 200
@@ -1089,9 +1089,9 @@ def test_put_active_propagates_and_restarts(client, app, env):
     r = client.post("/api/configs/home/activate", headers=CSRF)
     assert r.status_code == 200
     assert marker.read_text().splitlines()[-1] == "restart"
+    _seed_listeners(app, "socks://127.0.0.1:1081")
     r = client.put("/api/configs/home", headers=CSRF, json={
         "name": "home",
-        "listen": "127.0.0.1:1081",
         "upstream": "proxy.example.com",
         "username": "user",
     })
@@ -1161,9 +1161,10 @@ def test_rename_active_chain_member_with_config_restarts_once(client, app, env):
         "enabled": True, "chain": ["home", "backup", "third"],
         "auto_return": True}).status_code == 200
     assert client.post("/api/configs/home/activate", headers=CSRF).status_code == 200
+    _seed_listeners(app, "socks://127.0.0.1:1081")
     restarts_before = len(marker.read_text().splitlines())
     r = client.put("/api/configs/home", headers=CSRF, json={
-        "name": "primary", "listen": "127.0.0.1:1081",
+        "name": "primary",
         "upstream": "proxy.example.com", "username": "user", "password": ""})
     assert r.status_code == 200
     assert r.get_json()["restart"]["rc"] == 0
@@ -1259,6 +1260,7 @@ def test_rename_restart_failure_rolls_back_everything(client, app, env, monkeypa
         "enabled": True, "chain": ["home", "backup"],
         "auto_return": True}).status_code == 200
     assert client.post("/api/configs/home/activate", headers=CSRF).status_code == 200
+    _seed_listeners(app, "socks://127.0.0.1:1082")
     old_before = (app.CONF_D / "home.json").read_bytes()
     fo_before = app.FAILOVER_CONF.read_bytes()
     active_before = app.ACTIVE_CONFIG.read_bytes()
@@ -1292,6 +1294,8 @@ def test_rename_is_serialized_with_activate_and_failover(client, app, env, monke
         "enabled": True, "chain": ["home", "backup"],
         "auto_return": False}).status_code == 200
     assert client.post("/api/configs/home/activate", headers=CSRF).status_code == 200
+    # новый общий listen: rename меняет config и обязан перезапустить сервис
+    _seed_listeners(app, "socks://127.0.0.1:1082")
 
     started = threading.Event()
     release = threading.Event()
@@ -1570,9 +1574,10 @@ def test_put_active_failed_restart_restores_previous(client, app, env, monkeypat
     app.cfg.INIT_SCRIPT = stub
     _create(client, name="home")
     assert client.post("/api/configs/home/activate", headers=CSRF).status_code == 200
+    _seed_listeners(app, "socks://127.0.0.1:1082")
     monkeypatch.setattr(app.svc, "_service", lambda action: {"rc": 3, "stderr": "boom"})
     r = client.put("/api/configs/home", headers=CSRF, json={
-        "name": "home", "listen": "127.0.0.1:1082",
+        "name": "home",
         "upstream": "proxy.example.com", "username": "user"})
     assert r.status_code == 200
     restart = r.get_json()["restart"]
@@ -2527,28 +2532,32 @@ def test_empty_listen_saves_default(client, app, env):
     assert r.get_json()["error"] == "name, upstream are required"
 
 
-def test_put_empty_listen_resets_to_default(client, app):
-    _create(client, listen="127.0.0.1:1080,http://127.0.0.1:8080")
-    assert isinstance(_stored(app, "home")["listen"], list)
+def test_put_ignores_incoming_listen(client, app):
+    _seed_listeners(app, "socks://127.0.0.1:1080", "http://127.0.0.1:8080")
+    _create(client)
+    assert _stored(app, "home")["listen"] == [
+        "socks://127.0.0.1:1080", "http://127.0.0.1:8080"]
     r = client.put("/api/configs/home", headers=CSRF, json={
         "name": "home", "listen": "\n", "upstream": "proxy.example.com",
         "username": "user", "password": ""})  # пароль — прежний
     assert r.status_code == 200
     assert _stored(app, "home") == {
-        "listen": "socks://127.0.0.1:1080",
+        "listen": ["socks://127.0.0.1:1080", "http://127.0.0.1:8080"],
         "proxy": "https://user:p%40ss%3Aword@proxy.example.com"}
 
 
-def test_listen_default_applies_to_form_only(client, app):
-    """Умолчание — путь формы; хранимый формат остаётся строгим (listen
-    обязателен): активировать или импортировать конфиг без listen нельзя."""
+def test_activate_injects_global_into_missing_listen(client, app):
+    """Пресет без listen — не ошибка: активация/импорт подставляют общий."""
+    _seed_listeners(app, "socks://127.0.0.1:1080")
     app._ensure_dirs()
     (app.CONF_D / "handmade.json").write_text('{"proxy": "https://h"}')
     r = client.post("/api/configs/handmade/activate", headers=CSRF)
-    assert r.status_code == 400 and "listen" in r.get_json()["error"]
+    assert r.status_code == 200
+    assert _stored(app, "handmade")["listen"] == "socks://127.0.0.1:1080"
     d = client.post("/api/configs/import", headers=CSRF,
                     json={"presets": {"x": {"proxy": "https://h"}}}).get_json()
-    assert d["imported"] == [] and "listen" in d["skipped"][0]["reason"]
+    assert d["imported"] == ["x"]
+    assert _stored(app, "x")["listen"] == "socks://127.0.0.1:1080"
 
 
 # --- валидация перед активацией --------------------------------------------------
@@ -2556,10 +2565,11 @@ def test_listen_default_applies_to_form_only(client, app):
 def test_activate_rejects_broken_preset(client, app):
     # пресет, отредактированный руками до битого состояния
     app._ensure_dirs()
-    (app.CONF_D / "broken.json").write_text('{"listen": "", "proxy": "https://h"}')
+    (app.CONF_D / "broken.json").write_text(
+        '{"listen": "", "proxy": "file:///etc/passwd"}')
     r = client.post("/api/configs/broken/activate", headers=CSRF)
     assert r.status_code == 400
-    assert "listen" in r.get_json()["error"]
+    assert "proxy" in r.get_json()["error"]
     # активный конфиг не тронут: activate отклонён ДО перезаписи config.json
     assert not app.ACTIVE_CONFIG.exists()
 
@@ -2602,54 +2612,271 @@ def test_validate_cfg_ranges_and_types(app):
             app._validate_cfg({**good, **bad}, "bad")
 
 
-# --- listen-валидация на write-путях (REL-04) ---------------------------------
+# --- listen больше не приходит из формы ----------------------------------------
 
-@pytest.mark.parametrize("listen", [
-    "file:///tmp/socket",             # схема вне socks/socks5/http
-    "quic://127.0.0.1:1080",          # quic — схема upstream, не listen
-    "socks://:1080",                  # пустой host
-    "socks://127.0.0.1:0",            # порт 0
-    "socks://127.0.0.1:65536",        # порт за пределами диапазона
-    "http://user:pw@127.0.0.1:8080",  # userinfo в listen не имеет смысла
-    "http://127.0.0.1:8080/path?q=1", # path/query в listen
-    "socks://host:notaport",          # порт не число
-    "socks://",                       # нет адреса после схемы
-])
-def test_create_rejects_invalid_listen(client, app, listen):
-    r, _ = _create(client, listen=listen)
-    assert r.status_code == 400, listen
-    assert "listen" in r.get_json()["error"]
-    assert not (app.CONF_D / "home.json").exists()  # ничего не сохранили
+def test_create_ignores_incoming_listen(client, app):
+    _seed_listeners(app, "socks://127.0.0.1:1081")
+    r, _ = _create(client, listen="file:///tmp/socket")
+    assert r.status_code == 201
+    assert _stored(app, "home")["listen"] == "socks://127.0.0.1:1081"
 
 
-@pytest.mark.parametrize("listen", [
-    "127.0.0.1:1080",             # голый host:port → нормализуется в socks://
-    "socks://127.0.0.1:1080",
-    "socks5://127.0.0.1:1080",
-    "http://127.0.0.1:8080",
-    "socks://[::1]:1080",
-    "socks://127.0.0.1",          # порт не указан — умолчание бинарника 1080
-])
-def test_create_accepts_supported_listen(client, listen):
-    r, _ = _create(client, listen=listen)
-    assert r.status_code == 201, listen
-
-
-def test_activate_and_import_reject_invalid_listen(client, app):
-    # битой listen не пройти ни через активацию, ни через импорт
+def test_activate_repairs_invalid_stored_listen(client, app):
+    _seed_listeners(app, "socks://127.0.0.1:1081")
     app._ensure_dirs()
     (app.CONF_D / "badlisten.json").write_text(
         '{"listen": "file:///tmp/x", "proxy": "https://h"}')
     assert client.post("/api/configs/badlisten/activate",
-                       headers=CSRF).status_code == 400
+                       headers=CSRF).status_code == 200
+    assert _stored(app, "badlisten")["listen"] == "socks://127.0.0.1:1081"
+
+
+def test_import_ignores_invalid_incoming_listen(client, app):
+    _seed_listeners(app, "socks://127.0.0.1:1081")
     body = {"presets": {
         "x": {"listen": "quic://1.2.3.4:1080", "proxy": "https://h"},
         "good": {"listen": "127.0.0.1:1080", "proxy": "https://h"},
     }}
     d = client.post("/api/configs/import", headers=CSRF, json=body).get_json()
-    assert d["imported"] == ["good"]
-    reasons = {s["name"]: s["reason"] for s in d["skipped"]}
-    assert "listen" in reasons["x"]
+    assert d["imported"] == ["good", "x"]
+    assert d["listen_replaced"] == ["good", "x"]
+    assert _stored(app, "x")["listen"] == "socks://127.0.0.1:1081"
+
+
+def test_failover_keeps_global_listen(client, app, monkeypatch):
+    _seed_listeners(app, "socks://127.0.0.1:1081")
+    fo = _fo_setup(client, app, presets=("home", "backup"))
+    _fo_e2e(monkeypatch, app, ok=False, error="down")
+    fo.cycle()
+    fo.cycle()
+    assert app._active_name() == "backup"
+    assert json.loads(app.ACTIVE_CONFIG.read_text())["listen"] == "socks://127.0.0.1:1081"
+    assert _stored(app, "backup")["listen"] == "socks://127.0.0.1:1081"
+
+
+def test_get_listeners_shape(client, app):
+    r = client.get("/api/listeners")
+    assert r.status_code == 200
+    d = r.get_json()
+    assert set(d) >= {"listen", "rows", "interfaces", "migration", "invalid", "stopped"}
+    assert d["listen"] == ["socks://127.0.0.1:1080"]
+    assert r.headers["Cache-Control"] == "no-store"
+
+
+def test_put_listeners_requires_csrf(client):
+    assert client.put("/api/listeners", json={"rows": []}).status_code == 403
+
+
+def test_put_listeners_rewrites_and_restarts(client, app, env):
+    stub, marker = _stub_init(env)
+    app.cfg.INIT_SCRIPT = stub
+    app.pres._save_json(app.CONF_D / "home.json",
+                        {"listen": "socks://127.0.0.1:1080", "proxy": "https://u:p@h"})
+    app.pres._write_active("home", _stored(app, "home"))
+    r = client.put("/api/listeners", headers=CSRF, json={"rows": [
+        {"scheme": "socks", "address": "127.0.0.1", "port": 1081}]})
+    assert r.status_code == 200
+    assert r.get_json()["pending_start"] is False
+    assert _stored(app, "home")["listen"] == "socks://127.0.0.1:1081"
+    assert json.loads(app.ACTIVE_CONFIG.read_text())["listen"] == "socks://127.0.0.1:1081"
+    assert marker.read_text().splitlines()[-1] == "restart"
+
+
+def test_put_listeners_rollback_on_restart_failure(client, app, env):
+    stub = env / "init-fail.sh"
+    stub.write_text("#!/bin/sh\nexit 1\n")
+    stub.chmod(0o755)
+    app.cfg.INIT_SCRIPT = stub
+    _seed_listeners(app, "socks://127.0.0.1:1080")
+    app.pres._save_json(app.CONF_D / "home.json",
+                        {"listen": "socks://127.0.0.1:1080", "proxy": "https://u:p@h"})
+    app.pres._write_active("home", _stored(app, "home"))
+    r = client.put("/api/listeners", headers=CSRF, json={"rows": [
+        {"scheme": "socks", "address": "127.0.0.1", "port": 1081}]})
+    assert r.status_code in (409, 500)
+    assert _stored(app, "home")["listen"] == "socks://127.0.0.1:1080"
+    assert json.loads(app.LISTENER_CONF.read_text())["listen"] == ["socks://127.0.0.1:1080"]
+
+
+def test_put_listeners_stopped_pending_start(client, app, env):
+    stub, marker = _stub_init(env)
+    app.cfg.INIT_SCRIPT = stub
+    app.STOP_MARKER.parent.mkdir(parents=True, exist_ok=True)
+    app.STOP_MARKER.write_text("")
+    app.pres._save_json(app.CONF_D / "home.json",
+                        {"listen": "socks://127.0.0.1:1080", "proxy": "https://u:p@h"})
+    app.pres._write_active("home", _stored(app, "home"))
+    r = client.put("/api/listeners", headers=CSRF, json={"rows": [
+        {"scheme": "socks", "address": "127.0.0.1", "port": 1081}]})
+    assert r.status_code == 200 and r.get_json()["pending_start"] is True
+    assert app.STOP_MARKER.exists()
+    assert not marker.exists()
+    assert json.loads(app.ACTIVE_CONFIG.read_text())["listen"] == "socks://127.0.0.1:1081"
+
+
+def test_put_listeners_missing_ip_409(client, app):
+    _seed_listeners(app, "socks://127.0.0.1:1080")
+    before = app.LISTENER_CONF.read_bytes()
+    r = client.put("/api/listeners", headers=CSRF, json={"rows": [
+        {"scheme": "socks", "address": "10.8.0.1", "port": 1080}]})
+    assert r.status_code == 409
+    assert app.LISTENER_CONF.read_bytes() == before
+
+
+def test_put_listeners_rejects_invalid_scheme_and_bool_port(client, app):
+    _seed_listeners(app, "socks://127.0.0.1:1080")
+    for rows in ([{"scheme": "quic", "address": "127.0.0.1", "port": 1080}],
+                 [{"scheme": "socks", "address": "127.0.0.1", "port": True}]):
+        r = client.put("/api/listeners", headers=CSRF, json={"rows": rows})
+        assert r.status_code == 400, rows
+
+
+def test_put_listeners_invalid_preset_409(client, app):
+    _seed_listeners(app, "socks://127.0.0.1:1080")
+    app.CONF_D.mkdir(parents=True, exist_ok=True)
+    (app.CONF_D / "bad.json").write_text("{not json", encoding="utf-8")
+    r = client.put("/api/listeners", headers=CSRF, json={"rows": [
+        {"scheme": "socks", "address": "127.0.0.1", "port": 1081}]})
+    assert r.status_code == 409
+    assert json.loads(app.LISTENER_CONF.read_text())["listen"] == ["socks://127.0.0.1:1080"]
+
+
+def test_put_listeners_ack_notice(client, app):
+    _seed_listeners(app, "socks://127.0.0.1:1080", notice=True)
+    r = client.put("/api/listeners", headers=CSRF, json={"ack_notice": True})
+    assert r.status_code == 200
+    assert json.loads(app.LISTENER_CONF.read_text())["migration"]["notice"] is False
+
+
+def test_status_includes_listeners(client, app):
+    _seed_listeners(app, "socks://127.0.0.1:1080")
+    d = client.get("/api/status").get_json()
+    assert d["listeners"]["listen"] == ["socks://127.0.0.1:1080"]
+    assert "migration" in d["listeners"] and "invalid" in d["listeners"]
+
+
+def test_startup_sync_repairs_presets(client, app):
+    _seed_listeners(app, "socks://127.0.0.1:1081")
+    app.pres._save_json(app.CONF_D / "home.json",
+                        {"listen": "socks://127.0.0.1:1080", "proxy": "https://u:p@h"})
+    app.mon._startup_listeners()
+    assert _stored(app, "home")["listen"] == "socks://127.0.0.1:1081"
+
+
+def test_startup_sync_applies_active_config(client, app, env):
+    stub, marker = _stub_init(env)
+    app.cfg.INIT_SCRIPT = stub
+    _seed_listeners(app, "socks://127.0.0.1:1081")
+    app.pres._save_json(app.CONF_D / "home.json",
+                        {"listen": "socks://127.0.0.1:1081", "proxy": "https://u:p@h"})
+    app.ACTIVE_POINTER.write_text("home\n", encoding="utf-8")
+    app.ACTIVE_CONFIG.write_text(json.dumps(
+        {"listen": "socks://127.0.0.1:1080", "proxy": "https://u:p@h"}),
+        encoding="utf-8")
+    app.mon._startup_listeners()
+    assert json.loads(app.ACTIVE_CONFIG.read_text())["listen"] == "socks://127.0.0.1:1081"
+    assert marker.read_text().splitlines()[-1] == "restart"
+
+
+def test_startup_sync_respects_stopped(client, app, env):
+    stub, marker = _stub_init(env)
+    app.cfg.INIT_SCRIPT = stub
+    app.STOP_MARKER.parent.mkdir(parents=True, exist_ok=True)
+    app.STOP_MARKER.write_text("")
+    _seed_listeners(app, "socks://127.0.0.1:1081")
+    app.pres._save_json(app.CONF_D / "home.json",
+                        {"listen": "socks://127.0.0.1:1081", "proxy": "https://u:p@h"})
+    app.ACTIVE_POINTER.write_text("home\n", encoding="utf-8")
+    app.ACTIVE_CONFIG.write_text(json.dumps(
+        {"listen": "socks://127.0.0.1:1080", "proxy": "https://u:p@h"}),
+        encoding="utf-8")
+    app.mon._startup_listeners()
+    assert json.loads(app.ACTIVE_CONFIG.read_text())["listen"] == "socks://127.0.0.1:1081"
+    assert app.STOP_MARKER.exists() and not marker.exists()
+
+
+def test_startup_sync_missing_ip_no_restart(client, app, env, monkeypatch):
+    stub, marker = _stub_init(env)
+    app.cfg.INIT_SCRIPT = stub
+    _seed_listeners(app, "socks://10.8.0.1:1080")
+    monkeypatch.setattr(app.lst, "missing_addresses", lambda uris: ["10.8.0.1"])
+    app.pres._save_json(app.CONF_D / "home.json",
+                        {"listen": "socks://10.8.0.1:1080", "proxy": "https://u:p@h"})
+    app.ACTIVE_POINTER.write_text("home\n", encoding="utf-8")
+    app.ACTIVE_CONFIG.write_text(json.dumps(
+        {"listen": "socks://127.0.0.1:1080", "proxy": "https://u:p@h"}),
+        encoding="utf-8")
+    app.mon._startup_listeners()
+    assert not marker.exists()
+
+
+def test_startup_sync_rejects_corrupt_active_preset(client, app, env):
+    stub, marker = _stub_init(env)
+    app.cfg.INIT_SCRIPT = stub
+    _seed_listeners(app, "socks://127.0.0.1:1081")
+    app.pres._save_json(app.CONF_D / "home.json",
+                        {"listen": "socks://127.0.0.1:1081",
+                         "proxy": "file:///etc/passwd"})
+    app.ACTIVE_POINTER.write_text("home\n", encoding="utf-8")
+    app.ACTIVE_CONFIG.write_text(json.dumps(
+        {"listen": "socks://127.0.0.1:1080", "proxy": "https://u:p@h"}),
+        encoding="utf-8")
+    app.mon._startup_listeners()
+    assert json.loads(app.ACTIVE_CONFIG.read_text())["listen"] == "socks://127.0.0.1:1080"
+    assert not marker.exists()
+
+
+def test_ui_has_listener_settings(app):
+    html = _ui_all()
+    for marker in ('id="listenerInfo"', 'id="btnListeners"', 'id="listenerDlg"',
+                   'id="listenerRows"', 'id="listenerSamePort"',
+                   'id="listenerAdvanced"', 'id="listenerShowWan"',
+                   'id="listenerMsg"', 'id="btnListenerSave"',
+                   "/api/listeners", "renderListenerRows", "saveListeners"):
+        assert marker in html, marker
+
+
+def test_ui_listener_rows_keep_legacy_ipv6_and_warn_wildcard(app, tmp_path):
+    html = _ui_all()
+    script = """
+const els = {};
+function el(id) {
+  if (!els[id]) els[id] = {innerHTML:'', checked:false, hidden:false,
+    querySelector: () => null, querySelectorAll: () => []};
+  return els[id];
+}
+const $ = (id) => el(id);
+""" + _ui_fn(html, "escapeHtml") + _ui_fn(html, "listenerRow") + _ui_fn(html, "renderListenerRows") + """
+renderListenerRows({
+  rows: [{scheme:'socks', address:'::1', port:1080}],
+  interfaces: [{name:'lo', address:'127.0.0.1', kind:'loopback', available:true}],
+  invalid: []
+});
+console.log(JSON.stringify({rows: els.listenerRows.innerHTML,
+                            dropHidden: els.btnListenerDropMissing.hidden}));
+"""
+    result = _ui_node(tmp_path, script)
+    assert "::1" in result["rows"]
+    assert result["dropHidden"] is True
+    assert "все интерфейсы, включая WAN" in result["rows"]
+
+
+def test_ui_listener_show_wan_keeps_unsaved_edits(app, tmp_path):
+    html = _ui_all()
+    script = """
+let listenerData = {rows: [], interfaces: []};
+const captured = [];
+function listenerRowsPayload() {
+  return [{scheme:'http', address:'127.0.0.1', port:8080}];
+}
+function renderListenerRows(d) { captured.push(d); }
+""" + _ui_fn(html, "rerenderListenerRowsWithEdits") + """
+rerenderListenerRowsWithEdits();
+console.log(JSON.stringify(captured));
+"""
+    assert _ui_node(tmp_path, script) == [{
+        "rows": [{"scheme": "http", "address": "127.0.0.1", "port": 8080}],
+        "interfaces": []}]
 
 
 def test_validate_cfg_listen_list_entries(app):
@@ -2708,7 +2935,7 @@ def test_import_rejects_invalid_entries(client):
     assert d["imported"] == ["good"]
     reasons = {s["name"]: s["reason"] for s in d["skipped"]}
     assert "invalid name" in reasons["bad name!"]
-    assert "listen" in reasons["broken"]
+    assert "proxy" in reasons["broken"]
     assert client.post("/api/configs/import", headers=CSRF, json={}).status_code == 400
 
 
@@ -7794,7 +8021,7 @@ def test_backup_and_restore_include_panel_package(app, env):
 
 def test_install_sh_ships_panel_package(app):
     src = (APP_DIR / "install.sh").read_text(encoding="utf-8")
-    assert 'PANEL_PKG="__init__.py config.py security.py presets.py service.py connections.py monitor.py updates.py app.py"' in src, \
+    assert 'PANEL_PKG="__init__.py config.py listeners.py security.py presets.py service.py connections.py monitor.py updates.py app.py"' in src, \
         "installer не качает пакет"
     assert '"$BASE/panel/$f"' in src, "нет загрузки файлов пакета"
     assert 'rm -rf "$PANEL_DIR/panel"' in src, "пакет не заменяется целиком"
@@ -8703,13 +8930,24 @@ def test_ui_duplicate_name_hint_mirrors_server_rules(app):
     assert "Пресет с таким именем уже есть." in html
 
 
-def test_ui_listen_field_is_optional(app):
+def test_ui_preset_editor_has_no_listen_field(app):
     html = _ui_all()
-    assert "по умолчанию 127.0.0.1:1080" in html  # placeholder пустого поля
-    quick = _ui_fn(html, "quickImport")
-    assert "проверьте имя и сохраните" in quick
-    # после разборки URI фокус — на имя, а не на необязательный listen
-    assert "$('f_name').select()" in quick and "$('f_listen').focus()" not in quick
+    assert 'id="f_listen"' not in html
+    assert 'id="listenerHint"' in html
+    assert "Локальный вход общий" in html
+
+
+def test_ui_has_listener_migration_banner(app):
+    html = _ui_all()
+    for marker in ('id="listenerBanner"', 'id="btnListenerBannerSetup"',
+                   'id="btnListenerBannerAck"', "renderListenerBanner"):
+        assert marker in html, marker
+
+
+def test_ui_quick_import_focuses_name_not_listen(app):
+    quick = _ui_fn(_ui_all(), "quickImport")
+    assert "$('f_name').select()" in quick
+    assert "f_listen" not in quick
 
 
 def test_p0_empty_state_layout(app):
@@ -8939,3 +9177,185 @@ def test_p0_shortcuts_header_and_hidden(app):
     assert "--hdr-h" in html
     assert "ResizeObserver" in html
     assert re.search(r"\[hidden\] \{[^}]*display:none", html)
+
+
+# --- Global listeners: модель и интерфейсы ----------------------------------
+
+def test_listener_uri_normalization(app):
+    assert app.lst.normalize_uri("127.0.0.1:1080") == "socks://127.0.0.1:1080"
+    assert app.lst.normalize_uri("socks5://127.0.0.1:1080") == "socks://127.0.0.1:1080"
+    assert app.lst.normalize_uri("http://127.0.0.1:8080") == "http://127.0.0.1:8080"
+    assert app.lst.normalize_uri("[::1]:1080") == "socks://[::1]:1080"
+    assert app.lst.normalize_uri("file:///etc/passwd") is None
+    assert app.lst.normalize_uri("socks://127.0.0.1:notaport") is None
+    assert app.lst.normalize_uri("socks://127.0.0.1:") is None
+    assert app.lst.normalize_uri("[::1]:") is None
+    assert app.lst.normalize_uri("socks://localhost:1080") == "socks://127.0.0.1:1080"
+    assert app.lst.parse_uri("socks://127.0.0.1:1080") == {
+        "scheme": "socks", "address": "127.0.0.1", "port": 1080}
+
+
+def test_listener_rows_roundtrip(app):
+    rows = [{"scheme": "socks", "address": "127.0.0.1", "port": 1080},
+            {"scheme": "http", "address": "192.168.1.1", "port": 8080}]
+    uris = app.lst.rows_to_uris(rows)
+    assert uris == ["socks://127.0.0.1:1080", "http://192.168.1.1:8080"]
+    assert app.lst.uris_to_rows(uris) == rows
+
+
+def test_listener_validation_rejects_conflicts(app):
+    rows = [
+        {"scheme": "socks", "address": "127.0.0.1", "port": 1080},
+        {"scheme": "http", "address": "127.0.0.1", "port": 1080},
+    ]
+    assert any("порт" in e.lower() or "port" in e.lower()
+               for e in app.lst.validate_rows(rows))
+    rows = [
+        {"scheme": "socks", "address": "0.0.0.0", "port": 1080},
+        {"scheme": "socks", "address": "192.168.1.1", "port": 1080},
+    ]
+    assert app.lst.validate_rows(rows)
+    assert app.lst.validate_rows([])
+    too_many = [{"scheme": "socks", "address": "127.0.0.1", "port": 1080 + i}
+                for i in range(app.cfg.LISTEN_MAX + 1)]
+    assert any(str(app.cfg.LISTEN_MAX) in e for e in app.lst.validate_rows(too_many))
+    assert app.lst.validate_rows([
+        {"scheme": "socks", "address": "127.0.0.1", "port": 70000}])
+    assert app.lst.validate_rows([
+        {"scheme": "quic", "address": "127.0.0.1", "port": 1080}])
+    assert app.lst.validate_rows([
+        {"scheme": "socks", "address": "127.0.0.1", "port": True}])
+
+
+def test_listener_missing_addresses_ignores_legacy_ipv6(app):
+    assert app.lst.missing_addresses(["socks://[fd00::1]:1080"]) == []
+
+
+def test_list_interfaces_kinds(app, monkeypatch):
+    addrs = {"lo": "127.0.0.1", "br0": "192.168.1.1",
+             "wg0": "10.8.0.1", "ppp0": "203.0.113.5"}
+    monkeypatch.setattr(app.lst.sys, "platform", "linux")
+    monkeypatch.setattr(app.lst, "_iface_ipv4", lambda n: addrs.get(n))
+    monkeypatch.setattr(app.lst, "_iface_flags", lambda n: 1)
+    monkeypatch.setattr(app.lst, "_default_route_iface", lambda: "ppp0")
+    monkeypatch.setattr(app.lst.socket, "if_nameindex",
+                        lambda: [(1, "lo"), (2, "br0"), (3, "wg0"), (4, "ppp0")])
+    got = {i["name"]: i for i in app.lst.list_interfaces()}
+    assert got["lo"]["kind"] == "loopback"
+    assert got["br0"]["kind"] == "lan"
+    assert got["wg0"]["kind"] == "advanced"
+    assert got["ppp0"]["kind"] == "wan"
+    assert all(i["available"] is True for i in got.values())
+
+
+def test_list_interfaces_non_linux(app, monkeypatch):
+    monkeypatch.setattr(app.lst.sys, "platform", "darwin")
+    assert app.lst.list_interfaces() == [{
+        "name": "lo", "address": "127.0.0.1", "kind": "loopback",
+        "family": "ipv4", "available": True}]
+
+
+def _seed_listeners(app, *uris, notice=False):
+    app.pres._save_json(app.LISTENER_CONF, {
+        "version": 1, "listen": list(uris),
+        "migration": {"notice": notice, "found": []},
+    })
+
+
+def test_listener_conf_created_with_default(app):
+    conf = app.lst.ensure_initialized()
+    assert conf["version"] == 1
+    assert conf["listen"] == ["socks://127.0.0.1:1080"]
+    assert (app.LISTENER_CONF.stat().st_mode & 0o777) == 0o600
+    assert app.lst.current_uris() == ["socks://127.0.0.1:1080"]
+
+
+def test_listener_conf_corrupt_is_rebuilt(app):
+    app.NAIVEPROXY_DIR.mkdir(parents=True, exist_ok=True)
+    app.LISTENER_CONF.write_text("{not json", encoding="utf-8")
+    app.ACTIVE_CONFIG.write_text(
+        json.dumps({"listen": "socks://127.0.0.1:1081", "proxy": "https://h"}),
+        encoding="utf-8")
+    conf = app.lst.ensure_initialized()
+    assert conf["listen"] == ["socks://127.0.0.1:1081"]
+    assert (app.NAIVEPROXY_DIR / "listener.json.bad").exists()
+
+
+def test_listener_migration_uses_live_config(app):
+    # .active-пресет разошёлся с живым config.json: главным должен быть config
+    app.pres._save_json(app.CONF_D / "home.json",
+                        {"listen": "socks://127.0.0.1:1082", "proxy": "https://h"})
+    app.pres._save_json(app.CONF_D / "old.json",
+                        {"listen": "socks://192.168.0.5:1080", "proxy": "https://h"})
+    app.ACTIVE_CONFIG.write_text(
+        json.dumps({"listen": "socks://127.0.0.1:1080", "proxy": "https://h"}),
+        encoding="utf-8")
+    app.ACTIVE_POINTER.write_text("home\n", encoding="utf-8")
+    conf = app.lst.ensure_initialized()
+    assert conf["listen"] == ["socks://127.0.0.1:1080"]
+    assert _stored(app, "home")["listen"] == "socks://127.0.0.1:1080"
+    assert _stored(app, "old")["listen"] == "socks://127.0.0.1:1080"
+    found = conf["migration"]["found"]
+    assert {"uri": "socks://192.168.0.5:1080", "preset": "old",
+            "available": False, "overflow": False} in found
+    assert any(f["uri"] == "socks://127.0.0.1:1082" for f in found)
+    assert conf["migration"]["notice"] is True
+
+
+def test_listener_migration_overflow(app):
+    app.NAIVEPROXY_DIR.mkdir(parents=True, exist_ok=True)
+    app.ACTIVE_CONFIG.write_text(json.dumps({
+        "listen": [f"socks://127.0.0.1:{1080 + i}" for i in range(9)],
+        "proxy": "https://h"}), encoding="utf-8")
+    conf = app.lst.ensure_initialized()
+    assert len(conf["listen"]) == app.cfg.LISTEN_MAX
+    assert any(f["overflow"] for f in conf["migration"]["found"])
+
+
+def test_listener_sync_presets_strict_no_partial_write(app):
+    good = app.CONF_D / "good.json"
+    bad = app.CONF_D / "bad.json"
+    app.pres._save_json(good, {"listen": "socks://127.0.0.1:1080", "proxy": "https://h"})
+    bad.write_text("{not json", encoding="utf-8")
+    before = good.read_bytes()
+    with pytest.raises(ValueError):
+        app.lst.sync_presets(["socks://127.0.0.1:1081"], strict=True)
+    assert good.read_bytes() == before
+
+
+def test_create_uses_global_listen(client, app):
+    _seed_listeners(app, "socks://127.0.0.1:1081")
+    r, _ = _create(client, listen="127.0.0.1:9999")
+    assert r.status_code == 201
+    assert _stored(app, "home")["listen"] == "socks://127.0.0.1:1081"
+
+
+def test_duplicate_uses_global_listen(client, app):
+    _seed_listeners(app, "socks://127.0.0.1:1081")
+    app.pres._save_json(app.CONF_D / "home.json",
+                        {"listen": "socks://127.0.0.1:1080", "proxy": "https://u:p@h"})
+    r = client.post("/api/configs/home/duplicate", headers=CSRF, json={})
+    assert r.status_code == 201
+    assert _stored(app, "home-copy")["listen"] == "socks://127.0.0.1:1081"
+
+
+def test_import_overrides_listen(client, app):
+    _seed_listeners(app, "socks://127.0.0.1:1081")
+    body = {"presets": {"x": {"listen": "socks://127.0.0.1:1999",
+                              "proxy": "https://u:p@h"}}}
+    d = client.post("/api/configs/import", headers=CSRF, json=body).get_json()
+    assert d["imported"] == ["x"]
+    assert d["listen_replaced"] == ["x"]
+    assert _stored(app, "x")["listen"] == "socks://127.0.0.1:1081"
+
+
+def test_activate_syncs_drifted_preset_listen(client, app, env):
+    stub, marker = _stub_init(env)
+    app.cfg.INIT_SCRIPT = stub
+    _seed_listeners(app, "socks://127.0.0.1:1081")
+    app.pres._save_json(app.CONF_D / "home.json",
+                        {"listen": "socks://127.0.0.1:1080", "proxy": "https://u:p@h"})
+    r = client.post("/api/configs/home/activate", headers=CSRF)
+    assert r.status_code == 200
+    assert _stored(app, "home")["listen"] == "socks://127.0.0.1:1081"
+    assert json.loads(app.ACTIVE_CONFIG.read_text())["listen"] == "socks://127.0.0.1:1081"

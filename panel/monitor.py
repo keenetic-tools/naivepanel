@@ -33,6 +33,7 @@ from werkzeug.exceptions import HTTPException
 
 from panel import config as cfg
 from panel import connections
+from panel import listeners as lst
 from panel import presets as pres
 from panel import security as sec
 from panel import service as svc
@@ -699,6 +700,9 @@ def _status() -> dict[str, Any]:
         "init_present": has_init,
         "watchdog": _watchdog.snapshot(),
         "failover": _failover.snapshot(),
+        "listeners": {**lst.status_block(),
+                      "stopped": (cfg.STOP_MARKER.exists()
+                                  and not running)},
         "uptime_stats": _uptime_stats(),
         "notify": {"enabled": channel is not None,
                    "channel": channel,
@@ -1517,6 +1521,152 @@ def _apply_active(name: str, cfgd: dict[str, Any]) -> dict[str, Any]:
         return _apply_active_locked(name, cfgd)
 
 
+def _require_listen_addresses(cfgd: dict[str, Any]) -> None:
+    """409, если конкретный сохранённый listen-IP пропал с интерфейсов."""
+    missing = lst.missing_addresses(lst.uris_from_listen(cfgd.get("listen")))
+    if missing:
+        abort(409, description="адреса не найдены на роутере: "
+                               + ", ".join(missing))
+
+
+def _listeners_snapshot() -> dict[str, Any]:
+    """Полный снимок для /api/listeners (+ фактическое состояние stop)."""
+    snap = lst.api_snapshot()
+    snap["stopped"] = (cfg.STOP_MARKER.exists()
+                       and not svc._proxy_running()[0])
+    return snap
+
+
+def _startup_listeners() -> None:
+    """Стартовая сверка: listener.json → пресеты → активный config.json.
+
+    Не стартует прокси с маркером .stopped и не применяет конфиг с пропавшим
+    IP. Ошибки логируются, но не мешают панели подняться.
+    """
+    try:
+        lst.ensure_initialized()
+    except Exception:  # noqa: BLE001 — миграция не должна ронять старт панели
+        log.warning("listeners: startup migration failed", exc_info=True)
+        return
+    active = pres._active_name()
+    if not active:
+        return
+    src = cfg.CONF_D / f"{active}.json"
+    if not src.exists():
+        log.warning("listeners: active preset %s is missing", active)
+        return
+    with pres._PRESET_LOCK:
+        try:
+            cfgd = pres._load_json(src)
+            cfgd, changed = lst.apply_to_preset(cfgd)
+            pres._validate_cfg(cfgd, active)
+        except HTTPException:
+            log.warning("listeners: active preset %s is unreadable/invalid",
+                        active)
+            return
+        if changed:
+            pres._save_json(src, cfgd)
+        current = None
+        try:
+            current = json.loads(cfg.ACTIVE_CONFIG.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            pass
+        if isinstance(current, dict) and (
+                lst.uris_from_listen(current.get("listen"))
+                == lst.uris_from_listen(cfgd.get("listen"))):
+            return
+        missing = lst.missing_addresses(lst.uris_from_listen(cfgd.get("listen")))
+        if missing:
+            log.warning("listeners: active listen has missing addresses: %s",
+                        ", ".join(missing))
+            return
+        if cfg.STOP_MARKER.exists() and not svc._proxy_running()[0]:
+            pres._write_active(active, cfgd)
+            return
+        with _SERVICE_LOCK:
+            restart = _apply_active_locked(active, cfgd)
+        if restart.get("degraded"):
+            log.error("listeners: startup apply degraded: %s",
+                      restart.get("stderr") or restart.get("rc"))
+
+
+def _update_listeners(data: dict[str, Any]) -> dict[str, Any]:
+    """PUT /api/listeners: ack баннера или новый общий набор адресов."""
+    ack = data.get("ack_notice") is True
+    rows = data.get("rows")
+    if rows is None:
+        if not ack:
+            abort(400, description="rows required")
+        with pres._PRESET_LOCK:
+            conf = lst.load_conf()
+            if conf is not None:
+                migration = conf.get("migration")
+                if not isinstance(migration, dict):
+                    migration = {"notice": False, "found": []}
+                migration["notice"] = False
+                conf["migration"] = migration
+                lst.save_conf(conf)
+        return {**_listeners_snapshot(), "pending_start": False}
+    if not isinstance(rows, list):
+        abort(400, description="rows must be a list")
+    uris = lst.rows_to_uris(rows)
+    if not uris or any(not uri for uri in uris):
+        abort(400, description="invalid listener rows")
+    # Структурная проверка (схемы/порты/конфликты) — 400; наличие конкретного
+    # IP на интерфейсе — отдельный preflight 409, иначе он недостижим.
+    errors = lst.validate_uris(uris, allow_legacy=True)
+    if errors:
+        abort(400, description="; ".join(errors))
+    missing = lst.missing_addresses(uris)
+    if missing:
+        abort(409, description="адреса не найдены на роутере: "
+                               + ", ".join(missing))
+    pending_start = False
+    with pres._PRESET_LOCK, _SERVICE_LOCK:
+        paths = [cfg.LISTENER_CONF,
+                 *sorted(cfg.CONF_D.glob("*.json")),
+                 cfg.ACTIVE_CONFIG, cfg.ACTIVE_POINTER]
+        snapshot = _snapshot_paths(paths)
+        try:
+            conf = lst.load_conf() or {}
+            migration = conf.get("migration")
+            if not isinstance(migration, dict):
+                migration = {"notice": False, "found": []}
+            if ack:
+                migration["notice"] = False
+            conf.update({"version": 1, "listen": uris,
+                         "migration": migration})
+            lst.save_conf(conf)
+            lst.sync_presets(uris, strict=True)
+            active = pres._active_name()
+            src = cfg.CONF_D / f"{active}.json" if active else None
+            if src is not None and src.exists():
+                active_cfg = pres._load_json(src)
+                old_raw = snapshot.get(cfg.ACTIVE_CONFIG)
+                old_cfg = json.loads(old_raw) if old_raw else {}
+                old_listen = lst.uris_from_listen(old_cfg.get("listen"))
+                new_listen = lst.uris_from_listen(active_cfg.get("listen"))
+                if new_listen != old_listen:
+                    if (cfg.STOP_MARKER.exists()
+                            and not svc._proxy_running()[0]):
+                        pres._write_active(active, active_cfg)
+                        pending_start = True
+                    else:
+                        restart = _apply_active_locked(active, active_cfg)
+                        if restart.get("degraded"):
+                            _restore_paths(snapshot)
+                            abort(500, description=(
+                                "не удалось применить listen: рестарт не удался; "
+                                "изменения откачены"))
+        except HTTPException:
+            _restore_paths(snapshot)
+            raise
+        except (OSError, ValueError) as exc:
+            _restore_paths(snapshot)
+            abort(409, description=str(exc))
+    return {**_listeners_snapshot(), "pending_start": pending_start}
+
+
 def _update_preset(old_name: str, data: dict[str, Any]) -> dict[str, Any]:
     """Обновить пресет и, если name изменилось, все ссылки на него."""
     with pres._PRESET_LOCK:
@@ -1537,6 +1687,7 @@ def _update_preset(old_name: str, data: dict[str, Any]) -> dict[str, Any]:
             pres._save_json(old_path, cfgd)
             restart = None
             if pres._active_name() == old_name and cfgd != old:
+                _require_listen_addresses(cfgd)
                 restart = _apply_active(old_name, cfgd)
             return {"name": new_name, "previous_name": old_name,
                     "renamed": False, "updated": True, "restart": restart}
@@ -1573,6 +1724,7 @@ def _update_preset(old_name: str, data: dict[str, Any]) -> dict[str, Any]:
                     pres._save_json(cfg.FAILOVER_CONF, new_fo)
                 if is_active:
                     if cfgd != old:
+                        _require_listen_addresses(cfgd)
                         restart = _apply_active_locked(new_name, cfgd)
                         restart_succeeded = restart.get("rc") == 0
                         if restart.get("degraded"):
@@ -1623,7 +1775,11 @@ def _activate_preset(name: str) -> dict[str, Any]:
         if not src.exists():
             abort(404, description=f"preset {name!r} not found")
         cfgd = pres._load_json(src)
+        cfgd, changed = lst.apply_to_preset(cfgd)
+        if changed:
+            pres._save_json(src, cfgd)
         pres._validate_cfg(cfgd, name)  # битый конфиг не должен ронять рабочий прокси
+        _require_listen_addresses(cfgd)
         restart = _apply_active(name, cfgd)
     return {"name": name, "active": True, "restart": restart}
 
@@ -1700,6 +1856,7 @@ __all__ = [
     "_http_connect_via_proxy",
     "_http_get",
     "_listen_endpoint",
+    "_listeners_snapshot",
     "_load_failover_conf",
     "_notify",
     "_notify_cfg",
@@ -1721,11 +1878,14 @@ __all__ = [
     "_recv_exact",
     "_recv_until",
     "_report_failover_event",
+    "_require_listen_addresses",
+    "_startup_listeners",
     "_socks5_connect_via_proxy",
     "_status",
     "_tail_path",
     "_tcp_probe",
     "_tg_bot_name",
+    "_update_listeners",
     "_watchdog",
     "_watchdog_loop",
 ]

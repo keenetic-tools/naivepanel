@@ -7,6 +7,10 @@ let saving = false; // guard от повторного входа (Ctrl+S во �
 let activating = false; // guard от повторного activate, пока летит POST
 let authChanged = false; // пароль сменён: поллинг старыми кредами не шлём
 let editorOriginalPayload = null; // последнее сохранённое состояние формы
+let listenerData = null;          // последний GET /api/listeners для диалога
+let listenerBusy = false;
+let lastListenerInfo = '';
+let lastListenerHint = '';
 
 const CSRF = {'X-Requested-With': 'naivepanel'}; // мутации без него сервер отбивает 403
 
@@ -583,10 +587,192 @@ function renderSsh(st) {
     : 'init-скрипт SSH не найден — задайте NAIVEPANEL_SSH_INIT в panel.conf';
 }
 
+// --- Локальный вход: общий listen для всех пресетов --------------------------
+
+function renderListeners(st) {
+  const l = (st && st.listeners) || {};
+  const uris = Array.isArray(l.listen) ? l.listen : [];
+  const text = uris.length ? uris.join(', ') : 'не настроен';
+  const info = 'локальный вход: ' + text;
+  if (info !== lastListenerInfo) {
+    $('listenerInfo').textContent = info;
+    lastListenerInfo = info;
+  }
+  const hintEl = $('listenerHint');
+  if (hintEl) {
+    const hint = 'Локальный вход общий: ' + text + ' (изменить в «Настройках»)';
+    if (hint !== lastListenerHint) {
+      hintEl.textContent = hint;
+      lastListenerHint = hint;
+    }
+  }
+  const tips = [];
+  if (Array.isArray(l.invalid) && l.invalid.length)
+    tips.push('Недоступны на роутере: ' + l.invalid.join(', '));
+  if (l.migration && l.migration.notice)
+    tips.push('Есть миграционное уведомление — откройте «Изменить…»');
+  $('listenerInfo').title = tips.length ? tips.join('. ')
+    : 'Общие адреса и порты для всех пресетов';
+}
+
+function renderListenerBanner(st) {
+  const l = (st && st.listeners) || {};
+  const m = l.migration || {};
+  const el = $('listenerBanner');
+  if (!el) return;
+  if (!m.notice) {
+    el.hidden = true;
+    return;
+  }
+  const uris = Array.isArray(l.listen) ? l.listen : [];
+  const found = Array.isArray(m.found) ? m.found : [];
+  const avail = found.filter(f => f.available && !f.overflow).map(f => f.uri);
+  const unavail = found.filter(f => !f.available && !f.overflow).map(f => f.uri);
+  const overflow = found.filter(f => f.overflow).map(f => f.uri);
+  let text = 'Локальный вход собран из текущего рабочего конфига: '
+    + (uris.join(', ') || '—') + '.';
+  if (avail.length) text += ' В других пресетах найдено: ' + avail.join(', ') + '.';
+  if (unavail.length) text += ' Недоступно на роутере: ' + unavail.join(', ') + '.';
+  if (overflow.length) text += ' Не включено из-за лимита: ' + overflow.join(', ') + '.';
+  $('listenerBannerText').textContent = text;
+  el.hidden = false;
+}
+
+async function ackListenerNotice() {
+  try {
+    await jput('/api/listeners', {ack_notice: true});
+    await refreshAll();
+  } catch (e) { flash(e.message, false); }
+}
+
+function listenerRow(iface, selected) {
+  const address = String(iface.address || '');
+  const name = String(iface.name || '');
+  const kind = String(iface.kind || '');
+  const scheme = (selected && selected.scheme) || 'socks';
+  const port = (selected && selected.port) || (scheme === 'http' ? 8080 : 1080);
+  const invalid = !iface.available;
+  const checked = selected ? ' checked' : '';
+  const dis = selected ? '' : ' disabled';
+  const label = escapeHtml(address) + (name ? ' (' + escapeHtml(name) + ')' : '');
+  return '<div class="listener-row' + (invalid ? ' invalid' : '')
+    + '" data-address="' + escapeHtml(address) + '" data-kind="' + escapeHtml(kind) + '">'
+    + '<label class="chk"><input type="checkbox" data-listener-pick' + checked + '>'
+    + '<span class="laddr">' + escapeHtml(address) + '</span>'
+    + (name ? '<span class="lname">(' + escapeHtml(name) + ')</span>' : '')
+    + '</label>'
+    + '<select data-listener-scheme aria-label="Схема для ' + label + '"' + dis + '>'
+    + '<option value="socks"' + (scheme === 'socks' ? ' selected' : '') + '>socks</option>'
+    + '<option value="http"' + (scheme === 'http' ? ' selected' : '') + '>http</option>'
+    + '</select>'
+    + '<input type="number" data-listener-port min="1" max="65535" value="' + port
+    + '" aria-label="Порт для ' + label + '"' + dis + '>'
+    + (invalid ? '<span class="lwarn" title="Адрес не найден на роутере">недоступен</span>' : '')
+    + '</div>';
+}
+
+function renderListenerRows(data) {
+  listenerData = data || {rows: [], interfaces: []};
+  const ifaces = Array.isArray(listenerData.interfaces) ? listenerData.interfaces : [];
+  const byAddr = new Map(ifaces.map(i => [i.address, i]));
+  const selected = Array.isArray(listenerData.rows) ? listenerData.rows : [];
+  const selectedAddrs = new Set(selected.map(r => r.address));
+  const invalidSet = new Set(Array.isArray(listenerData.invalid) ? listenerData.invalid : []);
+  const wildcardName = 'все интерфейсы, включая WAN';
+  const main = [], adv = [];
+  for (const row of selected) {
+    const iface = byAddr.get(row.address) || {
+      address: row.address,
+      name: row.address === '0.0.0.0' ? wildcardName : '',
+      kind: row.address === '0.0.0.0' ? 'wildcard' : 'invalid',
+      available: !invalidSet.has(row.address),
+    };
+    const html = listenerRow(iface, row);
+    (iface.kind === 'advanced' || iface.kind === 'wan') ? adv.push(html) : main.push(html);
+  }
+  if (!selectedAddrs.has('0.0.0.0')) {
+    main.push(listenerRow({address: '0.0.0.0', name: wildcardName,
+                           kind: 'wildcard', available: true}, null));
+  }
+  for (const iface of ifaces) {
+    if (selectedAddrs.has(iface.address)) continue;
+    if (iface.kind === 'loopback' || iface.kind === 'lan') main.push(listenerRow(iface, null));
+    else if (iface.kind === 'advanced') adv.push(listenerRow(iface, null));
+    else if (iface.kind === 'wan' && $('listenerShowWan').checked)
+      adv.push(listenerRow(iface, null));
+  }
+  $('listenerRows').innerHTML = main.join('');
+  $('listenerAdvancedRows').innerHTML = adv.join('');
+  $('btnListenerDropMissing').hidden = !$('listenerDlg').querySelector('.listener-row.invalid');
+}
+
+function rerenderListenerRowsWithEdits() {
+  renderListenerRows({...(listenerData || {}), rows: listenerRowsPayload()});
+}
+
+function listenerRowsPayload() {
+  const out = [];
+  for (const row of $('listenerDlg').querySelectorAll('.listener-row')) {
+    const pick = row.querySelector('[data-listener-pick]');
+    if (!pick || !pick.checked) continue;
+    const scheme = row.querySelector('[data-listener-scheme]').value;
+    const port = parseInt(row.querySelector('[data-listener-port]').value, 10);
+    out.push({scheme, address: row.dataset.address, port});
+  }
+  return out;
+}
+
+async function openListenerDialog() {
+  if (listenerBusy) return;
+  try {
+    const data = await jget('/api/listeners');
+    renderListenerRows(data);
+    $('listenerMsg').textContent = '';
+    $('listenerDlg').showModal();
+    $('listenerTitle').focus({preventScroll: true});
+  } catch (e) { flash(e.message, false); }
+}
+
+async function saveListeners() {
+  if (listenerBusy) return;
+  const rows = listenerRowsPayload();
+  if (!rows.length) {
+    $('listenerMsg').textContent = 'Выберите хотя бы один адрес';
+    return;
+  }
+  listenerBusy = true;
+  $('btnListenerSave').disabled = true;
+  $('listenerMsg').textContent = 'Сохранение…';
+  try {
+    const d = await jput('/api/listeners', {rows});
+    listenerData = d;
+    $('listenerDlg').close();
+    flash(d.pending_start
+      ? 'Сохранено — применится при следующем запуске'
+      : 'Сохранено, сервис перезапущен', true);
+    await refreshAll();
+  } catch (e) {
+    $('listenerMsg').textContent = e.message;
+  } finally {
+    listenerBusy = false;
+    $('btnListenerSave').disabled = false;
+  }
+}
+
+function dropMissingListeners() {
+  for (const row of $('listenerDlg').querySelectorAll('.listener-row.invalid')) {
+    const pick = row.querySelector('[data-listener-pick]');
+    if (pick) { pick.checked = false; pick.dispatchEvent(new Event('change', {bubbles: true})); }
+  }
+  $('btnListenerDropMissing').hidden = true;
+}
+
 function renderStatus(st) {
   lastStatus = st;
   renderServiceButtons(st);
   renderSsh(st);
+  renderListeners(st);
+  renderListenerBanner(st);
   // смена активного пресета (в т.ч. автофейловером) отражается в списке пресетов
   if (st.current !== activeName) { activeName = st.current; foRerender(); }
   // а свежие цифры фейловера приходят в каждом статусе — обновляем строку,
@@ -971,9 +1157,6 @@ function renderPresetRow(p) {
     ? badge('основной', 'осн.', 'Основной в цепочке')
     : (idx > 0 ? badge('резерв ' + (idx + 1), '№' + (idx + 1), 'Резерв ' + (idx + 1)) : '');
   const activeBadge = badge('активен сейчас', 'активен', 'Активен сейчас');
-  const listen = p.listen_count > 1
-    ? '<span class="badge listen" title="Слушает ' + p.listen_count + ' адреса">×' + p.listen_count + '</span>'
-    : '';
   const reorder = inChain
     ? '<span class="reorder" role="group" aria-label="Порядок ' + name + '">'
       + '<button type="button" class="ghost iconbtn reorder-btn" data-action="foUp" data-arg="' + name + '"'
@@ -1000,7 +1183,7 @@ function renderPresetRow(p) {
     + (isActive ? activeBadge : '') + '</span>'
     + '<span class="pmeta"><span class="proxy" title="' + escapeHtml(masked) + '">'
     + escapeHtml(presetMeta(p)) + '</span>'
-    + '<span class="pbadges">' + role + listen + '</span></span></button>'
+    + '<span class="pbadges">' + role + '</span></span></button>'
     + add
     + '<button class="kebab" type="button" data-action="presetMenu" data-arg="' + name + '"'
     + ' aria-label="Действия с ' + name + '" aria-haspopup="dialog">' + IC.more + '</button></li>';
@@ -1160,14 +1343,12 @@ async function selectPreset(name, fromRoute = false) {
     // оставлять current на пресете, чья форма не загружена (от current
     // зависят закрытие, удаление и возврат фокуса).
     current = name;
-    const listen = Array.isArray(cfg.listen) ? cfg.listen.join('\n') : (cfg.listen || '');
     $('editorTitleText').textContent = 'Редактор — '+name;
     $('btnCloseEditor').hidden = false;
     openEditorDialog();
     syncEditorChrome();
     $('f_name').value = name;
     $('f_name').disabled = false;
-    $('f_listen').value = listen.replace(/^socks:\/\//gm, '');
     // upstream/username приходят с сервера уже разобранными (без пароля),
     // так что регэксп-парсинг proxy-URI на клиенте не нужен
     $('f_upstream').value = cfg.upstream || '';
@@ -1199,7 +1380,7 @@ async function newPreset() {
   openEditorDialog();
   syncEditorChrome();
   $('f_name').disabled = false;
-  ['f_name','f_listen','f_upstream','f_username','f_password','f_log','f_host_resolver_rules','f_extra_headers','f_insecure_concurrency']
+  ['f_name','f_upstream','f_username','f_password','f_log','f_host_resolver_rules','f_extra_headers','f_insecure_concurrency']
     .forEach(id => $(id).value = '');
   editorOriginalPayload = null;
   dirty = false;
@@ -1793,7 +1974,6 @@ async function save(ev) {
 function formPayload() {
   return {
     name: $('f_name').value.trim(),
-    listen: $('f_listen').value.split(/[\n,]+/).map(s => s.trim()).filter(Boolean),
     upstream: $('f_upstream').value.trim(),
     username: $('f_username').value,
     password: $('f_password').value,
@@ -2646,6 +2826,11 @@ const ACTIONS = {
   rbClose: () => $('rbDlg').close(),
   pwOpen: () => openPassword(),
   pwClose: () => $('pwDlg').close(),
+  listenersOpen: () => openListenerDialog(),
+  listenersClose: () => $('listenerDlg').close(),
+  listenerDropMissing: () => dropMissingListeners(),
+  listenerBannerSetup: () => openListenerDialog(),
+  listenerBannerAck: () => ackListenerNotice(),
   dupClose: () => $('dupDlg').close(),
   logout: () => doLogout(),
   tgTest: () => testTelegram(),
@@ -2681,6 +2866,48 @@ document.addEventListener('click', (e) => {
 });
 
 $('editor').addEventListener('submit', save);
+$('listenerForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  saveListeners();
+});
+$('listenerDlg').addEventListener('cancel', (e) => {
+  e.preventDefault();
+  $('listenerDlg').close();
+});
+$('listenerDlg').addEventListener('change', (e) => {
+  if (e.target.id === 'listenerShowWan') {
+    rerenderListenerRowsWithEdits();
+    return;
+  }
+  if (e.target.id === 'listenerSamePort') {
+    if (e.target.checked) {
+      const first = $('listenerDlg').querySelector('.listener-row [data-listener-pick]:checked');
+      if (first) {
+        const port = first.closest('.listener-row').querySelector('[data-listener-port]').value;
+        for (const p of $('listenerDlg').querySelectorAll('.listener-row [data-listener-pick]:checked'))
+          p.closest('.listener-row').querySelector('[data-listener-port]').value = port;
+      }
+    }
+    return;
+  }
+  if (e.target.matches('[data-listener-pick]')) {
+    const row = e.target.closest('.listener-row');
+    for (const el of row.querySelectorAll('[data-listener-scheme],[data-listener-port]'))
+      el.disabled = !e.target.checked;
+    if (e.target.checked && $('listenerSamePort').checked) {
+      const first = $('listenerDlg').querySelector('.listener-row [data-listener-pick]:checked');
+      if (first && first !== e.target) {
+        const port = first.closest('.listener-row').querySelector('[data-listener-port]').value;
+        row.querySelector('[data-listener-port]').value = port;
+      }
+    }
+  }
+});
+$('listenerDlg').addEventListener('input', (e) => {
+  if (!e.target.matches('[data-listener-port]') || !$('listenerSamePort').checked) return;
+  for (const p of $('listenerDlg').querySelectorAll('.listener-row [data-listener-pick]:checked'))
+    p.closest('.listener-row').querySelector('[data-listener-port]').value = e.target.value;
+});
 // Enter в строке подключения — тот же «→ пресет» (paste → Enter → редактор)
 $('quickUri').addEventListener('keydown', (e) => {
   if (e.key === 'Enter') { e.preventDefault(); quickImport(); }
