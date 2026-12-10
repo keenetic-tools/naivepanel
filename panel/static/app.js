@@ -789,10 +789,9 @@ function renderStatus(st) {
     }
   }
   if (st.notify) {
-    $('ntInfo').textContent = 'уведомления: '+
-      (st.notify.channel ? (st.notify.channel === 'telegram' ? 'Telegram' : 'webhook')
-       : 'выкл')
-      + (st.notify.pending ? ' · отложено: '+st.notify.pending : '');
+    renderNotifyChip(st.notify.channel);
+    // в строке статуса под заголовком — только живая очередь доставки
+    $('ntInfo').textContent = st.notify.pending ? 'отложено: '+st.notify.pending : '';
   }
   if (st.auth) {
     $('btnPwChange').hidden = !st.auth.enabled;
@@ -971,12 +970,22 @@ async function runtimeRepair() {
 
 let tgConfigured = false;
 
+// чип канала в заголовке «Уведомлений»: из поллинга статуса и сразу после
+// save/off (ответ /api/notify) — иначе до 3с отстаёт от строки конфига ниже.
+// Класс = имя канала: telegram — акцентная пилюля, webhook — нейтральная
+function renderNotifyChip(channel) {
+  const chip = $('ntState');
+  chip.textContent = channel === 'telegram' ? 'Telegram' : (channel === 'webhook' ? 'Webhook' : 'выкл');
+  chip.className = 'ntstate' + ((channel === 'telegram' || channel === 'webhook') ? ' ' + channel : '');
+}
+
 async function loadNotify() {
   try {
     const d = await jget('/api/notify');
     tgConfigured = !!(d.telegram && d.telegram.configured);
+    renderNotifyChip(d.channel);
     $('tgInfo').textContent = tgConfigured
-      ? 'Telegram: ' + (d.telegram.bot || 'настроен')
+      ? 'бот ' + (d.telegram.bot || 'настроен')
         + (d.telegram.chat_id ? ', chat ' + d.telegram.chat_id : '')
       : 'Telegram не настроен'
         + (d.channel === 'webhook' ? ' (активен webhook из panel.conf)' : '');

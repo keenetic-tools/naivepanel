@@ -104,6 +104,20 @@
   .quick-uri input { flex:1; min-width:0; }
   .reorder-hint { margin:0 0 var(--sp-2); color:var(--warn); font-size:var(--fs-12); }
   .fo-info { margin-top:var(--sp-2); color:var(--mut); font-size:var(--fs-12); }
+  /* «Уведомления» в Настройках: строка статуса под заголовком собрана из двух
+     источников — конфига Telegram (#tgInfo) и живой очереди доставки (#ntInfo,
+     поллинг статуса; пустая скрывается, чтобы не держать пустую строку) */
+  .nt-line { display:flex; flex-wrap:wrap; gap:0 var(--sp-2); margin-top:var(--sp-2);
+             color:var(--mut); font-size:var(--fs-12); overflow-wrap:anywhere; }
+  #ntInfo:empty { display:none; }
+  #ntInfo:not(:empty)::before { content:'·'; margin-right:var(--sp-1); }
+  /* чип канала в заголовке раздела: состояние названо текстом, цвет его лишь
+     дублирует. Telegram — акцентная пилюля, как бейдж «активен»; webhook
+     задаётся вне панели (panel.conf) — нейтральная; выкл — контурная */
+  .ntstate { font-size:var(--fs-12); font-weight:600; line-height:1.5; padding:1px 8px;
+             border:1px solid var(--border); border-radius:999px; color:var(--mut); white-space:nowrap; }
+  .ntstate.telegram { background:var(--badge-bg); border-color:transparent; color:var(--acc); }
+  .ntstate.webhook { background:var(--mut-tint); border-color:transparent; color:var(--badge-mut); }
   .fo-advanced { margin-top:var(--sp-2); color:var(--mut); font-size:var(--fs-12); }
   .fo-advanced summary { cursor:pointer; }
   #foDetail { margin-top:var(--sp-1); overflow-wrap:anywhere; }

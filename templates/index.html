@@ -203,10 +203,10 @@
       <button class="ghost" data-action="listenersOpen" id="btnListeners"
               title="Адреса и порты, которые слушает naive. Общие для всех пресетов">Изменить…</button>
     </div>
-    <div id="ntInfo" style="font-size:12px;color:var(--mut);margin-top:10px"
-         title="Уведомления: настраиваются ниже — токен бота и chat_id, либо webhook в panel.conf (NAIVEPANEL_NOTIFY_URL)">уведомления: …</div>
-    <form id="tgForm" style="margin-top:10px">
-      <div id="tgInfo" style="font-size:12px;color:var(--mut)">Telegram: …</div>
+    <h2 class="sect">Уведомления <span id="ntState" class="ntstate"
+        title="Уведомления: настраиваются ниже — токен бота и chat_id, либо webhook в panel.conf (NAIVEPANEL_NOTIFY_URL)">…</span></h2>
+    <div class="nt-line"><span id="tgInfo">…</span><span id="ntInfo"></span></div>
+    <form id="tgForm">
       <label style="display:block;font-size:12px;color:var(--mut);margin-top:10px">Токен бота
         <input type="password" id="tgToken" autocomplete="off"
                style="width:100%;margin-top:4px"></label>

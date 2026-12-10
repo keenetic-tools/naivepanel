@@ -6650,10 +6650,54 @@ def test_ui_has_telegram_controls(app):
             'tgTest: () => testTelegram()', 'tgOff: () => offTelegram()',
             # поллинг статуса не затирает chat_id, пока его правят
             "document.activeElement !== $('tgChat')",
-            # подсказка ntInfo ведёт в раздел, а не только в panel.conf
+            # подсказка ведёт в раздел, а не только в panel.conf (живёт на
+            # чипе канала: пустая очередь статуса места не держит)
             'Уведомления: настраиваются ниже',
     ):
         assert marker in html, marker
+
+
+def test_ui_notifications_section(app):
+    """«Уведомления» в Настройках — раздел наравне с соседними, а не серые
+    строки под «Изменить…» локального входа: заголовок h2.sect с разделителем,
+    в нём чип канала #ntState. Состояние названо текстом, цвет лишь дублирует:
+    telegram — акцентная пилюля, webhook (задаётся в panel.conf) — нейтральная,
+    выкл — контурная. Под заголовком одна строка статуса: конфиг #tgInfo и
+    живая очередь #ntInfo; пустая очередь не держит пустую строку."""
+    html = UI_HTML.read_text(encoding="utf-8")
+    css = UI_CSS.read_text(encoding="utf-8")
+    js = UI_JS.read_text(encoding="utf-8")
+    assert re.search(r'<h2 class="sect">Уведомления\s*<span id="ntState" class="ntstate"', html), \
+        "у раздела уведомлений нет заголовка-разделителя с чипом канала"
+    # порядок: кнопка локального входа → заголовок → строка статуса → форма
+    order = [html.index(s) for s in
+             ('id="btnListeners"', 'id="ntState"', 'class="nt-line"', 'id="tgForm"')]
+    assert order == sorted(order), order
+    line = re.search(r'<div class="nt-line">([\s\S]*?)</div>', html)
+    assert line and 'id="tgInfo"' in line.group(1) and 'id="ntInfo"' in line.group(1)
+    assert re.search(r'id="ntState"[^>]*title="Уведомления: настраиваются ниже', html)
+
+    base = re.search(r"\.ntstate \{([^}]*)\}", css).group(1)
+    assert "border:1px solid var(--border)" in base and "color:var(--mut)" in base
+    assert "font-size:var(--fs-12)" in base, "вторичный текст не мельче 12px"
+    for cls, bg, fg in (("telegram", "--badge-bg", "--acc"),
+                        ("webhook", "--mut-tint", "--badge-mut")):
+        rule = re.search(rf"\.ntstate\.{cls} \{{([^}}]*)\}}", css)
+        assert rule, f"нет правила чипа для канала {cls}"
+        assert f"background:var({bg})" in rule.group(1), cls
+        assert f"color:var({fg})" in rule.group(1), cls
+    assert "#ntInfo:empty { display:none; }" in css
+
+    # чип называют оба источника: поллинг статуса и ответ /api/notify сразу
+    # после save/off — иначе до 3с расходился бы со строкой конфига ниже
+    assert js.count("renderNotifyChip(") == 3, "чип должны звать поллинг и loadNotify"
+    assert "renderNotifyChip(st.notify.channel);" in js
+    assert re.search(r"const d = await jget\('/api/notify'\);[\s\S]{0,400}?renderNotifyChip\(d\.channel\)", js), \
+        "loadNotify должен обновлять чип сразу после save/off"
+    for text in ("? 'Telegram'", "? 'Webhook'", ": 'выкл'"):
+        assert text in js, f"состояние канала обязано быть названо текстом: {text}"
+    # глобальные .on/.off красят в акцент/ошибку — класс чипа не должен с ними зваться
+    assert "'ntstate' + ((channel === 'telegram' || channel === 'webhook') ? ' ' + channel : '')" in js
 
 
 def test_notify_telegram_save_and_get(conf_env, monkeypatch):
