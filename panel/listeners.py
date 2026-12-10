@@ -178,7 +178,7 @@ def validate_uris(uris: list[str], *, allow_legacy: bool = False) -> list[str]:
         return ["нужен хотя бы один адрес"]
     if len(uris) > cfg.LISTEN_MAX:
         errors.append(f"не больше {cfg.LISTEN_MAX} адресов")
-    known = _current_addresses() | {"127.0.0.1", "::1", "0.0.0.0", "::"}
+    known = _current_addresses() | {"127.0.0.1", "::1", "0.0.0.0", "::"}  # nosec B104 — сравнение, не bind
     seen: set[tuple[str, int]] = set()
     wildcard_ports: dict[int, str] = {}
     for uri in uris:
@@ -187,7 +187,7 @@ def validate_uris(uris: list[str], *, allow_legacy: bool = False) -> list[str]:
             errors.append(f"некорректный адрес: {uri!r}")
             continue
         address, port = parsed["address"], parsed["port"]
-        if address in ("0.0.0.0", "::"):
+        if address in ("0.0.0.0", "::"):  # nosec B104 — сравнение, не bind
             wildcard_ports[port] = address
         key = (address, port)
         if key in seen:
@@ -278,7 +278,7 @@ def current_rows() -> list[dict[str, Any]]:
 
 def missing_addresses(uris: list[str]) -> list[str]:
     """Конкретные адреса, которых нет на интерфейсах (wildcard/lo — всегда ок)."""
-    available = _current_addresses() | {"127.0.0.1", "::1", "0.0.0.0", "::"}
+    available = _current_addresses() | {"127.0.0.1", "::1", "0.0.0.0", "::"}  # nosec B104 — сравнение, не bind
     out: list[str] = []
     for uri in uris:
         parsed = parse_uri(uri)
