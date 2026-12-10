@@ -2836,6 +2836,33 @@ def test_ui_has_listener_settings(app):
         assert marker in html, marker
 
 
+def test_ui_listener_dialog_frame_matches_editor(app):
+    """Каркас #listenerDlg — как у редактора: ✕ в строке заголовка (не под
+    ним и не первичной зелёной кнопкой), футер с внутренними отступами, □ с
+    зазором от адреса, без рамки у программно сфокусированного заголовка
+    (Safari рисует свою и после открытия мышью)."""
+    html = UI_HTML.read_text(encoding="utf-8")
+    css = UI_CSS.read_text(encoding="utf-8")
+    dlg = re.search(r'<dialog id="listenerDlg"[\s\S]*?</dialog>', html)
+    assert dlg, 'локальный вход должен жить в <dialog id="listenerDlg">'
+    body = dlg.group(0)
+    head = re.search(r'<div class="edlg-head">([\s\S]*?)</div>', body)
+    assert head and 'id="listenerTitle"' in head.group(1)
+    assert 'id="btnListenerCancel"' in head.group(1)  # ✕ — в шапке, при заголовке
+    assert 'class="edlg-foot dlg-actions"' in body and 'class="dlg-actions"' not in body
+    # шапка — flex-строка: ✕ уходит в правый угол
+    assert re.search(r"#listenerDlg \.edlg-head \{[^}]*display:flex", css)
+    # ✕ — тихая иконка редактора (иначе рисуется первичной зелёной кнопкой)
+    assert re.search(r"#editorTitle \.close, #listenerDlg \.close \{[^}]*background:none", css)
+    assert re.search(r"#btnListenerCancel \{ min-width:44px; \}", css)
+    # кликабельная подпись-чекбокс — flex с зазором: □ не приклеен к адресу
+    assert re.search(r"label\.chk \{[^}]*display:flex[^}]*gap:var\(--sp-2\)", css)
+    assert "#listenerTitle:focus { outline:none; }" in css
+    # на ≤800px строка адреса двухрядная: подпись сверху, схема и порт рядом
+    assert re.search(r"@media \(max-width:800px\)[\s\S]*?"
+                     r"\.listener-row \.chk \{ flex:1 1 100%; \}", css)
+
+
 def test_ui_listener_rows_keep_legacy_ipv6_and_warn_wildcard(app, tmp_path):
     html = _ui_all()
     script = """
