@@ -1109,6 +1109,15 @@ def _preset_cfg(name: str) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
+# Пауза фейловера, пока адрес общего listen отсутствует на интерфейсах.
+_IDLE_LISTEN_MISSING = "адрес локального входа не найден на роутере"
+
+
+def _shared_listen_missing() -> list[str]:
+    """Адреса общего listen (listener.json), которых нет на интерфейсах."""
+    return lst.missing_addresses(lst.current_uris())
+
+
 class _Failover:
     """Периодическая E2E-проверка активного пресета, переключение по цепочке.
 
@@ -1132,6 +1141,7 @@ class _Failover:
         self.returns = 0          # авто-возвратов на основной
         self.hot = False          # последняя проверка провалена — пробуем часто
         self._exhausted_announced = False
+        self._listen_missing_announced = False  # о пропавшем адресе уже сказали
         self.idle_reason: str | None = None
         self._streaks: dict[str, int] = {}    # TCP-живых подряд (авто-возврат)
         self._cooldown: dict[str, float] = {} # кандидат → epoch конца cooldown
@@ -1149,6 +1159,8 @@ class _Failover:
         if idle == "прокси остановлен вручную" and not cfg.STOP_MARKER.exists():
             idle = None
         elif idle == "нет активного пресета с listen" and active and _active_listen():
+            idle = None
+        elif idle == _IDLE_LISTEN_MISSING and not _shared_listen_missing():
             idle = None
         return {
             "enabled": cfg.FAILOVER_ENABLED and conf["enabled"],
@@ -1181,10 +1193,11 @@ class _Failover:
     def cycle(self) -> dict[str, Any] | None:
         """Один тик монитора; возвращает событие для лога или None.
 
-        Монитор всегда проверяет активный пресет и пишет результат в историю
-        (спарклайн в UI); фейловер-переключения — только когда цепочка
-        настроена и активный пресет в ней. idle_reason выставляется только
-        когда проверки НЕ идут (прокси остановлен / нет пресета).
+        Монитор проверяет активный пресет и пишет результат в историю
+        (спарклайн в UI), если не стоит на паузе; фейловер-переключения —
+        только когда цепочка настроена и активный пресет в ней. idle_reason
+        выставляется только когда проверки НЕ идут (прокси остановлен / нет
+        пресета / адрес общего listen не найден на роутере).
         """
         # до idle-веток: осознанный stop — тоже downtime, журнал обязан его
         # видеть; пишутся только переходы (см. _uptime_observe)
@@ -1201,6 +1214,24 @@ class _Failover:
         if not listen:
             self._idle("нет активного пресета с listen")
             return None
+        # Адрес общего listen пропал с интерфейсов (упал VPN, сменился IP):
+        # naive с ним не запустится, и любой пресет цепочки отвергается тем же
+        # 409 — переключаться не на что. Пауза и одно уведомление вместо
+        # вечного activate-failed вслепую (с одним запасным — вовсе без exhausted).
+        armed = conf["enabled"] and active in conf["chain"]
+        missing = (_shared_listen_missing()
+                   if armed or self._listen_missing_announced else [])
+        if armed and missing:
+            self._idle(_IDLE_LISTEN_MISSING)
+            if self._listen_missing_announced:
+                return None
+            self._listen_missing_announced = True
+            return {"event": "listen-missing", "active": active,
+                    "missing": missing}
+        # «снова доступен» — только о настоящем возврате: пауза могла кончиться
+        # и тем, что цепочку выключили или активный пресет покинул её
+        restored = self._listen_missing_announced and not missing
+        self._listen_missing_announced = False
         self.idle_reason = None
 
         result = _proxy_e2e_check(listen)
@@ -1211,8 +1242,12 @@ class _Failover:
         _e2e_history_append(self._last_ok, self._last_ms)
 
         # дальше — только логика переключений; история пишется в любом случае
-        armed = conf["enabled"] and active in conf["chain"]
         self.hot = armed and not result.get("ok")  # неудача → частые проверки
+        if restored:
+            # адрес вернулся: проверка выше уже в истории; неудача сразу
+            # переводит монитор на частый ритм, переключаться уже можно
+            return {"event": "listen-restored", "active": active}
+
         if result.get("ok"):
             self._fails = 0
             was_exhausted = self._exhausted_announced
@@ -1374,6 +1409,23 @@ def _report_failover_event(ev: dict[str, Any]) -> None:
         log.error(
             "фейловер: активация %s не удалась (валидация)",
             ev["to"])
+    elif ev["event"] == "listen-missing":
+        sec._audit("failover.listen_missing", actor="monitor", name=ev["active"])
+        log.error(
+            "фейловер: адрес локального входа не найден на роутере (%s) — "
+            "пауза: ни один пресет цепочки не активируется; исправьте в "
+            "«Настройки → Локальный вход»", ", ".join(ev["missing"]))
+        _notify("failover_listen_missing",
+                "NaivePanel: адрес локального входа не найден на роутере ("
+                + ", ".join(ev["missing"]) + ") — автофейловер на паузе. "
+                "Проверьте интерфейс или смените адрес: Настройки → Локальный вход")
+    elif ev["event"] == "listen-restored":
+        log.warning(
+            "фейловер: адрес локального входа снова доступен — проверки "
+            "и переключения продолжаются")
+        _notify("failover_listen_restored",
+                "NaivePanel: адрес локального входа снова доступен — "
+                "автофейловер работает")
     elif ev["event"] == "exhausted":
         sec._audit("failover.exhausted", actor="monitor", name=ev["active"])
         log.error(
@@ -1522,11 +1574,16 @@ def _apply_active(name: str, cfgd: dict[str, Any]) -> dict[str, Any]:
 
 
 def _require_listen_addresses(cfgd: dict[str, Any]) -> None:
-    """409, если конкретный сохранённый listen-IP пропал с интерфейсов."""
+    """409, если конкретный сохранённый listen-IP пропал с интерфейсов.
+
+    Адрес общий для всех пресетов и правится только в «Настройках» — текст
+    говорит, куда идти: из ответа на активацию пресета этого не видно.
+    """
     missing = lst.missing_addresses(lst.uris_from_listen(cfgd.get("listen")))
     if missing:
-        abort(409, description="адреса не найдены на роутере: "
-                               + ", ".join(missing))
+        abort(409, description="адрес локального входа не найден на роутере ("
+                               + ", ".join(missing)
+                               + ") — исправьте в «Настройки → Локальный вход»")
 
 
 def _listeners_snapshot() -> dict[str, Any]:

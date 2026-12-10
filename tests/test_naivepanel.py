@@ -2758,6 +2758,18 @@ def test_put_listeners_missing_ip_409(client, app):
     assert app.LISTENER_CONF.read_bytes() == before
 
 
+def test_activate_missing_listen_409_points_to_settings(client, app, monkeypatch):
+    """409 «адрес не найден» объясняет, где чинить: адрес общий для всех
+    пресетов и правится только в «Настройках» — из ответа на активацию
+    пресета пути к нему не видно."""
+    monkeypatch.setattr(app.lst, "missing_addresses", lambda uris: ["10.8.0.1"])
+    _create(client, name="home")
+    r = client.post("/api/configs/home/activate", headers=CSRF)
+    assert r.status_code == 409
+    desc = r.get_json()["description"]  # JSON идёт с \u-экранированием
+    assert "10.8.0.1" in desc and "Настройки → Локальный вход" in desc
+
+
 def test_put_listeners_rejects_invalid_scheme_and_bool_port(client, app):
     _seed_listeners(app, "socks://127.0.0.1:1080")
     for rows in ([{"scheme": "quic", "address": "127.0.0.1", "port": 1080}],
@@ -5616,6 +5628,73 @@ def test_failover_exhausted_announced_once(client, app, monkeypatch):
     _fo_e2e(monkeypatch, app, ok=False, error="x")
     fo.cycle()
     assert fo.cycle() == {"event": "exhausted", "active": "home"}
+
+
+def test_failover_pauses_when_listen_address_missing(client, app, monkeypatch):
+    """Адрес общего listen пропал с интерфейсов: ни один пресет цепочки не
+    активируется (тот же 409 у всех), поэтому фейловер не гоняет вечный
+    activate-failed — встаёт на паузу без E2E-проверок и говорит об этом один
+    раз. Возврат адреса возобновляет проверки (история — уже в первом цикле) и
+    каскад; повторное пропадание — снова одно уведомление."""
+    fo = _fo_setup(client, app)                      # home → backup: один запасной
+    calls = _fo_e2e(monkeypatch, app, ok=False, error="x")
+    monkeypatch.setattr(app.mon, "_shared_listen_missing", lambda: ["10.8.0.1"])
+    assert fo.cycle() == {"event": "listen-missing", "active": "home",
+                          "missing": ["10.8.0.1"]}
+    assert fo.cycle() is None and fo.cycle() is None  # одна оговорка на инцидент
+    assert calls == []                                # проверять нечего — пауза
+    assert fo.idle_reason == app.mon._IDLE_LISTEN_MISSING and fo.hot is False
+    assert fo.snapshot()["idle"] == app.mon._IDLE_LISTEN_MISSING
+    assert app._active_name() == "home"
+    # адрес вернулся: снимок не показывает устаревшую паузу ещё до нового цикла
+    monkeypatch.setattr(app.mon, "_shared_listen_missing", lambda: [])
+    assert fo.snapshot()["idle"] is None
+    assert fo.cycle() == {"event": "listen-restored", "active": "home"}
+    assert calls == ["socks://127.0.0.1:1080"] and fo.idle_reason is None
+    assert fo.hot is True                 # неудача сразу после возврата — частый ритм
+    # счётчик неудач начинает с нуля, каскад снова работает
+    assert fo.cycle() == {"event": "failing", "fails": 1}
+    ev = fo.cycle()
+    assert ev["event"] == "switched" and ev["to"] == "backup"
+    # снова пропал — снова одна оговорка
+    monkeypatch.setattr(app.mon, "_shared_listen_missing", lambda: ["10.8.0.1"])
+    assert fo.cycle()["event"] == "listen-missing"
+    assert fo.cycle() is None
+    # пауза кончилась не возвратом адреса, а выключением цепочки —
+    # «снова доступен» было бы враньём
+    app._save_json(app.FAILOVER_CONF, {"enabled": False, "chain": ["home", "backup"]})
+    _fo_e2e(monkeypatch, app, ok=True)
+    assert fo.cycle() is None and fo.idle_reason is None
+
+
+def test_failover_missing_listen_without_chain_keeps_checking(client, app, monkeypatch):
+    """Цепочка не включена (или активный вне её) — паузить нечего: E2E-история
+    пишется, как раньше, переключений и так не было."""
+    fo = _fo_setup(client, app)
+    app._save_json(app.FAILOVER_CONF, {"enabled": False, "chain": ["home", "backup"]})
+    calls = _fo_e2e(monkeypatch, app, ok=False, error="x")
+    monkeypatch.setattr(app.mon, "_shared_listen_missing", lambda: ["10.8.0.1"])
+    for _ in range(3):
+        assert fo.cycle() is None
+    assert len(calls) == 3 and fo.idle_reason is None
+    # включили цепочку — пошла пауза с оговоркой
+    app._save_json(app.FAILOVER_CONF, {"enabled": True, "chain": ["home", "backup"]})
+    assert fo.cycle()["event"] == "listen-missing"
+
+
+def test_failover_listen_missing_notified_and_audited(client, app, env, monkeypatch):
+    # пауза из-за пропавшего адреса видна и без UI: журнал аудита + канал
+    # уведомлений, с именем адреса и путём к исправлению
+    sent = []
+    monkeypatch.setattr(app.mon, "_notify",
+                        lambda event, text, dedupe_s=60.0: sent.append((event, text)))
+    app.mon._report_failover_event(
+        {"event": "listen-missing", "active": "home", "missing": ["10.8.0.1"]})
+    app.mon._report_failover_event({"event": "listen-restored", "active": "home"})
+    assert [e for e, _ in sent] == ["failover_listen_missing", "failover_listen_restored"]
+    assert "10.8.0.1" in sent[0][1] and "Настройки → Локальный вход" in sent[0][1]
+    entry = next(e for e in _audit_lines(env) if e["event"] == "failover.listen_missing")
+    assert entry["actor"] == "monitor" and entry["name"] == "home"
 
 
 def test_failover_skips_missing_preset_in_chain(client, app, monkeypatch):
@@ -9142,6 +9221,50 @@ def test_ui_has_listener_migration_banner(app):
     for marker in ('id="listenerBanner"', 'id="btnListenerBannerSetup"',
                    'id="btnListenerBannerAck"', "renderListenerBanner"):
         assert marker in html, marker
+
+
+def test_ui_listener_banner_warns_missing_address(app, tmp_path):
+    """Тот же баннер на «Обзоре» и для пропавшего адреса: пока адреса нет,
+    это важнее миграционного уведомления (с ним naive не запустится);
+    «Исправить» открывает диалог локального входа, «Понятно» скрыто:
+    подтверждать нечего, чинить надо."""
+    html = _ui_all()
+    script = """
+const els = {};
+function el(id) {
+  if (!els[id]) els[id] = {textContent:'', hidden:true};
+  return els[id];
+}
+const $ = (id) => el(id);
+['listenerBanner', 'listenerBannerText', 'btnListenerBannerSetup', 'btnListenerBannerAck'].forEach(el);
+""" + _ui_fn(html, "renderListenerBanner") + """
+const out = [];
+function run(name, st) {
+  renderListenerBanner(st);
+  out.push({name, hidden: els.listenerBanner.hidden, text: els.listenerBannerText.textContent,
+            setup: els.btnListenerBannerSetup.textContent, ackHidden: els.btnListenerBannerAck.hidden});
+}
+const notice = {notice: true, found: [{preset: 'old', uri: 'socks://127.0.0.1:1082', available: true}]};
+run('none', {listeners: {invalid: [], migration: {}}});
+run('invalid', {listeners: {invalid: ['10.8.0.1'], migration: {}}});
+run('invalid_wins', {listeners: {invalid: ['10.8.0.1'], migration: notice}});
+run('notice', {listeners: {invalid: [], migration: notice}});
+run('no_status', null);
+console.log(JSON.stringify(out));
+"""
+    r = {row["name"]: row for row in _ui_node(tmp_path, script)}
+    assert r["none"]["hidden"] is True
+    bad = r["invalid"]
+    assert bad["hidden"] is False and "10.8.0.1" in bad["text"]
+    assert bad["setup"] == "Исправить" and bad["ackHidden"] is True
+    assert r["invalid_wins"]["setup"] == "Исправить" and r["invalid_wins"]["ackHidden"] is True
+    assert "10.8.0.1" in r["invalid_wins"]["text"] and "socks://127.0.0.1:1082" \
+        not in r["invalid_wins"]["text"]
+    # адрес исправили — миграционное уведомление показывается как обычно
+    good = r["notice"]
+    assert good["hidden"] is False and good["setup"] == "Настроить"
+    assert good["ackHidden"] is False and "socks://127.0.0.1:1082" in good["text"]
+    assert r["no_status"]["hidden"] is True
 
 
 def test_ui_quick_import_focuses_name_not_listen(app):

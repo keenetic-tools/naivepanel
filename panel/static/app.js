@@ -618,8 +618,22 @@ function renderListeners(st) {
 function renderListenerBanner(st) {
   const l = (st && st.listeners) || {};
   const m = l.migration || {};
+  const invalid = Array.isArray(l.invalid) ? l.invalid : [];
   const el = $('listenerBanner');
   if (!el) return;
+  // Пропавший адрес важнее миграционного уведомления: с ним naive не
+  // запустится, а фейловер не сможет переключить пресет. Миграционное
+  // показываем, когда адрес снова в порядке.
+  if (invalid.length) {
+    $('listenerBannerText').textContent = 'Адрес локального входа не найден на роутере: '
+      + invalid.join(', ') + '. Naive с ним не запустится — уберите адрес или верните интерфейс.';
+    $('btnListenerBannerSetup').textContent = 'Исправить';
+    $('btnListenerBannerAck').hidden = true;
+    el.hidden = false;
+    return;
+  }
+  $('btnListenerBannerSetup').textContent = 'Настроить';
+  $('btnListenerBannerAck').hidden = false;
   if (!m.notice) {
     el.hidden = true;
     return;
