@@ -4230,7 +4230,7 @@ def test_repair_gates(client, app, monkeypatch):
                         lambda url, timeout=6.0: (_ for _ in ()).throw(RuntimeError("404")))
     assert client.post("/api/update/repair", headers=CSRF).status_code == 502
     # dev-сборка без строгого тега: качать install.sh не с чего
-    monkeypatch.setattr(app.cfg, "APP_VERSION", "0.35.1-dev")
+    monkeypatch.setattr(app.cfg, "APP_VERSION", "0.36.0-dev")
     assert client.post("/api/update/repair", headers=CSRF).status_code == 409
 
 
