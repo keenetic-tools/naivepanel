@@ -1430,7 +1430,7 @@ async function selectPreset(name, fromRoute = false) {
 }
 
 async function newPreset() {
-  if (!(await maybeDiscard())) return;
+  if (!(await maybeDiscard())) return false;
   current = null;
   $('editorTitleText').textContent = 'Редактор — новый';
   $('btnCloseEditor').hidden = false;
@@ -1446,6 +1446,7 @@ async function newPreset() {
   setEditorState();
   renderPresets(lastPresets); // снять подсветку выбора
   $('f_name').focus();
+  return true;
 }
 
 // Импорт пресета одной строкой (3.2): вставил https://user:pass@host —
@@ -1458,7 +1459,8 @@ async function quickImport() {
   let d;
   try { d = await jpost('/api/configs/parse', {uri: raw}); }
   catch (e) { flash(e.message, false); return; }
-  await newPreset();
+  // сброс правок отклонён — форма не наша: ничего не заполняем
+  if (!(await newPreset())) return;
   let name = d.name || 'preset';
   const taken = new Set((lastPresets || []).map(p => p.name));
   for (let n = 2; taken.has(name); n++) name = (d.name || 'preset') + n;

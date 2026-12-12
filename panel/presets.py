@@ -95,9 +95,13 @@ def _split_proxy(proxy: str) -> tuple[str, str, str | None]:
     Все поддерживаемые схемы (https/http/quic) несут креды одинаково:
     `scheme://user:pass@host`. Пароль выделяется от последнего `@`
     (легаси-конфиги с raw `@` в пароле тоже читаются), username — до первого
-    `:` в кредах, затем оба unquote. Схема вне allowlist или кредов нет —
-    upstream возвращается целиком, password=None (кредов не выделить).
+    `:` в кредах, затем оба unquote. Не-строка (легаси `proxy`-массив) —
+    пресет не редактируется панелью, но и не роняет её. Схема вне allowlist
+    или кредов нет — upstream возвращается целиком, password=None (кредов не
+    выделить).
     """
+    if not isinstance(proxy, str):
+        return "", "", None
     idx = proxy.find("://")
     if idx != -1 and proxy[:idx].lower() in ("https", "http", "quic"):
         rest = proxy[idx + 3:]
@@ -114,11 +118,20 @@ def _for_edit(cfgd: dict[str, Any]) -> dict[str, Any]:
     """Конфигурация для формы редактирования — БЕЗ пароля.
 
     upstream и username отдаются уже разобранными, чтобы фронтенду не пришлось
-    самому парсить proxy-URI (и ломаться на `@` в пароле). Пароль через API
-    не возвращается вовсе: пустое поле в форме означает «оставить прежний».
+    самому парсить proxy-URI (и ломаться на `@` в пароле). Нестандартную схему
+    (http/quic) не теряем: без неё сохранение пересобрало бы URI как https
+    (см. _build_payload). Пароль через API не возвращается вовсе: пустое поле
+    в форме означает «оставить прежний».
     """
-    upstream, username, _ = _split_proxy(cfgd.get("proxy") or "")
-    if "@" in upstream and "://" in upstream:
+    proxy = cfgd.get("proxy") or ""
+    upstream, username, password = _split_proxy(proxy)
+    if password is not None and isinstance(proxy, str):
+        # разобранный upstream — без схемы; нестандартную схему возвращаем
+        for scheme in ("http", "quic"):
+            if proxy[:len(scheme) + 3].lower() == scheme + "://":
+                upstream = f"{scheme}://{upstream}"
+                break
+    elif "@" in upstream and "://" in upstream:
         # нестандартная схема с кредами не разобрана _split_proxy —
         # маскируем userinfo на выходе (SEC-02, defense-in-depth)
         upstream = _mask_creds(upstream)
@@ -207,8 +220,9 @@ def _build_payload(data: dict[str, Any], old_proxy: str | None = None) -> dict[s
 
     upstream поддерживает два формата:
       - `https://user:pass@host[:port]` — полный proxy URL, передаётся как есть
-      - `host[:port]` или `https://host[:port]` — креденшалы подставляются из
-        полей username/password
+      - `host[:port]`, `https://host[:port]`, `http://host[:port]` или
+        `quic://host[:port]` — креденшалы подставляются из полей
+        username/password, схема http/quic сохраняется в пересобранном URI
 
     Пароль через API не возвращается (GET отдаёт конфиг без него), поэтому при
     обновлении пустой password означает «оставить прежний» — он извлекается из
@@ -229,23 +243,27 @@ def _build_payload(data: dict[str, Any], old_proxy: str | None = None) -> dict[s
         # Уже полный proxy URL с креденшалами
         proxy_uri = upstream
     else:
+        # Схему нестандартного upstream сохраняем: quic-пресет не должен
+        # молча превратиться в https (ту же схему отдаёт _for_edit)
+        scheme = "https"
+        host = upstream
+        for s in ("https", "http", "quic"):
+            if host[:len(s) + 3].lower() == s + "://":
+                scheme, host = s, host[len(s) + 3:]
+                break
         username = (data.get("username") or "").strip()
         password = data.get("password") or ""
         if old_proxy:
             old_upstream, old_user, old_pass = _split_proxy(old_proxy)
-            if not username and old_upstream == upstream:
+            if not username and old_upstream == host:
                 username = old_user
             if not password:
                 password = old_pass or ""
         if not (username and password):
             abort(400, description="username and password are required")
-        # Вытаскиваем хост из возможного `https://` префикса
-        host = upstream
-        if host.startswith(("https://", "http://", "quic://")):
-            host = host.split("://", 1)[1]
         # Креденшалы percent-encode'им (RFC 3986): `@ : / ` и пр. в пароле
         # иначе ломают разбор URI. naive/Chromium userinfo декодирует.
-        proxy_uri = f"https://{quote(username, safe='')}:{quote(password, safe='')}@{host.rstrip('/')}"
+        proxy_uri = f"{scheme}://{quote(username, safe='')}:{quote(password, safe='')}@{host.rstrip('/')}"
 
     cfgd: dict[str, Any] = {"listen": listen, "proxy": proxy_uri}
     if data.get("log"):
@@ -377,10 +395,11 @@ def parse_connection_uri(raw: str) -> dict[str, Any]:
     Один парсер на сервере: правила те же, что при чтении конфигов
     (_split_proxy — креды до последнего `@`, percent-декодирование), JS-копия
     на них разъехалась бы. https раскладывается по полям (upstream без схемы —
-    в том же виде его отдаёт _for_edit); http/quic остаются в upstream целиком:
-    _build_payload при пересборке из полей всегда строит `https://…`, и quic-
-    пресет молча превратился бы в https. Кредов может не быть — поля пустые,
-    creds=false (UI попросит заполнить username/password).
+    в том же виде его отдаёт _for_edit); http/quic остаются в upstream целиком —
+    так импорт не разбирает нестандартные схемы; _build_payload сохраняет
+    схему из поля, поэтому последующее редактирование пресет не портит.
+    Кредов может не быть — поля пустые, creds=false (UI попросит заполнить
+    username/password).
 
     Ответ повторяет пароль из запроса: это ввод пользователя, а не секрет из
     хранилища (SEC-02 про GET хранимых конфигов).

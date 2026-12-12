@@ -332,13 +332,13 @@
         Локальный вход общий: … (изменить в «Настройках»)
       </div>
 
-      <label for="f_upstream">Upstream URL (https://host или полный proxy URL)</label>
+      <label for="f_upstream">Upstream URL (host[:port] или URI со схемой https://, http://, quic://)</label>
       <div style="display:flex;gap:8px">
         <input id="f_upstream" aria-describedby="upHint" placeholder="https://proxy.example.com" autocomplete="off" spellcheck="false" style="flex:1">
         <button type="button" class="ghost" id="btnProbe" data-action="probe"
                 title="TCP-доступность upstream с роутера (без TLS и кредов, таймаут 3с)">пинг</button>
       </div>
-      <div class="hint-bad" id="upHint">Похоже на неверный адрес: ожидается host или https://host</div>
+      <div class="hint-bad" id="upHint">Похоже на неверный адрес: ожидается host[:port] или URI со схемой https://, http://, quic://</div>
 
       <label for="f_username">Username (basic_auth)</label>
       <input id="f_username" autocomplete="off" spellcheck="false">

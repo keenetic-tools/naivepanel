@@ -918,8 +918,123 @@ def test_get_never_returns_full_uri_password(client, scheme):
     assert secret not in r.get_data(as_text=True)
     assert r.headers["Cache-Control"] == "no-store"
     d = r.get_json()
-    assert d["upstream"] == "proxy.example:443"
+    expected = ("proxy.example:443" if scheme.lower() == "https"
+                else f"{scheme.lower()}://proxy.example:443")
+    assert d["upstream"] == expected
     assert d["username"] == "user"
+
+
+@pytest.mark.parametrize("scheme", ["http", "quic", "QUIC"])
+def test_for_edit_keeps_non_https_scheme(client, scheme):
+    r, _ = _create(client, upstream=f"{scheme}://user:secret@proxy.example:443",
+                   username="", password="")
+    assert r.status_code == 201
+    d = client.get("/api/configs/home").get_json()
+    assert d["upstream"] == f"{scheme.lower()}://proxy.example:443"
+    assert d["username"] == "user"
+    assert "secret" not in json.dumps(d)
+
+
+@pytest.mark.parametrize("scheme", ["http", "quic"])
+def test_put_keeps_non_https_scheme_and_password(client, env, scheme):
+    r, _ = _create(client, upstream=f"{scheme}://user:secret@proxy.example:443",
+                   username="", password="")
+    assert r.status_code == 201
+    d = client.get("/api/configs/home").get_json()
+    r = client.put("/api/configs/home", headers=CSRF, json={
+        "name": "home", "upstream": d["upstream"], "username": d["username"],
+        "password": "", "log": "", "host_resolver_rules": "",
+        "extra_headers": "", "insecure_concurrency": ""})
+    assert r.status_code == 200
+    stored = json.loads((env / "proxy" / "conf.d" / "home.json").read_text())
+    assert stored["proxy"] == f"{scheme}://user:secret@proxy.example:443"
+
+
+def test_put_new_host_keeps_scheme_with_old_password(client, env):
+    # пустое поле пароля — «оставить прежний» (README) и при смене хоста;
+    # схема при этом берётся из поля, а не из старого proxy
+    r, _ = _create(client, upstream="quic://user:secret@proxy.example:443",
+                   username="", password="")
+    assert r.status_code == 201
+    r = client.put("/api/configs/home", headers=CSRF, json={
+        "name": "home", "upstream": "quic://other.example:443", "username": "user",
+        "password": "", "log": "", "host_resolver_rules": "",
+        "extra_headers": "", "insecure_concurrency": ""})
+    assert r.status_code == 200
+    stored = json.loads((env / "proxy" / "conf.d" / "home.json").read_text())
+    assert stored["proxy"] == "quic://user:secret@other.example:443"
+
+
+def test_put_defaults_to_https(client, env):
+    r, _ = _create(client)
+    assert r.status_code == 201
+    r = client.put("/api/configs/home", headers=CSRF, json={
+        "name": "home", "upstream": "proxy.example.com", "username": "user",
+        "password": "", "log": "", "host_resolver_rules": "",
+        "extra_headers": "", "insecure_concurrency": ""})
+    assert r.status_code == 200
+    stored = json.loads((env / "proxy" / "conf.d" / "home.json").read_text())
+    assert stored["proxy"] == "https://user:p%40ss%3Aword@proxy.example.com"
+
+
+def test_for_edit_keeps_credless_uri_verbatim(client, env):
+    conf_d = env / "proxy" / "conf.d"
+    conf_d.mkdir(parents=True)
+    (conf_d / "nocreds.json").write_text(json.dumps({
+        "listen": "socks://127.0.0.1:1080",
+        "proxy": "https://proxy.example:443"}), encoding="utf-8")
+    d = client.get("/api/configs/nocreds").get_json()
+    assert d["upstream"] == "https://proxy.example:443"
+    assert d["username"] == ""
+
+
+def _seed_legacy_preset(env, name, cfgd):
+    """Легаси-файл в conf.d — мимо API: create/import такую форму не примут."""
+    conf_d = env / "proxy" / "conf.d"
+    conf_d.mkdir(parents=True, exist_ok=True)
+    (conf_d / f"{name}.json").write_text(json.dumps(cfgd), encoding="utf-8")
+
+
+def test_legacy_proxy_array_is_readable_without_500(client, env):
+    _seed_legacy_preset(env, "legacy", {
+        "listen": "socks://127.0.0.1:1080",
+        "proxy": ["https://u:secret@a.example:443", "https://u:secret@b.example:443"]})
+    r = client.get("/api/configs/legacy")
+    assert r.status_code == 200
+    d = r.get_json()
+    assert d["upstream"] == "" and d["username"] == ""
+    assert "secret" not in json.dumps(d)
+    assert "secret" not in client.get("/api/configs").get_data(as_text=True)
+
+
+def test_legacy_proxy_array_reveal_is_null(client, env):
+    _seed_legacy_preset(env, "legacy", {
+        "listen": "socks://127.0.0.1:1080",
+        "proxy": ["https://u:secret@a.example:443"]})
+    r = client.post("/api/configs/legacy/reveal", headers=CSRF)
+    assert r.status_code == 200
+    assert r.get_json() == {"password": None}
+    assert "secret" not in r.get_data(as_text=True)
+
+
+def test_legacy_proxy_array_put_is_rejected_without_touching_the_file(client, env):
+    cfgd = {"listen": "socks://127.0.0.1:1080",
+            "proxy": ["https://u:secret@a.example:443"]}
+    _seed_legacy_preset(env, "legacy", cfgd)
+    r = client.put("/api/configs/legacy", headers=CSRF, json={
+        "name": "legacy", "upstream": "proxy.example.com", "username": "u",
+        "password": "", "log": "", "host_resolver_rules": "",
+        "extra_headers": "", "insecure_concurrency": ""})
+    assert r.status_code == 400
+    assert json.loads((env / "proxy" / "conf.d" / "legacy.json").read_text()) == cfgd
+
+
+def test_ui_quick_import_respects_declined_discard(app):
+    html = _ui_all()
+    new = _ui_fn(html, "newPreset")
+    assert "return false;" in new and "return true;" in new
+    assert "if (!(await newPreset())) return;" in _ui_fn(html, "quickImport")
+    assert "URI со схемой" in html
 
 
 # --- показ сохранённого пароля по явному запросу (reveal) --------------------
@@ -2115,6 +2230,13 @@ def test_docs_describe_password_reveal(app):
         assert contract in doc, contract
 
 
+def test_docs_describe_preserved_proxy_scheme(app):
+    # переносы строк не должны решать, виден ли контракт: схлопываем пробелы
+    readme = " ".join((APP_DIR / "README.md").read_text(encoding="utf-8").split())
+    assert "схему панель теперь сохраняет" in readme
+    assert "quic://host:443" in readme
+
+
 def test_design_tokens_defined(app):
     html = _ui_all()
     for token in ("--sp-4:", "--fs-16:", "--font-mono:", "--r-l:",
@@ -2469,6 +2591,10 @@ def test_ui_upstream_hint_accepts_credential_urls(app):
                 "proxy.example.com"):
         assert up_ok.match(url), f"должен приниматься: {url}"
     assert not up_ok.match("file://x"), "чужая схема не должна приниматься"
+    # подсказка под полем не должна спорить с подписью и отвергать схемы,
+    # которые редактор теперь сохраняет
+    assert ("ожидается host[:port] или URI со схемой https://, http://, quic://"
+            in html)
 
 
 def test_ui_has_single_light_palette_definition(app):
