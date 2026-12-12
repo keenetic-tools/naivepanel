@@ -345,12 +345,13 @@
 
       <label for="f_password">Password (пусто = оставить прежний)</label>
       <div style="display:flex;gap:8px">
-        <input id="f_password" type="password" autocomplete="new-password" placeholder="••••••••" style="flex:1">
+        <input id="f_password" type="password" autocomplete="new-password" style="flex:1">
         <button type="button" class="ghost" id="btnPw" data-action="togglePw">показать</button>
       </div>
       <div style="font-size:12px;color:var(--mut);margin-top:4px">
-        Пароль не возвращается из API: пустое поле при сохранении переиспользует
-        прежний, введённый — заменяет. Спецсимволы кодируются автоматически.
+        Сохранённый пароль не загружается в форму — «показать» запрашивает его у панели.
+        Пустое поле при сохранении оставляет прежний, введённый — заменяет.
+        Спецсимволы кодируются автоматически.
       </div>
 
       <details>

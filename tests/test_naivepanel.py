@@ -922,6 +922,101 @@ def test_get_never_returns_full_uri_password(client, scheme):
     assert d["username"] == "user"
 
 
+# --- показ сохранённого пароля по явному запросу (reveal) --------------------
+
+def test_reveal_returns_stored_password(client):
+    # _create хранит пароль percent-encoded — reveal отдаёт его декодированным
+    r, _ = _create(client)  # password=p@ss:word
+    assert r.status_code == 201
+    r = client.post("/api/configs/home/reveal", headers=CSRF)
+    assert r.status_code == 200
+    assert r.get_json() == {"password": "p@ss:word"}
+    assert r.headers["Cache-Control"] == "no-store"
+
+
+@pytest.mark.parametrize("scheme", ["https", "http", "quic"])
+@pytest.mark.parametrize("stored", ["p%40ss%3Aword", "p@ss:word"])
+def test_reveal_decodes_stored_uri_password(client, scheme, stored):
+    r, _ = _create(client, upstream=f"{scheme}://user:{stored}@proxy.example:443",
+                   username="", password="")
+    assert r.status_code == 201
+    r = client.post("/api/configs/home/reveal", headers=CSRF)
+    assert r.status_code == 200
+    assert r.get_json() == {"password": "p@ss:word"}
+
+
+def test_reveal_is_null_without_stored_credentials(client, env):
+    # пресет без кредов приходит только импортом: create требует username/password
+    conf_d = env / "proxy" / "conf.d"
+    conf_d.mkdir(parents=True)
+    (conf_d / "nocreds.json").write_text(json.dumps(
+        {"listen": "socks://127.0.0.1:1080", "proxy": "https://proxy.example:443"}),
+        encoding="utf-8")
+    r = client.post("/api/configs/nocreds/reveal", headers=CSRF)
+    assert r.status_code == 200
+    assert r.get_json() == {"password": None}
+
+
+def test_reveal_does_not_echo_unparsed_scheme_credentials(client, env):
+    # легаси-файл со схемой вне allowlist: креды не разбираются — и не отдаются
+    conf_d = env / "proxy" / "conf.d"
+    conf_d.mkdir(parents=True)
+    (conf_d / "legacy.json").write_text(json.dumps(
+        {"listen": "socks://127.0.0.1:1080", "proxy": "weird://user:pw@host:1"}),
+        encoding="utf-8")
+    r = client.post("/api/configs/legacy/reveal", headers=CSRF)
+    assert r.status_code == 200
+    assert r.get_json() == {"password": None}
+    assert "pw" not in r.get_data(as_text=True)
+
+
+def test_reveal_is_not_a_get(client):
+    r, _ = _create(client, upstream="https://user:topsecret@proxy.example:443",
+                   username="", password="")
+    assert r.status_code == 201
+    r = client.get("/api/configs/home/reveal")
+    assert r.status_code == 405
+    assert "topsecret" not in r.get_data(as_text=True)
+
+
+def test_reveal_requires_csrf_header(client):
+    r, _ = _create(client, upstream="https://user:topsecret@proxy.example:443",
+                   username="", password="")
+    assert r.status_code == 201
+    r = client.post("/api/configs/home/reveal")
+    assert r.status_code == 403
+    assert "topsecret" not in r.get_data(as_text=True)
+
+
+@pytest.mark.parametrize("name, code", [("nope", 404), ("bad%20name", 400)])
+def test_reveal_rejects_unknown_or_invalid_name(client, name, code):
+    assert client.post(f"/api/configs/{name}/reveal", headers=CSRF).status_code == code
+
+
+def test_reveal_rejects_broken_preset_file(client, env):
+    r, _ = _create(client)
+    assert r.status_code == 201
+    (env / "proxy" / "conf.d" / "home.json").write_text("{broken", encoding="utf-8")
+    assert client.post("/api/configs/home/reveal", headers=CSRF).status_code == 400
+
+
+def test_reveal_is_audited_without_the_password(client, env):
+    _create(client, password="s3cret-pw")
+    assert client.post("/api/configs/home/reveal", headers=CSRF).status_code == 200
+    events = [e for e in _audit_lines(env) if e["event"] == "preset.reveal"]
+    assert [e["name"] for e in events] == ["home"]
+    assert "s3cret-pw" not in (env / "panel" / "audit.jsonl").read_text(encoding="utf-8")
+
+
+def test_reveal_requires_auth_when_enabled(client, env):
+    _create(client)
+    (env / "admin.pass").write_text(_pass_file(env, "s3cret"))
+    assert client.post("/api/configs/home/reveal", headers=CSRF).status_code == 401
+    r = client.post("/api/configs/home/reveal", headers=_basic("admin", "s3cret"))
+    assert r.status_code == 200
+    assert r.get_json() == {"password": "p@ss:word"}
+
+
 def test_for_edit_masks_unparsed_userinfo(app):
     # defense-in-depth: даже нераспознанная схема с кредами не должна
     # покидать _for_edit с userinfo внутри
@@ -2009,6 +2104,15 @@ def test_docs_describe_dialog_editor_and_1040_column(app):
     assert "Пресет не выбран" not in readme
     assert "1040" in readme
     assert "диалоге" in readme
+
+
+def test_docs_describe_password_reveal(app):
+    readme = (APP_DIR / "README.md").read_text(encoding="utf-8")
+    doc = (APP_DIR / "docs" / "UI-GUIDELINES.md").read_text(encoding="utf-8")
+    for contract in ("`POST /api/configs/<name>/reveal`", "preset.reveal"):
+        assert contract in readme, contract
+    for contract in ("«показать»", "не правка"):
+        assert contract in doc, contract
 
 
 def test_design_tokens_defined(app):
@@ -9081,6 +9185,253 @@ def test_p0_api_errors_are_localized(app):
     flash = _ui_fn(html, "flash")
     assert "humanError(" in flash
     assert flash.index("humanError(") < flash.index("textContent")
+
+
+# --- «показать»/«скрыть» пароль в редакторе: поведение togglePw в node ---------
+
+def _pw_ui_script(scenarios: str) -> str:
+    """Каркас node-прогона для togglePw: фейковый DOM, журналы запросов и toast'ов."""
+    return """
+const els = {};
+const document = {activeElement: null, body: {tag: 'BODY'}};
+function el(id) {
+  if (!els[id]) {
+    const e = {
+      value: '', open: true,
+      type: id === 'f_password' ? 'password' : 'text',
+      textContent: id === 'btnPw' ? 'показать' : '',
+      focus() { document.activeElement = e; }};
+    let disabled = false;
+    // как в браузере: выключение элемента в фокусе роняет фокус на <body>
+    Object.defineProperty(e, 'disabled', {
+      get: () => disabled,
+      set: (v) => { disabled = v; if (v && document.activeElement === e) document.activeElement = document.body; }});
+    els[id] = e;
+  }
+  return els[id];
+}
+const $ = (id) => el(id);
+let current = 'home', revealedPw = null, pwReq = 0;
+const log = {posts: [], toasts: [], resp: null};
+const pending = [];   // resolve-функции запросов, запущенных через hang()
+function jpost(url) { log.posts.push(url); return Promise.resolve(log.resp); }
+function hang() {     // запросы «зависают» до вызова pending[n](ответ)
+  pending.length = 0;
+  jpost = (url) => { log.posts.push(url); return new Promise((res) => { pending.push(res); }); };
+}
+function flash(text, ok) { log.toasts.push([text, ok]); }
+function isEditorOpen() { return $('presetDlg').open; }
+""" + _ui_fn(_ui_all(), "setPwShown") + _ui_fn(_ui_all(), "resetPwField") \
+      + _ui_fn(_ui_all(), "togglePw") + _ui_fn(_ui_all(), "formPayload") + """
+const copy = (o) => JSON.parse(JSON.stringify(o));
+const st = () => ({value: $('f_password').value, type: $('f_password').type,
+                   btn: $('btnPw').textContent, disabled: $('btnPw').disabled,
+                   password: formPayload().password});
+""" + scenarios
+
+
+def test_ui_toggle_pw_reveals_stored_password(tmp_path):
+    r = _ui_node(tmp_path, _pw_ui_script("""
+(async () => {
+  const out = {};
+  log.resp = {password: 's3cret'};
+  await togglePw();
+  out.shown = {...st(), posts: copy(log.posts)};
+  resetPwField();                       // новая сессия начинается замаскированной
+  out.resetFromShown = st();
+  log.posts.length = 0;
+  await togglePw();
+  await togglePw();
+  out.hidden = st();
+  log.posts.length = 0;
+  await togglePw();
+  $('f_password').value = 's3cret2';   // пользователь правит показанный пароль
+  await togglePw();
+  out.editedHidden = {...st(), posts: copy(log.posts)};
+  log.posts.length = 0;
+  await togglePw();                     // «показать» на непустом (правленном) поле — без запроса
+  out.reShownEdited = {...st(), posts: copy(log.posts)};
+  resetPwField();
+  current = null;
+  log.posts.length = 0;
+  await togglePw();                     // новый пресет, пустое поле — только переключение вида
+  out.newEmpty = {...st(), posts: copy(log.posts)};
+  await togglePw();
+  $('f_password').value = 'typed';
+  await togglePw();
+  out.newPreset = {...st(), posts: copy(log.posts)};
+  console.log(JSON.stringify(out));
+})();
+"""))
+    # показать: пароль запрошен и виден; показанный пароль — не правка
+    assert r["shown"] == {"value": "s3cret", "type": "text", "btn": "скрыть",
+                          "disabled": False, "password": "",
+                          "posts": ["/api/configs/home/reveal"]}
+    # новая сессия начинается замаскированной: «показано» не переносится между пресетами
+    assert r["resetFromShown"] == {"value": "", "type": "password", "btn": "показать",
+                                   "disabled": False, "password": ""}
+    # скрыть: неподправленный пароль уходит, пустое поле снова «оставить прежний»
+    assert r["hidden"] == {"value": "", "type": "password", "btn": "показать",
+                           "disabled": False, "password": ""}
+    # правленный пароль — уже ввод пользователя: остаётся и уходит в payload
+    assert r["editedHidden"] == {"value": "s3cret2", "type": "password",
+                                 "btn": "показать", "disabled": False,
+                                 "password": "s3cret2",
+                                 "posts": ["/api/configs/home/reveal"]}
+    # «показать» на непустом поле — только переключение вида: правленный пароль не затирается
+    assert r["reShownEdited"] == {"value": "s3cret2", "type": "text", "btn": "скрыть",
+                                  "disabled": False, "password": "s3cret2", "posts": []}
+    # новый пресет с пустым полем — тоже только переключение вида, без запроса
+    assert r["newEmpty"] == {"value": "", "type": "text", "btn": "скрыть",
+                             "disabled": False, "password": "", "posts": []}
+    # новый пресет: запроса нет, переключается только набранное
+    assert r["newPreset"] == {"value": "typed", "type": "text", "btn": "скрыть",
+                              "disabled": False, "password": "typed", "posts": []}
+
+
+def test_ui_toggle_pw_keeps_input_typed_during_the_request(tmp_path):
+    r = _ui_node(tmp_path, _pw_ui_script("""
+(async () => {
+  const out = {};
+  resetPwField(); hang();               // ответ панели задерживается
+  const asking = togglePw();
+  $('f_password').value = 'abc';        // пользователь не стал ждать и набрал свой пароль
+  pending[0]({password: 's3cret'});
+  await asking;
+  out.typed = {...st(), posts: copy(log.posts)};
+  console.log(JSON.stringify(out));
+})();
+"""))
+    # ввод не затирается сохранённым паролем: иначе чип покажет «изменено»,
+    # а «Сохранить» молча оставит прежний пароль
+    assert r["typed"] == {"value": "abc", "type": "password", "btn": "показать",
+                          "disabled": False, "password": "abc",
+                          "posts": ["/api/configs/home/reveal"]}
+
+
+def test_ui_toggle_pw_returns_focus_after_the_request(tmp_path):
+    r = _ui_node(tmp_path, _pw_ui_script("""
+(async () => {
+  const out = {};
+  resetPwField(); hang();
+  $('btnPw').focus();
+  const asking = togglePw();
+  out.droppedWhileBusy = document.activeElement === document.body;
+  pending[0]({password: 's3cret'});
+  await asking;
+  out.backOnButton = document.activeElement === $('btnPw');
+  resetPwField(); hang();
+  const moved = togglePw();
+  $('f_upstream').focus();              // пользователь ушёл с кнопки, пока летел запрос
+  pending[0]({password: 's3cret'});
+  await moved;
+  out.staysWhereUserWent = document.activeElement === $('f_upstream');
+  console.log(JSON.stringify(out));
+})();
+"""))
+    # выключенная на время запроса кнопка роняет фокус на <body>: вернуть его,
+    # если пользователь никуда не ушёл; ушёл — не перехватывать
+    assert r == {"droppedWhileBusy": True, "backOnButton": True, "staysWhereUserWent": True}
+
+
+def test_ui_toggle_pw_new_session_reenables_the_button(tmp_path):
+    r = _ui_node(tmp_path, _pw_ui_script("""
+(async () => {
+  const out = {};
+  resetPwField(); hang();
+  const hung = togglePw();              // запрос прошлой сессии завис
+  resetPwField();                       // редактор уже в новой сессии
+  out.newSession = {disabled: $('btnPw').disabled};
+  pending[0]({password: 'stale'});
+  await hung;
+  out.afterStaleAnswer = {disabled: $('btnPw').disabled, state: st()};
+  resetPwField(); hang();
+  const old = togglePw();
+  resetPwField();
+  const fresh = togglePw();             // в новой сессии летит уже свой запрос
+  pending[0]({password: 'stale'});      // ответ старого не должен включить кнопку
+  await old;
+  out.whileFreshPending = $('btnPw').disabled;
+  if (pending[1]) pending[1]({password: 's3cret'});
+  await fresh;
+  out.answered = {...st(), disabled: $('btnPw').disabled};
+  console.log(JSON.stringify(out));
+})();
+"""))
+    # кнопка выключается на время запроса: новая сессия редактора обязана её вернуть
+    assert r["newSession"] == {"disabled": False}
+    assert r["afterStaleAnswer"] == {"disabled": False, "state": {
+        "value": "", "type": "password", "btn": "показать", "disabled": False, "password": ""}}
+    # ответ чужого запроса не включает кнопку, пока летит запрос новой сессии
+    assert r["whileFreshPending"] is True
+    assert r["answered"] == {"value": "s3cret", "type": "text", "btn": "скрыть",
+                             "disabled": False, "password": ""}
+
+
+def test_ui_toggle_pw_handles_missing_failed_and_stale_reveal(tmp_path):
+    r = _ui_node(tmp_path, _pw_ui_script("""
+(async () => {
+  const out = {};
+  const reset = () => { resetPwField(); log.posts.length = 0; log.toasts.length = 0; };
+  for (const [key, resp] of [['noPassword', {password: null}],
+                             ['emptyPassword', {password: ''}]]) {
+    reset(); log.resp = resp;
+    await togglePw();
+    out[key] = {...st(), posts: copy(log.posts), toasts: copy(log.toasts)};
+  }
+  reset();
+  jpost = () => Promise.reject(new Error('Пресет не найден — обновите список.'));
+  await togglePw();
+  out.failed = {...st(), toasts: copy(log.toasts)};
+  let release;
+  jpost = (url) => { log.posts.push(url); return new Promise((res) => { release = res; }); };
+  // нетерпеливый двойной клик: второй запрос не уходит, ответ пишет форму
+  reset();
+  const first = togglePw(), second = togglePw();
+  out.busy = {disabled: $('btnPw').disabled, posts: copy(log.posts)};
+  release({password: 's3cret'});
+  await Promise.all([first, second]);
+  out.answered = st();
+  // ответ пришёл, когда редактор уже перешёл на другой пресет / «+ Новый»
+  reset();
+  const stale = togglePw();
+  resetPwField();
+  release({password: 'stale'});
+  await stale;
+  out.staleSession = st();
+  // ответ пришёл, когда редактор уже закрыли
+  reset();
+  const closed = togglePw();
+  $('presetDlg').open = false;
+  release({password: 'stale'});
+  await closed;
+  out.staleClosed = st();
+  console.log(JSON.stringify(out));
+})();
+"""))
+    idle = {"value": "", "type": "password", "btn": "показать",
+            "disabled": False, "password": ""}
+    note = "В этом пресете пароль не сохранён"
+    for key in ("noPassword", "emptyPassword"):
+        assert r[key] == {**idle, "posts": ["/api/configs/home/reveal"],
+                          "toasts": [[note, True]]}, key
+    assert r["failed"] == {**idle,
+                           "toasts": [["Пресет не найден — обновите список.", False]]}
+    assert r["busy"] == {"disabled": True, "posts": ["/api/configs/home/reveal"]}
+    assert r["answered"] == {"value": "s3cret", "type": "text", "btn": "скрыть",
+                             "disabled": False, "password": ""}
+    for key in ("staleSession", "staleClosed"):
+        assert r[key] == idle, key
+
+
+def test_editor_sessions_start_with_a_masked_empty_password():
+    html = _ui_all()
+    # перенос «показано» между пресетами: каждая сессия начинается с чистого поля
+    assert "resetPwField()" in _ui_fn(html, "selectPreset")
+    assert "resetPwField()" in _ui_fn(html, "newPreset")
+    # плейсхолдер-точки выглядели как замаскированный пароль в пустом поле
+    assert "••••••••" not in html
+    assert "«показать» запрашивает его у панели" in html
 
 
 def test_p0_preset_row_two_lines_and_menu(app):

@@ -11,6 +11,8 @@ let listenerData = null;          // последний GET /api/listeners дл�
 let listenerBusy = false;
 let lastListenerInfo = '';
 let lastListenerHint = '';
+let revealedPw = null; // пароль, подставленный из ответа reveal и ещё не правленный
+let pwReq = 0;         // токен запроса пароля: устаревший ответ не пишет в форму
 
 const CSRF = {'X-Requested-With': 'naivepanel'}; // мутации без него сервер отбивает 403
 
@@ -1408,7 +1410,7 @@ async function selectPreset(name, fromRoute = false) {
     // так что регэксп-парсинг proxy-URI на клиенте не нужен
     $('f_upstream').value = cfg.upstream || '';
     $('f_username').value = cfg.username || '';
-    $('f_password').value = '';
+    resetPwField();
     $('f_log').value = cfg.log || '';
     $('f_host_resolver_rules').value = cfg['host-resolver-rules'] || '';
     $('f_extra_headers').value = cfg['extra-headers'] || '';
@@ -1435,8 +1437,9 @@ async function newPreset() {
   openEditorDialog();
   syncEditorChrome();
   $('f_name').disabled = false;
-  ['f_name','f_upstream','f_username','f_password','f_log','f_host_resolver_rules','f_extra_headers','f_insecure_concurrency']
+  ['f_name','f_upstream','f_username','f_log','f_host_resolver_rules','f_extra_headers','f_insecure_concurrency']
     .forEach(id => $(id).value = '');
+  resetPwField();
   editorOriginalPayload = null;
   dirty = false;
   setHash(null);
@@ -1666,11 +1669,56 @@ $('dupDlg').addEventListener('close', () => {
   if (!dupDone) focusPresetMenuTrigger(dupSrc);
 });
 
-function togglePw() {
+function setPwShown(show) {
+  $('f_password').type = show ? 'text' : 'password';
+  $('btnPw').textContent = show ? 'скрыть' : 'показать';
+}
+
+// Начало сессии редактора (selectPreset/newPreset): поле как в пустой форме.
+function resetPwField() {
+  pwReq++;                // поздний ответ reveal не должен писать в новую форму
+  revealedPw = null;
+  $('f_password').value = '';
+  setPwShown(false);
+  $('btnPw').disabled = false; // запрос прошлой сессии не держит кнопку выключенной
+}
+
+// «показать»/«скрыть». GET не отдаёт сохранённый пароль (SEC-02), поэтому для
+// пустого поля сохранённого пресета он запрашивается явно — как «Экспорт».
+async function togglePw() {
   const i = $('f_password'), b = $('btnPw');
-  const show = i.type === 'password';
-  i.type = show ? 'text' : 'password';
-  b.textContent = show ? 'скрыть' : 'показать';
+  if (b.disabled) return;  // запрос уже летит: повторный клик не шлёт второй
+  if (i.type === 'text') {
+    // Показанный и не правленный пароль убираем: пустое поле снова значит
+    // «оставить прежний». Правленный — уже ввод пользователя, остаётся.
+    if (revealedPw !== null && i.value === revealedPw) i.value = '';
+    revealedPw = null;
+    setPwShown(false);
+    return;
+  }
+  if (current && !i.value) {
+    const req = ++pwReq;
+    b.disabled = true;
+    try {
+      const d = await jpost('/api/configs/'+encodeURIComponent(current)+'/reveal');
+      // Сессия сменилась, редактор закрыт или пользователь сам успел ввести
+      // пароль — ответ не пишем: ввод затёрся бы, а «Сохранить» оставил бы прежний.
+      if (req !== pwReq || !isEditorOpen() || i.value) return;
+      if (!d.password) { flash('В этом пресете пароль не сохранён', true); return; }
+      revealedPw = d.password;
+      i.value = d.password;
+    } catch (e) { flash(e.message, false); return; }
+    finally {
+      // Чужой сессии ответ кнопку не трогает: её resetPwField уже включил,
+      // а в новой сессии может лететь собственный запрос.
+      if (req === pwReq) {
+        b.disabled = false;
+        // Выключенная кнопка роняет фокус на <body>: возвращаем, если пользователь никуда не ушёл.
+        if (document.activeElement === document.body) b.focus({preventScroll:true});
+      }
+    }
+  }
+  setPwShown(true);
 }
 
 // TCP-пинг upstream с роутера: отличает «прокси лежит» от «сеть недоступна».
@@ -2031,7 +2079,8 @@ function formPayload() {
     name: $('f_name').value.trim(),
     upstream: $('f_upstream').value.trim(),
     username: $('f_username').value,
-    password: $('f_password').value,
+    // Показанный и не правленный пароль — не ввод: пустое значение значит «оставить прежний»
+    password: $('f_password').value === revealedPw ? '' : $('f_password').value,
     log: $('f_log').value.trim(),
     host_resolver_rules: $('f_host_resolver_rules').value.trim(),
     extra_headers: $('f_extra_headers').value,

@@ -407,6 +407,27 @@ def api_configs_duplicate(name: str):
     return jsonify({"name": candidate, "copied_from": name}), 201
 
 
+@app.route("/api/configs/<name>/reveal", methods=["POST"])
+def api_configs_reveal(name: str):
+    """Сохранённый пароль upstream — по явному действию («показать» в редакторе).
+
+    GET конфига пароль не отдаёт (SEC-02): страница редактора и список не
+    несут секретов. Здесь секрет уходит только по действию админа — та же
+    модель, что у экспорта: POST стоит за CSRF-защитой, ответ no-store,
+    действие записывается в аудит.
+    """
+    if not cfg.NAME_RE.match(name):
+        abort(400, description="invalid name")
+    path = cfg.CONF_D / f"{name}.json"
+    if not path.exists():
+        abort(404, description=f"preset {name!r} not found")
+    _, _, password = pres._split_proxy(pres._load_json(path).get("proxy") or "")
+    sec._audit("preset.reveal", name=name)
+    resp = jsonify({"password": password})
+    resp.headers["Cache-Control"] = "no-store"  # ответ содержит секрет
+    return resp
+
+
 @app.route("/api/configs/export")
 def api_configs_export():
     """Все пресеты одним JSON-файлом — бэкап / миграция на другой роутер.
