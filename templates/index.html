@@ -68,7 +68,7 @@
       <div class="actions">
         <button type="button" class="ghost" data-action="listenerBannerSetup"
                 id="btnListenerBannerSetup">Настроить</button>
-        <button type="button" class="ghost" data-action="listenerBannerAck"
+        <button type="button" class="ghost quiet" data-action="listenerBannerAck"
                 id="btnListenerBannerAck">Понятно</button>
       </div>
     </div>
@@ -100,7 +100,8 @@
         <input id="quickUri" placeholder="Строка подключения — https://user:pass@host"
                aria-label="Импорт пресета одной строкой" autocomplete="off" spellcheck="false">
         <button type="button" class="ghost" data-action="quickImport" id="btnQuickUri"
-                title="Разложить URI по полям редактора: имя, upstream, username, пароль (https; http/quic остаются в upstream целиком)">→</button>
+                aria-label="Разобрать строку подключения"
+                title="Разложить URI по полям редактора: имя, upstream, username, пароль (https; http/quic остаются в upstream целиком)"><svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 8h10"/><path d="M9 4.5l3.5 3.5L9 11.5"/></svg></button>
       </div>
     </div>
     <div id="reorderHint" class="reorder-hint" role="status" hidden>Очистите поиск, чтобы менять порядок</div>
@@ -143,7 +144,7 @@
 
   <section class="card view-panel" id="sec-diag" data-view-panel="diagnostics" hidden>
     <div class="view-header"><h2 data-view-title tabindex="-1">Диагностика</h2></div>
-    <div class="actions" style="margin-top:0;margin-bottom:10px" role="group" aria-label="Источник лога">
+    <div class="segmented" role="group" aria-label="Источник лога">
       <button class="ghost iconbtn" id="btnSrcProxy" data-action="logSrc" data-arg="proxy"
               aria-pressed="true" title="naiveproxy.log — вывод прокси">прокси</button>
       <button class="ghost iconbtn" id="btnSrcPanel" data-action="logSrc" data-arg="panel"
@@ -152,7 +153,7 @@
               aria-pressed="false" title="audit.jsonl — журнал действий: кто и что менял в панели">аудит</button>
     </div>
     <pre class="log" id="log" tabindex="0" role="log" aria-label="Лог (последние записи)">…</pre>
-    <div class="actions">
+    <div class="log-actions">
       <button class="ghost" data-action="loadLog">Обновить</button>
       <button class="ghost" id="btnLogFilter" data-action="logFilter" aria-pressed="false">Только ошибки</button>
       <button class="ghost" data-action="logDownload">Скачать</button>
@@ -180,7 +181,7 @@
     </div>
     <div id="rbInfo" style="font-size:12px;color:var(--mut);margin-top:12px">откат: …</div>
     <div class="actions" style="margin-top:8px">
-      <button data-action="rollbackOpen"
+      <button class="ghost danger" data-action="rollbackOpen"
               title="Откат панели или бинарника naive на сохранённую версию — без SSH">Откат версий…</button>
     </div>
     <h2 class="sect">SSH</h2>
@@ -193,15 +194,13 @@
 
   <section class="card view-panel" id="sec-settings" data-view-panel="settings" hidden>
     <div class="view-header"><h2 data-view-title tabindex="-1">Настройки</h2></div>
-    <div class="actions" style="margin-top:10px">
+    <h2 class="sect">Доступ</h2>
+    <div id="listenerInfo" class="svcinfo">локальный вход: …</div>
+    <div class="actions">
+      <button class="ghost solo" data-action="listenersOpen" id="btnListeners"
+              title="Адреса и порты, которые слушает naive. Общие для всех пресетов">Изменить…</button>
       <button class="ghost danger" data-action="pwOpen" id="btnPwChange" hidden
               title="Сменить пароль текущего администратора (без SSH)">Сменить пароль…</button>
-    </div>
-    <h2 class="sect">Локальный вход</h2>
-    <div id="listenerInfo" class="svcinfo">локальный вход: …</div>
-    <div class="actions" style="margin-top:8px">
-      <button class="ghost" data-action="listenersOpen" id="btnListeners"
-              title="Адреса и порты, которые слушает naive. Общие для всех пресетов">Изменить…</button>
     </div>
     <h2 class="sect">Уведомления <span id="ntState" class="ntstate"
         title="Уведомления: настраиваются ниже — токен бота и chat_id, либо webhook в panel.conf (NAIVEPANEL_NOTIFY_URL)">…</span></h2>
@@ -289,11 +288,13 @@
     <button class="ghost danger" id="btnRbBin" data-action="rbBin" hidden
             title="Вернуть предыдущий бинарник naive из бэкапа">Откатить</button>
   </div>
-  <p style="margin:12px 0 4px;font-size:12px;color:var(--mut)">Панель — сохранённые версии:</p>
-  <div id="rbList" style="max-height:220px;overflow:auto"></div>
-  <div class="dlg-actions">
+  <div class="rb-list-head">
+    <p>Панель — сохранённые версии:</p>
     <button class="ghost danger" data-action="rbKeep"
             title="Удалить все бэкапы панели, кроме самого свежего">Оставить только последнюю</button>
+  </div>
+  <div id="rbList" style="max-height:220px;overflow:auto"></div>
+  <div class="dlg-actions">
     <button class="ghost" data-action="rbClose">Закрыть</button>
     <button class="ghost danger" id="btnRbDo" data-action="rbDo" title="Откатить панель на выбранную версию">Откатить</button>
   </div>

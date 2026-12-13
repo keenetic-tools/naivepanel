@@ -144,7 +144,7 @@
                      background:var(--card); color:var(--fg);
                      font-size:var(--fs-13); overflow-wrap:anywhere; }
   .listener-banner p { margin:0 0 var(--sp-2); }
-  .listener-banner .actions { margin-top:0; flex-wrap:wrap; }
+  .listener-banner .actions { display:flex; align-items:center; margin-top:0; flex-wrap:wrap; gap:8px; }
   .panel-section { margin-top:var(--sp-6); padding-top:var(--sp-5); border-top:1px solid var(--border); }
   .status-check { display:grid; grid-template-columns:auto minmax(0,1fr);
                   align-items:center; gap:var(--sp-3) var(--sp-4); }
@@ -260,6 +260,13 @@
   button.ghost.danger { background:transparent; color:var(--err); border-color:var(--err); }
   button.ghost.danger:hover:not(:disabled) { filter:none; box-shadow:none;
                                              border-color:var(--err); background:var(--err-tint); }
+  /* «Понятно» — подтверждение, а не второе действие баннера: тихая
+     текстовая кнопка; «Настроить»/«Исправить» остаётся единственной рамкой. */
+  button.ghost.quiet { background:none; border:0; color:var(--mut); padding:7px 8px;
+                       text-decoration:underline; text-underline-offset:2px;
+                       box-shadow:none; font-weight:500; }
+  button.ghost.quiet:hover:not(:disabled) { color:var(--fg); background:none;
+                                            border:0; filter:none; }
   button:disabled { opacity:.5; cursor:not-allowed; }
   .iconbtn { padding:4px 9px; border-radius:var(--r-s); }
   /* inline-SVG icon set (UX-06, docs/UI-GUIDELINES.md): stroke наследует
@@ -268,10 +275,11 @@
   a.btn { display:inline-block; padding:7px 13px; border-radius:8px; text-decoration:none;
           font:inherit; font-weight:600; }
   a.btn:hover { border-color:var(--acc); background:var(--hov); }
-  /* фокус-кольцо — и у заголовка представления: он получает фокус при смене раздела */
+  /* фокус-кольцо — у интерактивных элементов и у заголовка представления:
+     он получает фокус при смене раздела. Заголовки диалогов (редактор,
+     локальный вход) фокус получают программно, но рамки не рисуют. */
   button:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus-visible,
-  a:focus-visible, pre.log:focus-visible, [data-view-title]:focus-visible,
-  #editorTitle:focus-visible {
+  a:focus-visible, pre.log:focus-visible, [data-view-title]:focus-visible {
     outline:var(--focus-ring); outline-offset:1px; }
   label { display:block; font-size:12px; color:var(--mut); margin-top:12px; }
   input,textarea { width:100%; padding:var(--sp-2) 11px; background:var(--input-bg); color:var(--fg);
@@ -303,6 +311,15 @@
   .svcbtns { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:var(--sp-5); }
   .svcbtns > #btnStart, .svcbtns > #btnPac { grid-column:1 / -1; }
   .secondary-actions { max-width:560px; }
+  /* Источники лога — один переключатель, не «пара + хвост»: на телефоне
+     три равные колонки, на десктопе — по ширине текста. */
+  .segmented { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin:0 0 10px; }
+  /* Тулбар лога: на телефоне 2×2, на десктопе — одна строка. */
+  .log-actions { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:14px; }
+  @media (min-width:801px) {
+    .segmented, .log-actions { display:flex; flex-wrap:wrap; }
+    .segmented > button, .log-actions > button { flex:none; }
+  }
   pre.log { background:var(--log-bg); color:var(--log-fg); padding:var(--sp-3); border:1px solid var(--border);
             border-radius:var(--r-m); box-shadow:inset 0 1px 4px rgba(0,0,0,.12);
             max-height:260px; overflow:auto; font:12px/1.55 ui-monospace,Menlo,monospace;
@@ -371,11 +388,11 @@
                                max-height:calc(100dvh - 34px); }
   #listenerDlg .edlg-head { display:flex; align-items:center; gap:var(--sp-2); }
   #listenerDlg .dlg-actions { margin-top:0; }
-  /* Заголовок получает фокус программно при открытии (скринридер зачитывает
-     диалог). Рамка тут не информирует — диалог уже модальный, — а Safari
-     рисует свою и после открытия мышью. Первому контролу по Tab кольцо
-     достанется от button:focus-visible. */
-  #listenerTitle:focus { outline:none; }
+  /* Заголовки диалогов получают фокус программно при открытии (скринридер
+     зачитывает диалог). Рамка тут не информирует — диалог уже модальный, — а
+     браузеры рисуют свою и после открытия мышью. Первому контролу по Tab
+     кольцо достанется от button:focus-visible. */
+  #editorTitle:focus, #listenerTitle:focus { outline:none; }
   /* .hint в этом диалоге — пояснение, а не основной текст. Глобального
      правила для класса нет: в tg/pw-диалогах тот же класс размечает строку
      статуса. */
@@ -409,6 +426,11 @@
   .pmenu { display:flex; flex-direction:column; gap:8px; margin-top:14px; }
   .pmenu button { width:100%; text-align:left; }
   .dlg-actions { display:flex; flex-wrap:wrap; gap:8px; justify-content:flex-end; margin-top:16px; }
+  /* Действие над списком бэкапов — в его шапке, не в футере диалога:
+     три длинные кнопки переносились 2+1 и путали порядок. */
+  .rb-list-head { display:flex; align-items:center; justify-content:space-between;
+                  gap:8px; margin:12px 0 4px; flex-wrap:wrap; }
+  .rb-list-head p { margin:0; font-size:12px; color:var(--mut); }
   /* строка статуса формы в диалоге (дублирование): ошибка — красным; высота
      зарезервирована, чтобы кнопки не прыгали при появлении текста */
   .dlg-msg { min-height:16px; margin:8px 0 0; font-size:12px; color:var(--mut); }

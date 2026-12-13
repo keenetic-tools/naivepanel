@@ -2336,6 +2336,29 @@ def test_sidebar_and_mobile_navigation_breakpoints(app):
     assert "scroll-behavior:smooth" in css
 
 
+def test_ui_nav_reveals_active_tab_without_page_scroll(app, tmp_path):
+    html = _ui_html()
+    fn = _ui_fn(html, "revealNavLink")
+    assert "scrollLeft" in fn and "getBoundingClientRect" in fn
+    script = """
+const nav = {clientWidth: 375, scrollWidth: 500, scrollLeft: 0,
+  getBoundingClientRect: () => ({left: 0, right: 375})};
+const $ = () => nav;
+""" + fn + """
+const link = {getBoundingClientRect: () => ({left: 330, right: 430})};
+revealNavLink(link);
+const right = nav.scrollLeft;
+nav.scrollLeft = 0;
+revealNavLink({getBoundingClientRect: () => ({left: 10, right: 90})});
+const fits = nav.scrollLeft;
+console.log(JSON.stringify({right, fits}));
+"""
+    data = _ui_node(tmp_path, script)
+    assert data == {"right": 63, "fits": 0}
+    nav = _ui_fn(html, "navigate")
+    assert "aria-current" in nav and "revealNavLink(link)" in nav
+
+
 def test_five_view_panels_and_nav_exist(app):
     html = _ui_html()
     views = ("overview", "presets", "diagnostics", "system", "settings")
@@ -2597,6 +2620,17 @@ def test_ui_upstream_hint_accepts_credential_urls(app):
             in html)
 
 
+def test_ui_quick_import_button_is_labelled_icon(app):
+    html = UI_HTML.read_text(encoding="utf-8")
+    m = re.search(
+        r'<button\b[^>]*data-action="quickImport"[^>]*>([\s\S]*?)</button>', html)
+    assert m, "кнопка быстрого импорта не найдена"
+    tag = m.group(0)
+    assert 'aria-label="Разобрать строку подключения"' in tag
+    assert "→" not in tag
+    assert "<svg" in m.group(1) and 'aria-hidden="true"' in m.group(1)
+
+
 def test_ui_has_single_light_palette_definition(app):
     html = _ui_all()
     assert html.count("--bg:#f4f5f7") == 1
@@ -2659,7 +2693,11 @@ def test_preset_dialog_sizing_contract(app):
         assert cls in css, cls
     assert re.search(r"@media \(max-width:800px\)[\s\S]*?#presetDlg \{[^}]*100dvh", css)
     assert re.search(r"#presetDlg #editor \{ height:100dvh; max-height:100dvh; \}", css)
-    assert "#editorTitle:focus-visible" in css
+    assert "[data-view-title]:focus-visible" in css
+    assert "#editorTitle:focus-visible" not in css, \
+        "фокус заголовка редактора не должен рисовать рамку"
+    assert "#editorTitle:focus, #listenerTitle:focus { outline:none; }" in css, \
+        "нативная рамка фокуса заголовков диалогов должна быть подавлена"
     assert re.search(r"#editorTitleText \{[^}]*min-width:0[^}]*"
                      r"text-overflow:ellipsis", css)
     assert re.search(r"#editorState \{[^}]*flex:none", css)
@@ -2997,7 +3035,7 @@ def test_activate_missing_listen_409_points_to_settings(client, app, monkeypatch
     r = client.post("/api/configs/home/activate", headers=CSRF)
     assert r.status_code == 409
     desc = r.get_json()["description"]  # JSON идёт с \u-экранированием
-    assert "10.8.0.1" in desc and "Настройки → Локальный вход" in desc
+    assert "10.8.0.1" in desc and "Настройки → Доступ" in desc
 
 
 def test_put_listeners_rejects_invalid_scheme_and_bool_port(client, app):
@@ -5321,6 +5359,26 @@ def test_ui_has_password_change_controls(app):
     assert 'minlength="8"' not in html
 
 
+def test_ui_password_opener_lives_in_access_section(app):
+    html = _ui_html()
+    settings = html.split('id="sec-settings"', 1)[1].split('</section>', 1)[0]
+    assert '<h2 class="sect">Доступ</h2>' in settings
+    access = settings.split('<h2 class="sect">Доступ</h2>', 1)[1]
+    access = access.split('<h2 class="sect">Уведомления</h2>', 1)[0]
+    assert 'id="btnListeners"' in access and 'id="btnPwChange"' in access
+    assert access.index('id="btnListeners"') < access.index('id="btnPwChange"')
+    group = access.split('id="btnListeners"', 1)[1].split('</div>', 1)[0]
+    assert 'id="btnPwChange"' in group, "пароль должен делить .actions с «Изменить…»"
+    tag = access.split('id="btnListeners"', 1)[0].rsplit('<button', 1)[-1]
+    assert 'class="ghost solo"' in tag, "без auth «Изменить…» занимает строку целиком"
+
+
+def test_ui_access_solo_tracks_password_visibility(app):
+    fn = _ui_fn(_ui_html(), "renderStatus")
+    assert "$('btnPwChange').hidden = !st.auth.enabled" in fn
+    assert "$('btnListeners').classList.toggle('solo'" in fn
+
+
 # --- E2E-проверка: реальный запрос через listen-прокси --------------------------
 
 import socket
@@ -5922,7 +5980,7 @@ def test_failover_listen_missing_notified_and_audited(client, app, env, monkeypa
         {"event": "listen-missing", "active": "home", "missing": ["10.8.0.1"]})
     app.mon._report_failover_event({"event": "listen-restored", "active": "home"})
     assert [e for e, _ in sent] == ["failover_listen_missing", "failover_listen_restored"]
-    assert "10.8.0.1" in sent[0][1] and "Настройки → Локальный вход" in sent[0][1]
+    assert "10.8.0.1" in sent[0][1] and "Настройки → Доступ" in sent[0][1]
     entry = next(e for e in _audit_lines(env) if e["event"] == "failover.listen_missing")
     assert entry["actor"] == "monitor" and entry["name"] == "home"
 
@@ -9130,12 +9188,24 @@ def test_ui_actions_button_grid(app):
         "Отключить должен стоять перед Отправить тест (пара с Сохранить)"
 
 
+def test_ui_diagnostics_controls_use_compact_groups(app):
+    html = _ui_html()
+    diag = html.split('id="sec-diag"', 1)[1].split('</section>', 1)[0]
+    assert '<div class="segmented" role="group" aria-label="Источник лога">' in diag
+    assert '<div class="log-actions">' in diag
+    assert 'class="actions"' not in diag
+    css = UI_CSS.read_text(encoding="utf-8")
+    assert ".segmented { display:grid; grid-template-columns:repeat(3,1fr)" in css
+    assert ".log-actions { display:grid; grid-template-columns:1fr 1fr" in css
+    assert ".segmented, .log-actions { display:flex; flex-wrap:wrap; }" in css
+
+
 def test_ui_serious_buttons_outlined_danger(app):
     """Три веса подсветки действий: сплошной danger — необратимое (Удалить
     пресет, Отключить TG) и «Стоп»; акцент без класса — системные рестарт-потоки
-    (Перезапуск, «Перезапустить SSH», «Откат версий…»); контурный
-    ghost danger — серьёзное, но обратимое, внутри диалогов (оба «Откатить»,
-    «Оставить только последнюю», «Сменить» пароль)."""
+    (Перезапуск, «Перезапустить SSH»); контурный ghost danger — серьёзное, но
+    обратимое, включая «Откат версий…», оба «Откатить», «Оставить только
+    последнюю» и «Сменить» пароль."""
     html = _ui_html()
     css = html.split("</style>", 1)[0]
     assert "button.ghost.danger { background:transparent; color:var(--err); " in css, \
@@ -9156,15 +9226,14 @@ def test_ui_serious_buttons_outlined_danger(app):
     # Рестарт прокси на спокойном обзоре — secondary, не второй accent.
     assert 'class="ghost"' in button_tag('id="btnRestart"')
     # акцент (как «Сохранить»): системные рестарт-потоки, без класса вовсе
-    for key in ('data-action="panelRestart"', 'data-action="rollbackOpen"',
-                'data-action="sshRestart"'):
+    for key in ('data-action="panelRestart"', 'data-action="sshRestart"'):
         tag = button_tag(key)
         assert "class=" not in tag, \
             f"{key} должен быть акцентной кнопкой без класса"
-    # контурный ghost danger: серьёзное, но обратимое, внутри диалогов
-    # и у открывашки смены пароля (в тон своему «Сменить»)
+    # контурный ghost danger: серьёзное, но обратимое, внутри диалогов,
+    # у открывашки отката и у открывашки смены пароля (в тон своему «Сменить»)
     for key in ('id="btnRbDo"', 'id="btnRbBin"', 'data-action="rbKeep"',
-                'id="btnPwSave"', 'id="btnPwChange"'):
+                'data-action="rollbackOpen"', 'id="btnPwSave"', 'id="btnPwChange"'):
         tag = button_tag(key)
         assert 'class="ghost danger"' in tag, f"{key} без подсветки ghost danger"
     # контраст контурного danger на карточке/диалоге — WCAG AA (обе темы)
@@ -9173,6 +9242,19 @@ def test_ui_serious_buttons_outlined_danger(app):
         err = re.search(r"--err:#([0-9a-fA-F]{6})", theme).group(1)
         card = re.search(r"--card:#([0-9a-fA-F]{6})", theme).group(1)
         assert _wcag_contrast(err, card) >= 4.5, f"err на card: {err}/{card}"
+
+
+def test_ui_rollback_footer_keeps_actions_together(app):
+    html = _ui_html()
+    dlg = html.split('id="rbDlg"', 1)[1].split('</dialog>', 1)[0]
+    head = dlg.split('id="rbList"', 1)[0]
+    assert 'class="rb-list-head"' in head
+    assert 'data-action="rbKeep"' in head
+    footer = dlg.split('<div class="dlg-actions">', 1)[1]
+    assert 'data-action="rbKeep"' not in footer
+    assert footer.index('data-action="rbClose"') < footer.index('id="btnRbDo"')
+    css = _ui_all().split("</style>", 1)[0]
+    assert ".rb-list-head { display:flex" in css
 
 
 def test_ui_logout_button(app):
@@ -9700,6 +9782,15 @@ def test_ui_has_listener_migration_banner(app):
         assert marker in html, marker
 
 
+def test_ui_listener_banner_ack_is_quiet(app):
+    html = _ui_html()
+    tag = html.split('id="btnListenerBannerAck"', 1)[0].rsplit("<button", 1)[-1]
+    assert 'class="ghost quiet"' in tag
+    css = UI_CSS.read_text(encoding="utf-8")
+    assert ".listener-banner .actions { display:flex" in css
+    assert "button.ghost.quiet" in css
+
+
 def test_ui_listener_banner_warns_missing_address(app, tmp_path):
     """Тот же баннер на «Обзоре» и для пропавшего адреса: пока адреса нет,
     это важнее миграционного уведомления (с ним naive не запустится);
@@ -9817,6 +9908,48 @@ def test_p0_service_buttons_state(app):
     assert "init_present" in fn
     assert "svcBusy" in fn and "e2eBusy" in fn
     assert "focused.hidden" in fn, "фокус не должен теряться при скрытии кнопки"
+    assert "classList.toggle('ghost'" in fn
+    assert "!running" in fn
+    assert "focused.disabled" in fn
+
+
+def test_ui_overview_primary_follows_service_state(app, tmp_path):
+    html = _ui_html()
+    script = """
+const els = {};
+function mk(id) {
+  return els[id] = {id, hidden:false, disabled:false, title:'', focused:false,
+    focus(){ this.focused = true; },
+    classList:{toggle(name, on){ this[name] = !!on; }},
+    matches(sel){ return this.id === 'btnE2e' && sel.includes('#btnE2e'); }};
+}
+['btnStart','btnStop','btnRestart','btnE2e'].forEach(mk);
+const $ = id => els[id];
+let svcKey = '', svcBusy = false, e2eBusy = false, offline = false;
+const document = {activeElement: null};
+""" + _ui_fn(html, "renderServiceButtons") + """
+const out = [];
+renderServiceButtons({current:'p', active:false, init_present:true}, true);
+out.push({state:'stopped', startGhost:els.btnStart.classList.ghost,
+          startHidden:els.btnStart.hidden, e2eGhost:els.btnE2e.classList.ghost,
+          e2eDisabled:els.btnE2e.disabled});
+document.activeElement = els.btnE2e;
+els.btnStart.focused = false;
+renderServiceButtons({current:'p', active:false, init_present:true}, true);
+out.push({state:'focus', moved:els.btnStart.focused});
+renderServiceButtons({current:'p', active:true, init_present:true}, true);
+out.push({state:'running', startGhost:els.btnStart.classList.ghost,
+          startHidden:els.btnStart.hidden, e2eGhost:els.btnE2e.classList.ghost,
+          e2eDisabled:els.btnE2e.disabled});
+console.log(JSON.stringify(out));
+"""
+    stopped, focus, running = _ui_node(tmp_path, script)
+    assert stopped == {"state": "stopped", "startGhost": False, "startHidden": False,
+                       "e2eGhost": True, "e2eDisabled": True}
+    assert focus == {"state": "focus", "moved": True}, \
+        "фокус с выключенного E2E должен уходить на «Запуск»"
+    assert running == {"state": "running", "startGhost": True, "startHidden": True,
+                       "e2eGhost": False, "e2eDisabled": False}
 
 
 def test_p0_ssh_restart_control(app):

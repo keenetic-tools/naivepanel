@@ -219,6 +219,17 @@ function scrollTopInstant() {
   catch (e) { window.scrollTo(0, 0); }
 }
 
+// Узкая лента навигации: активная вкладка должна быть видна целиком.
+// Двигаем только scrollLeft самой ленты — вертикальный скролл страницы не трогаем.
+function revealNavLink(link) {
+  const nav = $('secNav');
+  if (!nav || !link || nav.scrollWidth <= nav.clientWidth) return;
+  const lr = link.getBoundingClientRect();
+  const nr = nav.getBoundingClientRect();
+  if (lr.left < nr.left) nav.scrollLeft -= nr.left - lr.left + 8;
+  else if (lr.right > nr.right) nav.scrollLeft += lr.right - nr.right + 8;
+}
+
 // focus — у пользовательской навигации и back/forward (queueSyncRoute): фокус
 // получает заголовок представления. При начальной загрузке фокус и scroll не трогаем.
 async function navigate(view, {focus = true, closeEditor = false, preserveHash = false} = {}) {
@@ -243,8 +254,10 @@ async function navigate(view, {focus = true, closeEditor = false, preserveHash =
     panel.hidden = panel.dataset.viewPanel !== view;
   });
   document.querySelectorAll('#secNav a[data-view]').forEach(link => {
-    if (link.dataset.view === view) link.setAttribute('aria-current', 'page');
-    else link.removeAttribute('aria-current');
+    if (link.dataset.view === view) {
+      link.setAttribute('aria-current', 'page');
+      revealNavLink(link);
+    } else link.removeAttribute('aria-current');
   });
   if (!preserveHash) {
     acceptedHash = '#' + view;
@@ -536,11 +549,16 @@ function renderServiceButtons(st, force) {
   if (!force && key === svcKey) return;
   svcKey = key;
 
-  // Если фокус стоял на кнопке, которую сейчас скроем (Start после старта,
-  // Stop после остановки), уводим его на следующее доступное действие, а не
-  // на body.
+  // stopped: главное действие — «Запуск»; running: главное — E2E.
+  // (Start при running скрыт, но класс снимаем — на случай возврата.)
+  $('btnStart').classList.toggle('ghost', running);
+  $('btnE2e').classList.toggle('ghost', !running);
+
+  // Если фокус стоял на кнопке, которую сейчас скроем или выключим (Start
+  // после старта, Stop после остановки, E2E после остановки сервиса), уводим
+  // его на следующее доступное действие, а не на body.
   const focused = document.activeElement;
-  const keepFocus = !!(focused && focused.matches('[data-action="svc"]'));
+  const keepFocus = !!(focused && focused.matches('[data-action="svc"], #btnE2e'));
 
   // Кнопки не «мертвые»: в каждом состоянии видно только применимое действие.
   // offline входит в disabled: пока баннер висит, in-flight svc/e2e finally
@@ -551,9 +569,9 @@ function renderServiceButtons(st, force) {
   $('btnStart').disabled = !init || svcBusy || offline;
   $('btnStop').disabled = !init || svcBusy || offline;
   $('btnRestart').disabled = !init || svcBusy || offline;
-  $('btnE2e').disabled = !has || e2eBusy || offline;
+  $('btnE2e').disabled = !has || e2eBusy || offline || !running;
 
-  if (keepFocus && focused.hidden) {
+  if (keepFocus && (focused.hidden || focused.disabled)) {
     const next = [$('btnStop'), $('btnRestart'), $('btnStart'), $('btnE2e')]
       .find(b => b && !b.hidden && !b.disabled);
     if (next) next.focus();
@@ -843,6 +861,9 @@ function renderStatus(st) {
   }
   if (st.auth) {
     $('btnPwChange').hidden = !st.auth.enabled;
+    // Без смены пароля «Изменить…» — единственное действие секции и
+    // должно занимать строку целиком, а не половину с пустой клеткой.
+    $('btnListeners').classList.toggle('solo', $('btnPwChange').hidden);
     // «Выйти» осмысленен только при включённом auth
     $('btnLogout').hidden = !st.auth.enabled;
   }
