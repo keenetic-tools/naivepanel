@@ -136,6 +136,15 @@
   .active-route > span { color:var(--mut); font-size:var(--fs-12); }
   #activePreset { max-width:100%; font-size:var(--fs-18); overflow-wrap:anywhere; }
   #activeHost { max-width:100%; font-family:var(--font-mono); overflow-wrap:anywhere; }
+  .status-main { min-width:0; }
+  /* «Остановлен»: причина (если панель её знает) и путь к журналу */
+  .status-note { margin:var(--sp-2) 0 0; font-size:var(--fs-13); color:var(--mut); }
+  .status-note a, #e2eLogLink { color:var(--fg); text-underline-offset:2px; }
+  .status-note a:hover, #e2eLogLink:hover { color:var(--acc); }
+  /* активный пресет на «Обзоре» — ссылка в редактор; без href это обычный текст */
+  #activePreset[href] { color:var(--fg); font-weight:650; text-decoration:underline;
+                        text-decoration-color:var(--border-sel); text-underline-offset:3px; }
+  #activePreset[href]:hover { color:var(--acc); }
   /* активный пресет вне включённой цепочки: предупреждение-ссылка в «Пресеты» */
   .route-warn { margin-top:var(--sp-1); color:var(--warn); font-size:var(--fs-13); font-weight:600;
                 text-decoration:underline; text-underline-offset:2px; overflow-wrap:anywhere; }
@@ -320,12 +329,33 @@
     .segmented, .log-actions { display:flex; flex-wrap:wrap; }
     .segmented > button, .log-actions > button { flex:none; }
   }
+  /* ≥801px кнопочные группы — ряд по ширине текста: полоса 990×29 не показывает,
+     что главное, а 2–4 зелёные на экране — ни одна. Сетка 1fr 1fr с нечётным
+     хвостом остаётся телефончей (≤800px). */
+  @media (min-width:801px) {
+    .actions, .svcbtns { display:flex; flex-wrap:wrap; }
+  }
+  /* Строка раздела: статус слева, его действия справа (DOM-порядок = видимый);
+     на телефоне — столбиком, действия во всю ширину. */
+  .sect-row { display:flex; align-items:center; justify-content:space-between; gap:var(--sp-4); margin-top:var(--sp-2); }
+  .sect-row > :first-child { min-width:0; }
+  .sect-row .actions { margin-top:0; flex:none; }
+  /* «Доступ»: статус — текст, а не сетка метрик (1fr 1fr резала строку пополам) */
+  #listenerInfo { display:block; margin-bottom:0; }
+  /* Редактор на десктопе: необратимое действие — у правого края, отдельно
+     от «Сохранить»/«Сделать активным». */
+  @media (min-width:801px) {
+    .edlg-foot .actions > #btnDelete { margin-left:auto; }
+  }
   pre.log { background:var(--log-bg); color:var(--log-fg); padding:var(--sp-3); border:1px solid var(--border);
             border-radius:var(--r-m); box-shadow:inset 0 1px 4px rgba(0,0,0,.12);
             max-height:260px; overflow:auto; font:12px/1.55 ui-monospace,Menlo,monospace;
             white-space:pre-wrap; font-variant-numeric:tabular-nums; }
   pre.log .lvl-err { color:var(--err); }
   pre.log .lvl-warn { color:var(--warn); }
+  /* «Диагностика» существует ради журнала: окно занимает свободную высоту
+     экрана, а не 260px (29 % на 1440×900). Короткий лог остаётся коротким. */
+  #log { max-height:max(260px, calc(100dvh - var(--hdr-h) - var(--nav-h) - 230px)); }
   #toasts { position:fixed; right:var(--sp-4); bottom:var(--sp-4); display:flex; flex-direction:column; gap:var(--sp-2);
             z-index:var(--z-toast); max-width:min(420px, calc(100vw - 32px)); }
   .toast { padding:10px 13px; border-radius:var(--r-m); font-size:var(--fs-13); cursor:pointer; white-space:pre-line;
@@ -397,6 +427,8 @@
      правила для класса нет: в tg/pw-диалогах тот же класс размечает строку
      статуса. */
   #listenerDlg .hint, #listenerHint { color:var(--mut); font-size:var(--fs-12); }
+  /* подсказка локального входа в редакторе — текст и «изменить…» в одну строку */
+  #listenerHint { display:flex; flex-wrap:wrap; align-items:center; gap:0 var(--sp-2); }
   .listener-row { display:flex; align-items:center; gap:var(--sp-2);
                   padding:var(--sp-2); margin-top:6px; border:1px solid var(--border);
                   border-radius:var(--r-s); flex-wrap:wrap; }
@@ -475,7 +507,25 @@
               color:var(--mut); }
   #secNav a:hover { color:var(--fg); background:var(--hov); }
   #secNav a[aria-current="page"] { color:var(--acc); background:var(--acc-tint); }
+  /* бейдж раздела: на десктопе — подпись, на телефоне — только точка; текст
+     доступного имени всегда лежит в .sr-only. Предупреждение — контуром на
+     фоне карточки (на --mut-tint в светлой теме текст давал 4.42:1). */
+  .nav-flag { display:inline-flex; align-items:center; margin-left:6px; padding:1px 7px;
+              border:1px solid transparent; border-radius:999px; white-space:nowrap;
+              font-size:var(--fs-12); font-weight:600; line-height:1.5;
+              background:var(--badge-bg); color:var(--acc); }
+  .nav-flag.warn { background:transparent; border-color:var(--status-warn); color:var(--status-warn); }
+  .nav-flag-dot { display:none; width:6px; height:6px; border-radius:50%; background:currentColor; }
+  /* состояние прокси видно из любого раздела: строка внизу sidebar */
+  .nav-status { display:flex; align-items:center; margin:var(--sp-5) 0 0; padding-top:var(--sp-5);
+                border-top:1px solid var(--border); font-size:var(--fs-13); color:var(--mut); }
+  /* длинное имя пресета в строке состояния не раздувает sidebar 216px */
+  .nav-status-txt { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   section[id] { scroll-margin-top:64px; }
+  /* skip-link: скрыт до фокуса; кнопка, а не якорь — hash уходил бы в роутер */
+  .skip { position:fixed; top:var(--sp-2); left:var(--sp-2); z-index:calc(var(--z-toast) + 1);
+          transform:translateY(-200%); }
+  .skip:focus { transform:none; }
   /* чип состояния редактора: активен / изменено / сохранено (UX-04) */
   .edstate { font-size:var(--fs-12); font-weight:400; color:var(--mut);
              border:1px solid var(--border); border-radius:999px;
@@ -487,12 +537,15 @@
      базовых input/button правил — cascade. */
   @media (max-width:800px) {
     input, textarea, select { font-size:16px; }
+    #log { max-height:max(260px, calc(100dvh - var(--hdr-h) - var(--nav-h) - 290px)); }
     button { min-height:44px; }
     .iconbtn { min-height:44px; min-width:44px; }
     /* ⋯ — единственная цель строки, поэтому строго 44×44; сама строка
        остаётся ≤72px: 9 + 21 + 18 + 2 + 9 + рамка */
     ul.presets .kebab { width:44px; height:44px; min-width:44px; min-height:44px; margin-right:0; }
-    ul.presets .reorder-btn { width:44px; height:44px; min-width:44px; min-height:44px; }
+    /* стрелки ↑↓ съедали 30 % строки (92 из 307px): host обрезался. Порядок на
+       телефоне меняется из меню ⋯ («Выше»/«Ниже в цепочке»); стрелки и DnD — десктоп */
+    ul.presets .reorder { display:none; }
     ul.presets .badge-full { display:none; }
     ul.presets .badge-short { display:inline; }
     /* кликабельные подписи-чекбоксы: строка целиком — цель, но и высоту
@@ -511,12 +564,16 @@
     #secNav .nav-brand { display:flex; align-items:center; gap:10px; margin:0 8px var(--sp-6);
                          font-size:var(--fs-16); font-weight:700; }
     #secNav a { border-radius:var(--r-s); }
+    .nav-status { margin-top:auto; }
   }
   /* sticky-навигация под шапкой на планшете и телефоне. */
   @media (max-width:1023px) {
     :root { --nav-h:53px; }
     #secNav { position:sticky; top:var(--hdr-h); z-index:var(--z-nav);
               backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(8px); }
+    /* лента делит ширину поровну: на планшете это ровная панель вкладок */
+    #secNav a { flex:1 1 0; min-width:min-content; justify-content:center; }
+    .nav-status { display:none; }
     section[id], h2[id^="sec-"] { scroll-margin-top:calc(var(--hdr-h) + var(--nav-h) + 8px); }
   }
   @media (max-width:800px) {
@@ -528,10 +585,24 @@
     .status-check { grid-template-columns:1fr; }
     .status-check .spark { grid-column:auto; }
     .secondary-actions { max-width:none; }
+    /* все пять разделов видны разом: при 375px помещается 359px текста */
+    #secNav { padding:var(--sp-1) var(--sp-2); gap:0; }
+    #secNav a { padding:8px var(--sp-1); font-size:var(--fs-12); border-radius:var(--r-s); }
     #secNav a { min-height:44px; }
+    /* бейдж раздела — только точка: цвет остаётся, подпись уходит в .sr-only */
+    .nav-flag { margin-left:5px; padding:0; background:none; border:0; }
+    .nav-flag-txt { display:none; }
+    .nav-flag-dot { display:inline-block; }
+    .sect-row { display:block; }
+    .sect-row .actions { grid-template-columns:1fr; margin-top:var(--sp-2); }
     #btnCloseEditor { min-width:44px; }
     #btnListenerCancel { min-width:44px; }
     #btnQuickUri { min-width:44px; }
+    /* ссылки-действия в заметке и у результата проверки — цель пальца 44px */
+    .status-note a, #e2eLogLink { display:inline-flex; align-items:center; min-height:44px; }
+    #activePreset[href] { display:inline-flex; align-items:center; min-height:44px; }
+    /* «Удалить» — компактная кнопка слева, не красная полоса под большим пальцем */
+    .edlg-foot .actions > #btnDelete { justify-self:start; }
     input:not([type="checkbox"]):not([type="radio"]), textarea, select { min-height:44px; }
   }
   /* Баннер сломанного рантайма: панель работает, но не переживёт рестарт

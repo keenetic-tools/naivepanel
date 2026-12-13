@@ -439,6 +439,8 @@ let retrying = false;
 let lastStatusHtml = '';
 let lastSvcHtml = '';
 let lastSysHtml = '';
+let lastNavStatusHtml = ''; // строка состояния в sidebar — innerHTML только при изменении
+let lastStatusNoteHtml = ''; // заметка «Остановлен» — то же
 let svcKey = '';
 let svcBusy = false; // идёт POST /api/service — не перерисовывать кнопки включёнными
 let e2eBusy = false; // идёт POST /api/e2e
@@ -468,6 +470,7 @@ function setOffline(on) {
   offline = on;
   $('connBanner').hidden = !on;
   document.body.classList.toggle('has-conn-banner', on);
+  $('statusNote').hidden = on || !lastStatusNoteHtml;
   if (on) {
     const at = lastOkAt
       ? new Date(lastOkAt).toLocaleTimeString('ru-RU', {hour:'2-digit', minute:'2-digit'})
@@ -481,6 +484,7 @@ function setOffline(on) {
     renderSsh(lastStatus || {});
     syncBannerHeight();
   }
+  renderNavFlags();
 }
 
 function noteOk() {
@@ -620,9 +624,11 @@ function renderListeners(st) {
   }
   const hintEl = $('listenerHint');
   if (hintEl) {
-    const hint = 'Локальный вход общий: ' + text + ' (изменить в «Настройках»)';
+    const hint = 'Локальный вход общий: ' + text;
     if (hint !== lastListenerHint) {
-      hintEl.textContent = hint;
+      // «изменить…» — кнопка рядом (#btnListenerEdit): диалог локального входа
+      // открывается поверх редактора, несохранённые правки не теряются
+      $('listenerHintText').textContent = hint;
       lastListenerHint = hint;
     }
   }
@@ -833,6 +839,54 @@ function dropMissingListeners() {
   $('btnListenerDropMissing').hidden = true;
 }
 
+// Бейдж раздела: короткая подпись видна на десктопе (sidebar всего 216px),
+// полная уходит в title и .sr-only — она и есть добавка к доступному имени
+// ссылки (на телефоне видна только точка). null — снять бейдж.
+function navFlag(id, short, full) {
+  const el = $(id);
+  if (!el) return;
+  el.hidden = !short;
+  if (!short) return;
+  el.title = full;
+  el.querySelector('.nav-flag-txt').textContent = short;
+  el.querySelector('.sr-only').textContent = ' — ' + full;
+}
+
+// Разделы знают о проблемах, а состояние прокси видно из любого раздела.
+function renderNavFlags() {
+  const st = lastStatus || {};
+  const update = (upd && upd.available)
+    || (nv && nv.latest && (nv.available || !(nv.tag || nv.version)));
+  navFlag('navFlagSystem', update ? 'обновления' : null, 'есть обновления');
+  const f = st.failover || {};
+  const chain = Array.isArray(f.chain) ? f.chain : [];
+  const outside = !!(st.current && f.enabled && chain.length > 0 && !chain.includes(st.current));
+  // «пауза» — только у настроенного и работающего фейловера: выключенный
+  // фейловер, остановленный прокси и свежая установка бейдж не зажигают
+  const paused = !!(f.idle && f.enabled && chain.length > 0 && st.active);
+  navFlag('navFlagPresets', outside ? 'вне цепочки' : (paused ? 'пауза' : null),
+    outside ? 'активный пресет вне цепочки' : 'фейловер на паузе');
+  const line = $('navStatus');
+  if (!lastStatus && !offline) { line.hidden = true; return; }
+  const name = st.current || '';
+  const state = offline ? 'нет связи' : st.active ? 'Работает' : 'Остановлен';
+  const html = '<span class="dot ' + (st.active && !offline ? 'on' : 'off') + '" aria-hidden="true"></span>'
+    + '<span class="nav-status-txt">' + escapeHtml(state)
+    + (st.active && name ? ' · ' + escapeHtml(name) : '') + '</span>';
+  line.hidden = false;
+  line.setAttribute('aria-label', 'Прокси: ' + state + (st.active && name ? ', пресет ' + name : ''));
+  if (html !== lastNavStatusHtml) { line.innerHTML = html; lastNavStatusHtml = html; }
+}
+
+// «Остановлен» без причины и без перехода — тупик: причина, если панель её
+// знает (watchdog), и путь к журналу. Разметка статическая, данных пользователя нет.
+function stoppedNote(st) {
+  if (!st || st.active) return '';
+  return (st.watchdog && st.watchdog.tripped
+    ? 'Прокси падал — автоперезапуск отключён после повторных сбоев. ' : '')
+    + '<a href="#diagnostics">Открыть журнал</a>';
+}
+
 function renderStatus(st) {
   lastStatus = st;
   renderServiceButtons(st);
@@ -877,6 +931,10 @@ function renderStatus(st) {
     $('status').innerHTML = statusHtml;
     lastStatusHtml = statusHtml;
   }
+  // офлайн-баннер («Нет связи») важнее заметки об остановке
+  const note = stoppedNote(st);
+  if (note !== lastStatusNoteHtml) { $('statusNote').innerHTML = note; lastStatusNoteHtml = note; }
+  $('statusNote').hidden = offline || !note;
   renderActivePreset(st);
   const conn = st.connections;
   const connTip = 'ESTABLISHED на listen-портах активного пресета, включая локальный форвардер';
@@ -922,6 +980,7 @@ function renderStatus(st) {
   }
   renderRuntime(st);
   renderEditorChrome();
+  renderNavFlags();
 }
 
 // --- Рантайм: панель работает, но может не пережить рестарт -------------------
@@ -1039,6 +1098,13 @@ async function runtimeRepair() {
 
 let tgConfigured = false;
 
+// «Сохранить» не primary, пока отправлять нечего: chat_id и либо новый токен,
+// либо уже настроенный канал. Клик по пустой форме давал лишь «укажите chat_id».
+function syncTgSave() {
+  $('btnTgSave').disabled = !($('tgChat').value.trim()
+    && ($('tgToken').value.trim() || tgConfigured));
+}
+
 // чип канала в заголовке «Уведомлений»: из поллинга статуса и сразу после
 // save/off (ответ /api/notify) — иначе до 3с отстаёт от строки конфига ниже.
 // Класс = имя канала: telegram — акцентная пилюля, webhook — нейтральная
@@ -1065,6 +1131,7 @@ async function loadNotify() {
     }
     $('btnTgTest').hidden = !tgConfigured;
     $('btnTgOff').hidden = !tgConfigured;
+    syncTgSave();
   } catch (e) { /* transient */ }
 }
 
@@ -1085,7 +1152,7 @@ async function saveTelegram(e) {
   } catch (err) {
     $('tgMsg').textContent = err.message;
   } finally {
-    btn.disabled = false;
+    syncTgSave();
   }
 }
 
@@ -1113,6 +1180,7 @@ async function offTelegram() {
   } catch (err) { $('tgMsg').textContent = err.message; }
 }
 $('tgForm').addEventListener('submit', saveTelegram);
+$('tgForm').addEventListener('input', syncTgSave);
 
 // Лёгкий поллинг: лог и статус сами показывают, что naive упал, без кликов.
 // Пресеты не трогаем — перерисовка списка каждые 3с мешает наведению/клику.
@@ -1144,7 +1212,11 @@ function proxyHost(proxy) {
 function renderActivePreset(st) {
   const name = st && st.current;
   const p = name && lastPresets.find(item => item.name === name);
-  $('activePreset').textContent = name || '—';
+  const link = $('activePreset');
+  link.textContent = name || '—';
+  // без href ссылка выпадает из таб-порядка и не выглядит кликабельной
+  if (name) link.setAttribute('href', '#preset=' + encodeURIComponent(name));
+  else link.removeAttribute('href');
   $('activeHost').textContent = p ? proxyHost(p.proxy) : '';
   // Активный вне ВКЛЮЧЁННОЙ цепочки: автофейловер его не защищает — на Обзоре
   // предупреждение со ссылкой в «Пресеты». Выключенный или пустой фейловер —
@@ -1216,6 +1288,8 @@ function restoreFocus(f) {
     const menu = byAction('presetMenu');
     el = (other && !other.disabled) ? other : (menu || el);
   }
+  // На телефоне стрелка скрыта (порядок — из меню ⋯): focus() по ней no-op — фокус на ⋯ той же строки
+  if ((f.action === 'foUp' || f.action === 'foDown') && el.offsetParent === null) el = byAction('presetMenu');
   if (el && !el.disabled && !el.hidden) el.focus();
 }
 
@@ -1333,16 +1407,23 @@ function openPresetMenu(name) {
   $('pmMeta').textContent = presetMeta(p) + (isActive ? ' · активен сейчас' : '');
   if (!isActive)
     acts.push('<button type="button" class="ghost" data-action="activate" data-arg="' + n + '">Сделать активным</button>');
-  if (inChain)
+  if (inChain) {
+    // Порядок — и из меню: на телефоне стрелки ↑↓ в строке скрыты (съедали 30 % ширины)
+    const idx = foChainArr.indexOf(name);
+    const can = canReorderChain();
+    acts.push('<button type="button" class="ghost" data-action="foUp" data-arg="' + n + '"'
+      + (idx === 0 || !can ? ' disabled' : '') + '>Выше в цепочке</button>');
+    acts.push('<button type="button" class="ghost" data-action="foDown" data-arg="' + n + '"'
+      + (idx === foChainArr.length - 1 || !can ? ' disabled' : '') + '>Ниже в цепочке</button>');
     acts.push('<button type="button" class="ghost" data-action="foToggle" data-arg="' + n + '"'
       + (foBusy ? ' disabled' : '') + '>Убрать из цепочки</button>');
-  else
+  } else
     acts.push('<button type="button" class="ghost" data-action="foToggle" data-arg="' + n + '"'
       + (full || foBusy ? ' disabled' : '') + (full ? ' title="Цепочка заполнена"' : '')
       + '>Добавить в цепочку</button>');
   acts.push('<button type="button" class="ghost" data-action="duplicate" data-arg="' + n + '">Дублировать</button>');
   if (!isActive)
-    acts.push('<button type="button" class="danger" data-action="del" data-arg="' + n + '">Удалить</button>');
+    acts.push('<button type="button" class="ghost danger" data-action="del" data-arg="' + n + '">Удалить</button>');
   $('pmActions').innerHTML = acts.join('');
   $('presetMenuDlg').showModal();
 }
@@ -1761,19 +1842,22 @@ async function probeUpstream() {
 // echo-сервера + exit-IP). probe выше — «до upstream есть TCP», это —
 // «прокси действительно проксирует»: креды, форвардинг, remote-DNS.
 async function checkProxy() {
-  const b = $('btnE2e'), info = $('e2eInfo');
+  const b = $('btnE2e'), info = $('e2eMsg');
   e2eBusy = true;
   b.disabled = true; b.textContent = 'Проверяю…';
-  info.textContent = 'проверка: запрос через прокси…';
+  info.textContent = 'запрос через прокси…';
+  $('e2eLogLink').hidden = true;
   try {
     const d = await jpost('/api/e2e', {});
     const short = d.ok
       ? 'через прокси' + (d.exit_ip ? ' · exit '+d.exit_ip : '') + ' · '+d.ms+'мс'
         + (d.note ? ' · '+d.note : '')
       : 'НЕ работает — '+(d.error || '?');
-    info.textContent = 'проверка: '+short;
+    info.textContent = short;
+    // сбой — рядом путь к журналу: почему, видно там
+    $('e2eLogLink').hidden = !!d.ok;
     flash(d.ok ? 'Прокси работает: '+short : 'Прокси '+short, !!d.ok);
-  } catch (e) { info.textContent = 'проверка: '+e.message; flash(e.message, false); }
+  } catch (e) { info.textContent = e.message; flash(e.message, false); }
   finally {
     e2eBusy = false;
     b.textContent = 'Проверить прокси';
@@ -2293,10 +2377,12 @@ async function checkUpdate(manual) {
   try {
     upd = await jget('/api/update/check' + (manual ? '?force=1' : ''));
     renderUpdate();
+    renderNavFlags();
     if (manual && !upd.error && !upd.available) flash('Обновлений нет — v'+upd.current+' свежая', true);
   } catch (e) {
     upd = null;
     renderUpdate(e.message);
+    renderNavFlags();
     if (manual) flash('Не удалось проверить обновления: '+e.message, false);
   } finally { btn.disabled = false; }
 }
@@ -2464,11 +2550,13 @@ async function checkNaive(manual) {
   try {
     nv = await jget('/api/naive/check' + (manual ? '?force=1' : ''));
     renderNaive();
+    renderNavFlags();
     if (manual && !nv.error && !nv.available)
       flash('Бинарник актуален: ' + (nv.tag || nv.version || '?'), true);
   } catch (e) {
     nv = null;
     renderNaive(e.message);
+    renderNavFlags();
     if (manual) flash('Не удалось проверить бинарник: ' + e.message, false);
   } finally { btn.disabled = false; }
 }
@@ -2891,9 +2979,20 @@ window.addEventListener('beforeunload', (e) => { if (dirty) { e.preventDefault()
 // нативный cancel диалога редактора (см. обработчик #presetDlg).
 // e.code — физическая клавиша: Ctrl+S работает и в русской раскладке («ы»),
 // e.key остаётся fallback для браузеров без KeyboardEvent.code.
+// Alt+1…5 — разделы (через hash: тот же dirty-guard, что у клика по ссылке).
+// В поле ввода или при открытом диалоге не перехватываем: на macOS Alt+цифра
+// печатает символ, а фон модального диалога инертен.
+function viewShortcut(e) {
+  if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !/^Digit[1-5]$/.test(e.code)) return null;
+  if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) || document.querySelector('dialog[open]')) return null;
+  return VIEWS[Number(e.code.slice(5)) - 1];
+}
 document.addEventListener('keydown', (e) => {
+  const view = viewShortcut(e);
+  if (view) { e.preventDefault(); location.hash = '#' + view; return; }
   if ((e.ctrlKey || e.metaKey) && (e.code === 'KeyS' || e.key.toLowerCase() === 's')) {
-    if (isEditorOpen()) { e.preventDefault(); save(null); }
+    // поверх редактора может стоять диалог локального входа — Ctrl+S не про редактор
+    if (isEditorOpen() && !$('listenerDlg').open) { e.preventDefault(); save(null); }
     return;
   }
   if ((e.code === 'Slash' || e.key === '/') && !e.ctrlKey && !e.metaKey
@@ -2977,6 +3076,7 @@ const ACTIONS = {
   logDownload: () => downloadLog(),
   logCopy: () => copyLog(),
   retry: () => retryAll(),
+  skipToContent: () => skipToContent(),
 };
 
 document.addEventListener('click', (e) => {
@@ -3058,6 +3158,26 @@ $('secNav').addEventListener('click', (e) => {
 });
 window.addEventListener('hashchange', queueSyncRoute);
 window.addEventListener('popstate', queueSyncRoute);
+
+// Skip-link без hash-якоря: «#main» ушёл бы в роутер и открыл бы «Обзор».
+function skipToContent() {
+  const title = document.querySelector('[data-view-panel]:not([hidden]) [data-view-title]');
+  if (title) title.focus();
+}
+
+// Tab из заголовка диалога идёт в первый контрол формы, минуя ✕ (закрытие —
+// Esc, Shift+Tab с первого поля или обход по кругу); вёрстку шапки не трогаем.
+function skipCloseOnTab(title, first) {
+  title.addEventListener('keydown', (e) => {
+    if (e.key !== 'Tab' || e.shiftKey) return;
+    const target = first();
+    if (!target || target.disabled) return;
+    e.preventDefault();
+    target.focus();
+  });
+}
+skipCloseOnTab($('editorTitle'), () => $('f_name'));
+skipCloseOnTab($('listenerTitle'), () => $('listenerDlg').querySelector('[data-listener-pick]'));
 
 setupChainDnD();
 renderLogSrc();

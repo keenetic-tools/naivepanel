@@ -2188,6 +2188,17 @@ def test_ui_guidelines_doc_pins_structure(app):
         assert contract in doc, contract
     assert "переименование" in doc.lower()
     assert "--sp-4" in doc and "inline-SVG" in doc
+    for contract in ("nav-flag", "#navStatus", ".sect-row", "Alt+1", "Перейти к содержанию",
+                     "Выше в цепочке", "изменить…", "#e2eLogLink", "#statusNote"):
+        assert contract in doc, contract
+
+
+def test_readme_describes_navigation_and_control_changes(app):
+    readme = " ".join((APP_DIR / "README.md").read_text(encoding="utf-8").split())
+    for contract in ("Alt+1", "Перейти к содержанию", "Выше в цепочке", "nav-flag",
+                     "«Остановлен»", "Открыть журнал", "свободную высоту"):
+        assert contract in readme, contract
+    assert "стрелки остаются полным сценарием" not in readme
 
 
 def test_readme_documents_rename_and_unified_failover(app):
@@ -6100,6 +6111,280 @@ def test_membership_focus_falls_back_to_row_menu(app):
     assert "if (!el && f.action === 'foToggle') el = byAction('presetMenu');" in restore
 
 
+def test_ui_phone_nav_shows_all_sections(app):
+    """≤1023px лента делит ширину поровну, ≤800px отступы ужаты и подпись 12px:
+    при 375px помещаются все пять разделов — без обрезанного «На» и без
+    нижней панели вкладок. Цель 44px сохраняется."""
+    css = UI_CSS.read_text(encoding="utf-8")
+    compact = "\n".join(re.findall(
+        r"@media \(max-width:1023px\) \{([\s\S]*?)\n  \}", css))
+    assert "#secNav a { flex:1 1 0; min-width:min-content; justify-content:center; }" in compact
+    mobile = "\n".join(re.findall(
+        r"@media \(max-width:800px\) \{.*?\n  \}", css, re.S))
+    assert "#secNav { padding:var(--sp-1) var(--sp-2); gap:0; }" in mobile
+    assert "#secNav a { padding:8px var(--sp-1); font-size:var(--fs-12); border-radius:var(--r-s); }" in mobile
+    assert re.search(r"#secNav a \{ min-height:44px; \}", mobile)
+
+
+def test_ui_chain_order_lives_in_row_menu_on_phones(app, tmp_path):
+    """≤800px стрелки ↑↓ не занимают строку (съедали 30 % ширины): порядок
+    меняют пункты меню ⋯ «Выше/Ниже в цепочке» — те же foUp/foDown, на краях
+    цепочки и при непустом поиске выключенные."""
+    css = UI_CSS.read_text(encoding="utf-8")
+    mobile = "\n".join(re.findall(
+        r"@media \(max-width:800px\) \{.*?\n  \}", css, re.S))
+    assert "ul.presets .reorder { display:none; }" in mobile
+    assert ".reorder-btn" not in mobile
+    html = _ui_html()
+    script = """
+const els = {};
+const el = (id) => els[id] || (els[id] = {textContent:'', innerHTML:''});
+els.presetMenuDlg = {open: false, showModal() { this.open = true; }};
+const $ = el;
+let lastPresets = ['home', 'eu', 'us'].map((name) => ({name, proxy: 'https://u:p@' + name}));
+let foChainArr = ['home', 'eu', 'us'], foBusy = false;
+const FO_CHAIN_MAX = 8, isActivePreset = () => false, presetMeta = () => 'meta', escapeHtml = (s) => s;
+let reorder = true;
+const canReorderChain = () => reorder;
+""" + _ui_fn(html, "openPresetMenu") + """
+const out = {};
+const items = () => els.pmActions.innerHTML.match(/data-action="fo(?:Up|Down)"[^>]*>[^<]*/g)
+  .map((s) => s.replace(/ data-arg="[^"]*"/, ''));
+for (const name of ['home', 'eu', 'us']) { openPresetMenu(name); out[name] = items(); }
+reorder = false; openPresetMenu('eu'); out.search = items();
+console.log(JSON.stringify(out));
+"""
+    up, down = 'data-action="foUp"', 'data-action="foDown"'
+    assert _ui_node(tmp_path, script) == {
+        "home": [up + " disabled>Выше в цепочке", down + ">Ниже в цепочке"],
+        "eu": [up + ">Выше в цепочке", down + ">Ниже в цепочке"],
+        "us": [up + ">Выше в цепочке", down + " disabled>Ниже в цепочке"],
+        "search": [up + " disabled>Выше в цепочке", down + " disabled>Ниже в цепочке"]}
+
+
+def test_reorder_from_menu_keeps_focus_when_arrows_are_hidden(app, tmp_path):
+    """После «Выше/Ниже» из меню фокус возвращался на скрытую на телефоне
+    стрелку (focus() по display:none — no-op) и падал на <body>."""
+    html = _ui_html()
+    script = """
+const mk = (action, arg, rendered) => ({dataset: {action, arg}, disabled: false, hidden: false,
+  offsetParent: rendered ? {} : null, focused: false, focus() { this.focused = true; }});
+const arrow = mk('foUp', 'eu', false), kebab = mk('presetMenu', 'eu', true), other = mk('foUp', 'home', true);
+const document = {activeElement: null, getElementById: () => null,
+                  querySelectorAll: () => [other, arrow, kebab]};
+const $ = () => ({value: ''});
+""" + _ui_fn(html, "restoreFocus") + """
+restoreFocus({action: 'foUp', arg: 'eu'});
+console.log(JSON.stringify({arrow: arrow.focused, kebab: kebab.focused}));
+"""
+    assert _ui_node(tmp_path, script) == {"arrow": False, "kebab": True}
+
+
+def test_ui_nav_flags_and_status_line(app, tmp_path):
+    """Ссылки разделов знают о проблемах: «Система» — есть обновление панели
+    или бинарника, «Пресеты» — активный вне цепочки / фейловер на паузе. Текст
+    бейджа — доступное имя (на телефоне видна только точка). Внизу sidebar —
+    состояние прокси. Неудавшаяся проверка обновлений бейдж не зажигает."""
+    html = _ui_html()
+    nav = UI_HTML.read_text(encoding="utf-8").split('<nav id="secNav"', 1)[1].split("</nav>", 1)[0]
+    for marker in ('<span class="nav-flag" id="navFlagSystem" hidden',
+                   '<span class="nav-flag warn" id="navFlagPresets" hidden',
+                   'class="nav-flag-txt" aria-hidden="true"',
+                   'class="nav-flag-dot" aria-hidden="true"', 'class="sr-only">',
+                   '<p id="navStatus" class="nav-status" hidden'):
+        assert marker in nav, marker
+    assert nav.index('data-view="system"') < nav.index('id="navFlagSystem"')
+    assert nav.index('data-view="presets"') < nav.index('id="navFlagPresets"')
+    css = UI_CSS.read_text(encoding="utf-8")
+    mobile = "\n".join(re.findall(r"@media \(max-width:800px\) \{.*?\n  \}", css, re.S))
+    assert ".nav-flag-txt { display:none; }" in mobile
+    assert ".nav-flag-dot { display:inline-block; }" in mobile
+    compact = "\n".join(re.findall(
+        r"@media \(max-width:1023px\) \{([\s\S]*?)\n  \}", css))
+    assert ".nav-status { display:none; }" in compact
+    desktop = "\n".join(re.findall(
+        r"@media \(min-width:1024px\) \{([\s\S]*?)\n  \}", css))
+    assert ".nav-status { margin-top:auto; }" in desktop
+    # длинное имя пресета в строке состояния не раздувает sidebar
+    assert ".nav-status-txt { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }" in css
+    # предупреждение — на фоне карточки, а не на --mut-tint (в светлой теме 4.42:1)
+    assert "background:var(--mut-tint); color:var(--status-warn)" not in css
+    for name in ("renderStatus", "checkUpdate", "checkNaive", "setOffline"):
+        assert "renderNavFlags()" in _ui_fn(html, name), name
+    script = """
+const els = {};
+const el = (id) => els[id] || (els[id] = {hidden: true, title: '', innerHTML: '',
+  q: {'.nav-flag-txt': {textContent: ''}, '.sr-only': {textContent: ''}},
+  setAttribute(k, v) { this[k] = v; },
+  querySelector(s) { return this.q[s]; }});
+const $ = el;
+const escapeHtml = (s) => s;
+let upd = null, nv = null, lastStatus = null, offline = false, lastNavStatusHtml = '';
+""" + _ui_fn(html, "navFlag") + _ui_fn(html, "renderNavFlags") + """
+const out = [];
+const flag = (id) => [els[id].hidden, els[id].q['.nav-flag-txt'].textContent, els[id].q['.sr-only'].textContent];
+const snap = (name) => { renderNavFlags(); out.push([name, flag('navFlagSystem'), flag('navFlagPresets'),
+  [els.navStatus.hidden, els.navStatus.innerHTML, els.navStatus['aria-label'] === undefined ? null : els.navStatus['aria-label']]]); };
+snap('empty');
+lastStatus = {active: true, current: 'home', failover: {enabled: true, chain: ['home', 'eu']}};
+snap('running');
+upd = {error: 'no net'}; nv = {error: 'no net'}; snap('check_failed');
+upd = {available: true}; snap('panel_update');
+upd = null; nv = {latest: 'v9', available: true, tag: 'v1'}; snap('naive_update');
+nv = {latest: 'v9', available: false, tag: null, version: null}; snap('naive_missing');
+nv = {latest: 'v9', available: false, tag: 'v1'}; snap('naive_current');
+lastStatus = {active: true, current: 'us', failover: {enabled: true, chain: ['home', 'eu']}};
+snap('outside_chain');
+lastStatus = {active: true, current: 'home', failover: {enabled: true, chain: ['home'], idle: 'x'}};
+snap('paused_running');
+lastStatus = {active: false, current: 'home', failover: {enabled: true, chain: ['home'], idle: 'x'}};
+snap('paused_but_stopped');
+lastStatus = {active: true, current: 'home', failover: {enabled: false, chain: ['home'], idle: 'x'}};
+snap('paused_but_disabled');
+lastStatus = {active: false, current: null, failover: {enabled: false, chain: [], idle: 'нет активного пресета с listen'}};
+snap('fresh_install');
+lastStatus = {active: false, current: 'home', failover: {enabled: true, chain: ['home'], idle: 'x'}};
+snap('stopped');
+offline = true; snap('offline');
+console.log(JSON.stringify(out));
+"""
+    rows = {name: [sys, pres, line] for name, sys, pres, line in _ui_node(tmp_path, script)}
+    hid = [True, "", ""]
+    assert rows["empty"] == [hid, hid, [True, "", None]], "до первого статуса всё скрыто"
+    dot_on = '<span class="dot on" aria-hidden="true"></span>'
+    dot_off = '<span class="dot off" aria-hidden="true"></span>'
+    assert rows["running"][2] == [False, dot_on + '<span class="nav-status-txt">Работает · home</span>',
+                                  "Прокси: Работает, пресет home"]
+    assert rows["running"][0][0] and rows["running"][1][0]
+    assert rows["check_failed"][0][0], "неудавшаяся проверка — не «есть обновления»"
+    # видимая подпись короткая (sidebar 216px), полная — доступное имя
+    for name in ("panel_update", "naive_update", "naive_missing"):
+        assert rows[name][0] == [False, "обновления", " — есть обновления"], name
+    assert rows["naive_current"][0][0]
+    assert rows["outside_chain"][1] == [False, "вне цепочки", " — активный пресет вне цепочки"]
+    # «пауза» — только у настроенного и работающего фейловера: выключенный
+    # фейловер, остановленный прокси и свежая установка бейдж не зажигают
+    assert rows["paused_running"][1] == [False, "пауза", " — фейловер на паузе"]
+    for name in ("paused_but_stopped", "paused_but_disabled", "fresh_install", "stopped"):
+        assert rows[name][1][0], name
+    assert rows["stopped"][2] == [False, dot_off + '<span class="nav-status-txt">Остановлен</span>',
+                                  "Прокси: Остановлен"]
+    assert rows["offline"][2] == [False, dot_off + '<span class="nav-status-txt">нет связи</span>',
+                                  "Прокси: нет связи"]
+
+
+def test_ui_stopped_status_explains_and_links_to_log(app, tmp_path):
+    """«Остановлен» без причины и без перехода — тупик: причина, если панель
+    её знает (watchdog), и «Открыть журнал»; при офлайне заметка скрыта."""
+    html = _ui_html()
+    overview = re.search(
+        r'<section\b[^>]*data-view-panel="overview"[\s\S]*?</section>', html).group(0)
+    note = re.search(r'<p id="statusNote" class="status-note" hidden>', overview)
+    assert note and overview.index('id="status"') < note.start() < overview.index('id="svcinfo"')
+    rs = _ui_fn(html, "renderStatus")
+    assert "stoppedNote(st)" in rs and "$('statusNote').hidden = offline || !note" in rs
+    assert "$('statusNote').hidden = on || !lastStatusNoteHtml" in _ui_fn(html, "setOffline")
+    script = ("const stoppedNote = " + _ui_fn(html, "stoppedNote") + ";\n"
+              "console.log(JSON.stringify([stoppedNote(null), stoppedNote({active: true}),\n"
+              "  stoppedNote({active: false}), stoppedNote({active: false, watchdog: {tripped: true}})]));\n")
+    assert _ui_node(tmp_path, script) == [
+        "", "", '<a href="#diagnostics">Открыть журнал</a>',
+        'Прокси падал — автоперезапуск отключён после повторных сбоев. '
+        '<a href="#diagnostics">Открыть журнал</a>']
+
+
+def test_ui_failure_results_link_to_log_and_active_preset_opens_editor(app):
+    """Сбой E2E — рядом «Открыть журнал»; активный пресет на «Обзоре» — ссылка
+    в редактор; подсказка локального входа в редакторе — кнопка, открывающая
+    диалог поверх редактора (правки не теряются)."""
+    html = _ui_html()
+    assert re.search(r'<div id="e2eInfo" class="check-result">[^<]*<span id="e2eMsg">', html), \
+        "результат проверки — в #e2eMsg, чтобы ссылка жила в той же клетке"
+    link = re.search(r'<a id="e2eLogLink"[^>]*>', html)
+    assert link and 'href="#diagnostics"' in link.group(0) and "hidden" in link.group(0)
+    assert html.index('id="e2eMsg"') < link.start() < html.index('id="e2eSpark"')
+    assert re.search(r'<a id="activePreset" class="preset-link"[^>]*>', html)
+    active = _ui_fn(html, "renderActivePreset")
+    assert "'#preset=' + encodeURIComponent(name)" in active and "removeAttribute('href')" in active
+    hint = UI_HTML.read_text(encoding="utf-8").split('id="listenerHint"', 1)[1].split("</div>", 1)[0]
+    assert 'data-action="listenersOpen"' in hint and 'id="listenerHintText"' in hint
+    assert "изменить в «Настройках»" not in html
+    probe = _ui_fn(html, "checkProxy")
+    assert "$('e2eLogLink').hidden = !!d.ok" in probe
+    # редактор под модальным диалогом локального входа Ctrl+S не сохраняет
+    keydown = html.split("document.addEventListener('keydown'", 1)[1]
+    assert "!$('listenerDlg').open" in keydown
+    # ссылки-действия на телефоне — цель пальца 44px, а не строка текста
+    mobile = "\n".join(re.findall(r"@media \(max-width:800px\) \{.*?\n  \}", html, re.S))
+    assert ".status-note a, #e2eLogLink { display:inline-flex; align-items:center; min-height:44px; }" in mobile
+    assert "#activePreset[href] { display:inline-flex; align-items:center; min-height:44px; }" in mobile
+
+
+def test_ui_keyboard_skip_and_section_shortcuts(app, tmp_path):
+    """Кнопка «Перейти к содержанию» — первый Tab (кнопка, не якорь: hash
+    уходит в роутер). Alt+1…5 — разделы через hash (dirty-guard как у клика);
+    в поле и при открытом диалоге — null. Tab из заголовка диалога минует ✕."""
+    html = _ui_html()
+    body = UI_HTML.read_text(encoding="utf-8").split("<body>", 1)[1].lstrip()
+    assert body.startswith('<button type="button" class="skip" data-action="skipToContent">'
+                           'Перейти к содержанию</button>')
+    assert "skipToContent: () => skipToContent()" in html
+    skip = _ui_fn(html, "skipToContent")
+    assert '[data-view-panel]:not([hidden]) [data-view-title]' in skip and "#main" not in skip
+    css = UI_CSS.read_text(encoding="utf-8")
+    assert ".skip:focus { transform:none; }" in css
+    script = """
+const VIEWS = ['overview', 'presets', 'diagnostics', 'system', 'settings'];
+let dialogOpen = false;
+const document = {querySelector: () => (dialogOpen ? {} : null)};
+const ev = (over) => Object.assign({altKey: true, ctrlKey: false, metaKey: false, shiftKey: false,
+  code: 'Digit1', target: {tagName: 'BODY'}}, over);
+""" + _ui_fn(html, "viewShortcut") + """
+console.log(JSON.stringify([viewShortcut(ev({})), viewShortcut(ev({code: 'Digit3'})),
+  viewShortcut(ev({code: 'Digit5'})), viewShortcut(ev({code: 'Digit6'})), viewShortcut(ev({code: 'Digit0'})),
+  viewShortcut(ev({altKey: false})), viewShortcut(ev({ctrlKey: true})), viewShortcut(ev({shiftKey: true})),
+  viewShortcut(ev({target: {tagName: 'INPUT'}})), viewShortcut(ev({target: {tagName: 'TEXTAREA'}})),
+  (dialogOpen = true, viewShortcut(ev({})))]));
+"""
+    assert _ui_node(tmp_path, script) == [
+        "overview", "diagnostics", "settings", None, None, None, None, None, None, None, None]
+    keydown = html.split("document.addEventListener('keydown'", 1)[1]
+    assert "viewShortcut(e)" in keydown and "location.hash = '#' + view" in keydown
+    for marker in ("skipCloseOnTab($('editorTitle'), () => $('f_name'))",
+                   "skipCloseOnTab($('listenerTitle'), () => $('listenerDlg').querySelector('[data-listener-pick]'))"):
+        assert marker in html, marker
+    fn = _ui_fn(html, "skipCloseOnTab")
+    assert "e.key !== 'Tab' || e.shiftKey" in fn and "target.disabled" in fn
+
+
+def test_ui_telegram_save_enabled_only_when_submittable(app, tmp_path):
+    """Зелёный «Сохранить» при пустой форме — primary без действия (клик давал
+    «укажите chat_id»). Включён, только когда отправлять есть что."""
+    html = _ui_html()
+    script = """
+const els = {};
+const $ = (id) => els[id] || (els[id] = {value: '', disabled: false});
+let tgConfigured = false;
+""" + _ui_fn(html, "syncTgSave") + """
+const out = [];
+const snap = (name) => { syncTgSave(); out.push([name, $('btnTgSave').disabled]); };
+snap('empty');
+$('tgChat').value = '123'; snap('chat_only_unconfigured');
+$('tgToken').value = 't'; snap('chat_and_token');
+$('tgToken').value = ' '; tgConfigured = true; snap('configured_empty_token');
+$('tgChat').value = ' '; snap('configured_no_chat');
+console.log(JSON.stringify(out));
+"""
+    assert dict(_ui_node(tmp_path, script)) == {
+        "empty": True, "chat_only_unconfigured": True, "chat_and_token": False,
+        "configured_empty_token": False, "configured_no_chat": True}
+    assert "$('tgForm').addEventListener('input', syncTgSave);" in html
+    notify = _ui_fn(html, "loadNotify")
+    assert "syncTgSave();" in notify
+    save = _ui_fn(html, "saveTelegram")
+    assert "syncTgSave();" in save and "btn.disabled = false" not in save
+
+
 def test_search_disables_reorder_with_explanation(app, tmp_path):
     html = _ui_all()
     script = """
@@ -9188,6 +9473,36 @@ def test_ui_actions_button_grid(app):
         "Отключить должен стоять перед Отправить тест (пара с Сохранить)"
 
 
+def test_ui_desktop_actions_are_compact_and_sections_are_rows(app):
+    """≥801px кнопочные группы — ряд по ширине текста (полоса 990×29 не
+    показывает главное); в «Системе» и «Доступе» статус и его действия — одна
+    строка (.sect-row); ≤800px — по-прежнему столбик во всю ширину."""
+    css = UI_CSS.read_text(encoding="utf-8")
+    base = css.index(".actions { display:grid; grid-template-columns:1fr 1fr")
+    desktop = re.search(
+        r"@media \(min-width:801px\) \{\n\s+\.actions, \.svcbtns \{ display:flex; flex-wrap:wrap; \}\n\s+\}", css)
+    assert desktop, "на ≥801px .actions/.svcbtns не становятся компактным рядом"
+    assert desktop.start() > base, "сетка телефона перекрывается более поздним правилом"
+    assert ".sect-row { display:flex; align-items:center; justify-content:space-between" in css
+    assert ".sect-row .actions { margin-top:0; flex:none; }" in css
+    # статус «Доступа» — текст: сетка метрик 1fr 1fr внутри строки резала его пополам
+    assert "#listenerInfo { display:block; margin-bottom:0; }" in css
+    mobile = "\n".join(re.findall(r"@media \(max-width:800px\) \{.*?\n  \}", css, re.S))
+    assert ".sect-row { display:block; }" in mobile
+    assert ".sect-row .actions { grid-template-columns:1fr; margin-top:var(--sp-2); }" in mobile
+    html = UI_HTML.read_text(encoding="utf-8")
+    for card, infos in (("sec-system", ("nvInfo", "sysinfo", "updInfo", "rbInfo", "sshInfo")),
+                        ("sec-settings", ("listenerInfo",))):
+        body = html.split('id="' + card + '"', 1)[1].split("</section>", 1)[0]
+        assert body.count('<div class="sect-row">') == len(infos), card
+        for info in infos:
+            # статус первым в DOM (слева), действия за ним (справа): Tab = зрение
+            row = re.search(r'<div class="sect-row">\s*<div[^>]*id="' + info
+                            + r'"[^>]*>[\s\S]*?</div>\s*<div class="actions">', body)
+            assert row, info
+            assert 'style="margin-top' not in row.group(0).split('<div class="actions">', 1)[0]
+
+
 def test_ui_diagnostics_controls_use_compact_groups(app):
     html = _ui_html()
     diag = html.split('id="sec-diag"', 1)[1].split('</section>', 1)[0]
@@ -9200,12 +9515,23 @@ def test_ui_diagnostics_controls_use_compact_groups(app):
     assert ".segmented, .log-actions { display:flex; flex-wrap:wrap; }" in css
 
 
+def test_ui_diagnostics_log_uses_free_height(app):
+    """Окно журнала — не 260px (29 % экрана на 1440×900), а свободная высота
+    с тем же минимумом; хром считают измеренные --hdr-h/--nav-h."""
+    css = UI_CSS.read_text(encoding="utf-8")
+    assert "#log { max-height:max(260px, calc(100dvh - var(--hdr-h) - var(--nav-h) - 230px)); }" in css
+    mobile = "\n".join(re.findall(r"@media \(max-width:800px\) \{.*?\n  \}", css, re.S))
+    assert "#log { max-height:max(260px, calc(100dvh - var(--hdr-h) - var(--nav-h) - 290px)); }" in mobile
+
+
 def test_ui_serious_buttons_outlined_danger(app):
-    """Три веса подсветки действий: сплошной danger — необратимое (Удалить
-    пресет, Отключить TG) и «Стоп»; акцент без класса — системные рестарт-потоки
-    (Перезапуск, «Перезапустить SSH»); контурный ghost danger — серьёзное, но
-    обратимое, включая «Откат версий…», оба «Откатить», «Оставить только
-    последнюю» и «Сменить» пароль."""
+    """Три веса подсветки действий. Сплошной danger — только кнопка
+    подтверждения в диалоге (класс ставит askConfirm по opts.danger):
+    необратимое весит ровно в тот момент, когда его подтверждают. Триггеры
+    за подтверждением — контурный ghost danger («Стоп», «Удалить» пресета,
+    «Отключить» TG, оба «Откатить», «Оставить только последнюю», «Сменить»
+    пароль и открывашки отката/смены пароля). Акцент без класса — системные
+    рестарт-потоки (Перезапуск, «Перезапустить SSH»)."""
     html = _ui_html()
     css = html.split("</style>", 1)[0]
     assert "button.ghost.danger { background:transparent; color:var(--err); " in css, \
@@ -9218,11 +9544,14 @@ def test_ui_serious_buttons_outlined_danger(app):
     def button_tag(key: str) -> str:
         return html.split(key, 1)[0].rsplit("<button", 1)[-1]
 
-    # сплошной danger: необратимое + полное отключение сервиса
+    # сплошной danger — только кнопка подтверждения; триггеры контурные:
+    # иначе самое тяжёлое пятно редактора и работающего «Обзора» —
+    # разрушительное действие
+    assert "ok.className = opts.danger ? 'danger' : ''" in html
+    assert 'class="danger"' not in UI_HTML.read_text(encoding="utf-8")
     for key in ('id="btnDelete"', 'id="btnTgOff"', 'id="btnStop"'):
-        tag = button_tag(key)
-        assert 'class="danger"' in tag and "ghost" not in tag, \
-            f"{key} должен быть сплошным danger"
+        assert 'class="ghost danger"' in button_tag(key), f"{key} — триггер, должен быть контурным"
+    assert '<button type="button" class="ghost danger" data-action="del"' in _ui_fn(html, "openPresetMenu")
     # Рестарт прокси на спокойном обзоре — secondary, не второй accent.
     assert 'class="ghost"' in button_tag('id="btnRestart"')
     # акцент (как «Сохранить»): системные рестарт-потоки, без класса вовсе
@@ -9242,6 +9571,16 @@ def test_ui_serious_buttons_outlined_danger(app):
         err = re.search(r"--err:#([0-9a-fA-F]{6})", theme).group(1)
         card = re.search(r"--card:#([0-9a-fA-F]{6})", theme).group(1)
         assert _wcag_contrast(err, card) >= 4.5, f"err на card: {err}/{card}"
+
+
+def test_ui_editor_delete_is_set_apart(app):
+    """«Удалить» — не полоса под «Сохранить»: на десктопе у правого края ряда,
+    на телефоне — компактная кнопка слева, не в зоне большого пальца."""
+    css = UI_CSS.read_text(encoding="utf-8")
+    desktop = "\n".join(re.findall(r"@media \(min-width:801px\) \{([\s\S]*?)\n  \}", css))
+    assert ".edlg-foot .actions > #btnDelete { margin-left:auto; }" in desktop
+    mobile = "\n".join(re.findall(r"@media \(max-width:800px\) \{.*?\n  \}", css, re.S))
+    assert ".edlg-foot .actions > #btnDelete { justify-self:start; }" in mobile
 
 
 def test_ui_rollback_footer_keeps_actions_together(app):
