@@ -177,7 +177,7 @@ def validate_uris(uris: list[str], *, allow_legacy: bool = False) -> list[str]:
     if not uris:
         return ["нужен хотя бы один адрес"]
     if len(uris) > cfg.LISTEN_MAX:
-        errors.append(f"не больше {cfg.LISTEN_MAX} адресов")
+        errors.append(f"не больше {cfg.LISTEN_MAX} привязок (адрес + порт)")
     known = _current_addresses() | {"127.0.0.1", "::1", "0.0.0.0", "::"}  # nosec B104 — сравнение, не bind
     seen: set[tuple[str, int]] = set()
     wildcard_ports: dict[int, str] = {}

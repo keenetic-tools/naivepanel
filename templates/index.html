@@ -75,7 +75,7 @@
       <p id="listenerBannerText"></p>
       <div class="actions">
         <button type="button" class="ghost" data-action="listenerBannerSetup"
-                id="btnListenerBannerSetup">Настроить</button>
+                id="btnListenerBannerSetup">Настроить адреса</button>
         <button type="button" class="ghost quiet" data-action="listenerBannerAck"
                 id="btnListenerBannerAck">Понятно</button>
       </div>
@@ -87,12 +87,19 @@
       <div id="e2eInfo" class="check-result">проверка: <span id="e2eMsg">ещё не выполнялась</span> <a id="e2eLogLink" href="#diagnostics" hidden>· Открыть журнал</a></div>
       <div id="e2eSpark" class="spark" hidden></div>
     </div>
+    <div class="status-pac panel-section">
+      <div class="sect-row">
+        <div class="hint">PAC-файл для автопрокси устройств в сети</div>
+        <div class="actions">
+          <button class="ghost" data-action="copyPac" id="btnPac"
+                  title="Скопировать адрес PAC-файла — вставьте его в настройки автопрокси устройства (прокси = listen активного пресета; адрес, по которому открыта панель, должен быть достижим с устройства)">Скопировать PAC</button>
+        </div>
+      </div>
+    </div>
     <div class="svcbtns secondary-actions" role="group" aria-label="Управление прокси">
       <button class="ghost" data-action="svc" data-arg="start" id="btnStart" disabled>Запуск</button>
       <button class="ghost danger" data-action="svc" data-arg="stop" id="btnStop" disabled>Стоп</button>
       <button class="ghost" data-action="svc" data-arg="restart" id="btnRestart" disabled>Рестарт</button>
-      <button class="ghost" data-action="copyPac" id="btnPac"
-              title="Скопировать адрес PAC-файла — вставьте его в настройки автопрокси устройства (прокси = listen активного пресета; адрес, по которому открыта панель, должен быть достижим с устройства)">Скопировать PAC</button>
     </div>
   </section>
 
@@ -121,11 +128,6 @@
     <!-- importFile вне .actions: скрытый input — ребёнок группы, он сбивает
          подсчёт nth-child в spanning-правиле нечётного хвоста -->
     <input type="file" id="importFile" accept=".json,application/json" style="display:none" aria-hidden="true" tabindex="-1">
-    <div class="actions secondary-actions" style="margin-top:10px">
-      <a class="btn" id="btnExport" href="/api/configs/export" title="Скачать все пресеты одним JSON. ВНИМАНИЕ: файл содержит пароли upstream!">Экспорт</a>
-      <button class="ghost" data-action="import"
-              title="Загрузить пресеты из ранее экспортированного JSON">Импорт</button>
-    </div>
     <div id="foSection" hidden>
       <h2 class="sect">Фейловер <span id="foCount" class="hint"></span></h2>
       <div id="foInfo" class="fo-info">фейловер: …</div>
@@ -148,22 +150,38 @@
                 title="Добавить все пресеты в цепочку (не больше 8)">Все в цепочку</button>
       </div>
     </div>
+    <h2 class="sect">Общий listen</h2>
+    <div class="sect-row">
+      <div id="listenerInfo" class="svcinfo">прокси слушает: …</div>
+      <div class="actions">
+        <button class="ghost" data-action="listenersOpen" id="btnListeners"
+                title="Адреса и порты, которые слушает naive. Общие для всех пресетов">Изменить адреса…</button>
+      </div>
+    </div>
+    <h2 class="sect">Данные пресетов</h2>
+    <div class="actions secondary-actions" style="margin-top:8px">
+      <a class="btn" id="btnExport" href="/api/configs/export" title="Скачать все пресеты одним JSON. ВНИМАНИЕ: файл содержит пароли upstream!">Экспорт</a>
+      <button class="ghost" data-action="import"
+              title="Загрузить пресеты из ранее экспортированного JSON">Импорт</button>
+    </div>
   </section>
 
   <section class="card view-panel" id="sec-diag" data-view-panel="diagnostics" hidden>
     <div class="view-header"><h2 data-view-title tabindex="-1">Диагностика</h2></div>
-    <div class="segmented" role="group" aria-label="Источник лога">
-      <button class="ghost iconbtn" id="btnSrcProxy" data-action="logSrc" data-arg="proxy"
-              aria-pressed="true" title="naiveproxy.log — вывод прокси">прокси</button>
-      <button class="ghost iconbtn" id="btnSrcPanel" data-action="logSrc" data-arg="panel"
-              aria-pressed="false" title="naivepanel.log — события самой панели: безопасность, обновление, обслуживание">панель</button>
-      <button class="ghost iconbtn" id="btnSrcAudit" data-action="logSrc" data-arg="audit"
-              aria-pressed="false" title="audit.jsonl — журнал действий: кто и что менял в панели">аудит</button>
+    <div class="log-controls">
+      <div class="segmented" role="group" aria-label="Источник лога">
+        <button class="ghost iconbtn" id="btnSrcProxy" data-action="logSrc" data-arg="proxy"
+                aria-pressed="true" title="naiveproxy.log — вывод прокси">прокси</button>
+        <button class="ghost iconbtn" id="btnSrcPanel" data-action="logSrc" data-arg="panel"
+                aria-pressed="false" title="naivepanel.log — события самой панели: безопасность, обновление, обслуживание">панель</button>
+        <button class="ghost iconbtn" id="btnSrcAudit" data-action="logSrc" data-arg="audit"
+                aria-pressed="false" title="audit.jsonl — журнал действий: кто и что менял в панели">аудит</button>
+      </div>
+      <button class="ghost" id="btnLogFilter" data-action="logFilter" aria-pressed="false">Только ошибки</button>
     </div>
     <pre class="log" id="log" tabindex="0" role="log" aria-label="Лог (последние записи)">…</pre>
     <div class="log-actions">
       <button class="ghost" data-action="loadLog">Обновить</button>
-      <button class="ghost" id="btnLogFilter" data-action="logFilter" aria-pressed="false">Только ошибки</button>
       <button class="ghost" data-action="logDownload">Скачать</button>
       <button class="ghost" data-action="logCopy">Копировать</button>
     </div>
@@ -171,7 +189,7 @@
 
   <section class="card view-panel" id="sec-system" data-view-panel="system" hidden>
     <div class="view-header"><h2 data-view-title tabindex="-1">Система</h2></div>
-    <h2 class="sect">Бинарник naive</h2>
+    <h2 class="sect">Прокси (naive)</h2>
     <div class="sect-row">
       <div id="nvInfo" style="font-size:12px;color:var(--mut)">бинарник: проверка…</div>
       <div class="actions">
@@ -193,6 +211,7 @@
         <button class="ghost" data-action="updateNotes" id="btnUpdNotes" hidden title="Описание грядущего релиза">Что нового</button>
       </div>
     </div>
+    <h2 class="sect">Бэкапы и откат</h2>
     <div class="sect-row">
       <div id="rbInfo" style="font-size:12px;color:var(--mut)">откат: …</div>
       <div class="actions">
@@ -200,7 +219,7 @@
                 title="Откат панели или бинарника naive на сохранённую версию — без SSH">Откат версий…</button>
       </div>
     </div>
-    <h2 class="sect">SSH</h2>
+    <h2 class="sect">Роутер / SSH</h2>
     <div class="sect-row">
       <div id="sshInfo" style="font-size:12px;color:var(--mut)">SSH: …</div>
       <div class="actions">
@@ -212,14 +231,12 @@
 
   <section class="card view-panel" id="sec-settings" data-view-panel="settings" hidden>
     <div class="view-header"><h2 data-view-title tabindex="-1">Настройки</h2></div>
-    <h2 class="sect">Доступ</h2>
+    <h2 class="sect">Панель</h2>
     <div class="sect-row">
-      <div id="listenerInfo" class="svcinfo">локальный вход: …</div>
+      <div id="pwInfo">пароль администратора: …</div>
       <div class="actions">
-        <button class="ghost solo" data-action="listenersOpen" id="btnListeners"
-                title="Адреса и порты, которые слушает naive. Общие для всех пресетов">Изменить…</button>
         <button class="ghost danger" data-action="pwOpen" id="btnPwChange" hidden
-                title="Сменить пароль текущего администратора (без SSH)">Сменить пароль…</button>
+                title="Сменить пароль администратора панели (без SSH)">Сменить пароль панели…</button>
       </div>
     </div>
     <h2 class="sect">Уведомления <span id="ntState" class="ntstate"
@@ -346,14 +363,14 @@
           aria-label="Закрыть редактор" title="Закрыть (Esc)"><svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></h2>
     </div>
     <div class="edlg-body">
+      <div id="listenerHint" class="shared-note hint">
+        <span class="shared-note-label">Общий listen для всех пресетов:</span>
+        <span id="listenerHintText">…</span>
+        <button type="button" class="ghost quiet" data-action="listenersOpen" id="btnListenerEdit"
+                title="Изменить общие адреса и порты прокси, не закрывая редактор">Изменить адреса…</button>
+      </div>
       <label for="f_name">Имя пресета (латиница, цифры, _ - .; до 64 символов)</label>
       <input id="f_name" pattern="[a-zA-Z0-9_\-.]{1,64}" autocomplete="off" spellcheck="false">
-
-      <div id="listenerHint" class="hint" style="margin-top:0">
-        <span id="listenerHintText">Локальный вход общий: …</span>
-        <button type="button" class="ghost quiet" data-action="listenersOpen" id="btnListenerEdit"
-                title="Изменить адреса и порты локального входа, не закрывая редактор">изменить…</button>
-      </div>
 
       <label for="f_upstream">Upstream URL (host[:port] или URI со схемой https://, http://, quic://)</label>
       <div style="display:flex;gap:8px">
@@ -410,7 +427,7 @@
 <dialog id="listenerDlg" aria-labelledby="listenerTitle">
   <form id="listenerForm">
     <div class="edlg-head">
-      <h2 id="listenerTitle" tabindex="-1">Локальный вход</h2>
+      <h2 id="listenerTitle" tabindex="-1">Адреса и порты прокси</h2>
       <button type="button" class="close" id="btnListenerCancel"
               data-action="listenersClose" aria-label="Закрыть"
               title="Закрыть (Esc)"><svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
@@ -423,7 +440,7 @@
       <div id="listenerRows"></div>
       <label class="chk" style="margin-top:10px">
         <input type="checkbox" id="listenerSamePort">
-        одинаковый порт для всех выбранных
+        одинаковый порт для каждого протокола
       </label>
       <details id="listenerAdvanced" class="listener-adv">
         <summary>Дополнительно — VPN и прочие интерфейсы</summary>

@@ -159,6 +159,8 @@
                   align-items:center; gap:var(--sp-3) var(--sp-4); }
   .check-result { min-width:0; color:var(--mut); font-size:var(--fs-13); overflow-wrap:anywhere; }
   .status-check .spark { grid-column:1 / -1; margin:0; }
+  .status-pac .hint { color:var(--mut); font-size:var(--fs-12); }
+  .status-pac .sect-row { margin-top:0; }
   /* ✕ закрытия редактора и диалога локального входа — компактная кнопка
      в конце заголовка (без этих правил кнопка рисуется первичной зелёной) */
   #editorTitle .close, #listenerDlg .close { order:2; flex:none; margin-left:auto; background:none; border:none; box-shadow:none;
@@ -318,16 +320,20 @@
   /* Проверка прокси — primary в .status-check; управление сервисом и PAC —
      вторичные действия ниже. Стоп/Рестарт делят строку, Запуск/PAC — во всю ширину. */
   .svcbtns { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:var(--sp-5); }
-  .svcbtns > #btnStart, .svcbtns > #btnPac { grid-column:1 / -1; }
+  .svcbtns > #btnStart { grid-column:1 / -1; }
   .secondary-actions { max-width:560px; }
-  /* Источники лога — один переключатель, не «пара + хвост»: на телефоне
-     три равные колонки, на десктопе — по ширине текста. */
-  .segmented { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin:0 0 10px; }
-  /* Тулбар лога: на телефоне 2×2, на десктопе — одна строка. */
+  /* Источники лога + фильтр — элементы управления просмотром над логом:
+     на телефоне фильтр под сегментами, на десктопе — одна строка. */
+  .log-controls { display:grid; grid-template-columns:1fr; gap:8px; margin:0 0 10px; }
+  .segmented { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin:0; }
+  /* Тулбар лога: действия под логом; на телефоне 2 колонки (хвост во всю
+     ширину), на десктопе — одна строка. */
   .log-actions { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:14px; }
+  .log-actions > :last-child:nth-child(odd) { grid-column:1 / -1; }
   @media (min-width:801px) {
-    .segmented, .log-actions { display:flex; flex-wrap:wrap; }
-    .segmented > button, .log-actions > button { flex:none; }
+    .log-controls, .segmented, .log-actions { display:flex; flex-wrap:wrap; }
+    .log-controls { align-items:center; }
+    .log-controls > button, .segmented > button, .log-actions > button { flex:none; }
   }
   /* ≥801px кнопочные группы — ряд по ширине текста: полоса 990×29 не показывает,
      что главное, а 2–4 зелёные на экране — ни одна. Сетка 1fr 1fr с нечётным
@@ -340,8 +346,10 @@
   .sect-row { display:flex; align-items:center; justify-content:space-between; gap:var(--sp-4); margin-top:var(--sp-2); }
   .sect-row > :first-child { min-width:0; }
   .sect-row .actions { margin-top:0; flex:none; }
-  /* «Доступ»: статус — текст, а не сетка метрик (1fr 1fr резала строку пополам) */
+  /* «Общий listen» и «Панель»: статус — текст, а не сетка метрик
+     (1fr 1fr резала строку пополам) */
   #listenerInfo { display:block; margin-bottom:0; }
+  #pwInfo { font-size:12px; color:var(--mut); }
   /* Редактор на десктопе: необратимое действие — у правого края, отдельно
      от «Сохранить»/«Сделать активным». */
   @media (min-width:801px) {
@@ -427,18 +435,28 @@
      правила для класса нет: в tg/pw-диалогах тот же класс размечает строку
      статуса. */
   #listenerDlg .hint, #listenerHint { color:var(--mut); font-size:var(--fs-12); }
-  /* подсказка локального входа в редакторе — текст и «изменить…» в одну строку */
-  #listenerHint { display:flex; flex-wrap:wrap; align-items:center; gap:0 var(--sp-2); }
-  .listener-row { display:flex; align-items:center; gap:var(--sp-2);
-                  padding:var(--sp-2); margin-top:6px; border:1px solid var(--border);
-                  border-radius:var(--r-s); flex-wrap:wrap; }
-  .listener-row .chk { flex:1; min-width:170px; margin:0; }
-  .listener-row .laddr { font-family:var(--font-mono); font-size:var(--fs-13); }
-  .listener-row .lname { color:var(--mut); font-size:var(--fs-12); }
-  .listener-row select, .listener-row input[type="number"] { width:auto; }
-  .listener-row input[type="number"] { width:92px; }
-  .listener-row.invalid { border-color:var(--err); background:var(--err-tint); }
-  .listener-row .lwarn { color:var(--err); font-size:var(--fs-12); }
+  /* общий listen в редакторе — отдельный блок «для всех пресетов», а не
+     поле конкретного пресета */
+  .shared-note { display:flex; flex-wrap:wrap; align-items:center;
+                 gap:var(--sp-1) var(--sp-2); margin:var(--sp-3) 0 0;
+                 padding:var(--sp-2) var(--sp-3); background:var(--sel-bg);
+                 border:1px solid var(--border); border-radius:var(--r-s);
+                 color:var(--mut); font-size:var(--fs-12); }
+  .shared-note-label { color:var(--fg); font-weight:600; }
+  .listener-group { padding:var(--sp-2); margin-top:6px; border:1px solid var(--border);
+                    border-radius:var(--r-s); }
+  .listener-head { display:flex; align-items:center; gap:var(--sp-2); flex-wrap:wrap; }
+  .listener-head .chk { flex:1; min-width:170px; margin:0; }
+  .listener-head .laddr { font-family:var(--font-mono); font-size:var(--fs-13); }
+  .listener-head .lname { color:var(--mut); font-size:var(--fs-12); }
+  .listener-bindings { display:flex; flex-direction:column; gap:6px; margin-top:6px; }
+  .listener-binding { display:flex; align-items:center; gap:var(--sp-2); flex-wrap:wrap; }
+  .listener-binding select, .listener-binding input[type="number"] { width:auto; }
+  .listener-binding input[type="number"] { width:92px; }
+  .listener-add { align-self:flex-start; }
+  .listener-del { flex:none; min-width:32px; }
+  .listener-group.invalid { border-color:var(--err); background:var(--err-tint); }
+  .listener-group .lwarn { color:var(--err); font-size:var(--fs-12); }
   .listener-adv { margin-top:var(--sp-3); }
   @media (max-width:800px) {
     #listenerDlg { position:fixed; inset:0; width:100%; height:100dvh;
@@ -449,8 +467,8 @@
     /* строка адреса в два ряда: подпись целиком сверху, схема и порт — рядом
        под ней. Иначе select висит справа от подписи, а порт падает на второй
        ряд один. */
-    .listener-row .chk { flex:1 1 100%; }
-    .listener-row select, .listener-row input[type="number"] { flex:1 1 0; min-width:0; }
+    .listener-head .chk { flex:1 1 100%; }
+    .listener-binding select, .listener-binding input[type="number"] { flex:1 1 0; min-width:0; }
   }
   #confirmMsg { margin:0; white-space:pre-line; }
   .dlgtitle { margin:0; font-weight:600; }

@@ -2189,7 +2189,7 @@ def test_ui_guidelines_doc_pins_structure(app):
     assert "переименование" in doc.lower()
     assert "--sp-4" in doc and "inline-SVG" in doc
     for contract in ("nav-flag", "#navStatus", ".sect-row", "Alt+1", "Перейти к содержанию",
-                     "Выше в цепочке", "изменить…", "#e2eLogLink", "#statusNote"):
+                     "Выше в цепочке", "Изменить адреса…", "#e2eLogLink", "#statusNote"):
         assert contract in doc, contract
 
 
@@ -3046,7 +3046,7 @@ def test_activate_missing_listen_409_points_to_settings(client, app, monkeypatch
     r = client.post("/api/configs/home/activate", headers=CSRF)
     assert r.status_code == 409
     desc = r.get_json()["description"]  # JSON идёт с \u-экранированием
-    assert "10.8.0.1" in desc and "Настройки → Доступ" in desc
+    assert "10.8.0.1" in desc and "Пресеты → Общий listen" in desc
 
 
 def test_put_listeners_rejects_invalid_scheme_and_bool_port(client, app):
@@ -3186,7 +3186,7 @@ def test_ui_listener_dialog_frame_matches_editor(app):
     assert "#listenerTitle:focus { outline:none; }" in css
     # на ≤800px строка адреса двухрядная: подпись сверху, схема и порт рядом
     assert re.search(r"@media \(max-width:800px\)[\s\S]*?"
-                     r"\.listener-row \.chk \{ flex:1 1 100%; \}", css)
+                     r"\.listener-head \.chk \{ flex:1 1 100%; \}", css)
 
 
 def test_ui_listener_save_behavior(app, tmp_path):
@@ -3251,6 +3251,9 @@ async function refreshAll() { log.refresh += 1; }
   await run('lan_new_no_wan', {rows: [...port1081, {scheme:'http', address:'127.0.0.1', port:8080}],
     running: true, answer: true});
   await run('empty', {rows: [], running: true, answer: true});
+  await run('duplicate', {rows: [
+    {scheme:'socks', address:'127.0.0.1', port:1080},
+    {scheme:'http', address:'127.0.0.1', port:1080}], running: true, answer: true});
   console.log(JSON.stringify(out));
 })();
 """
@@ -3260,6 +3263,8 @@ async function refreshAll() { log.refresh += 1; }
     assert r["noop"] == {"puts": [], "confirm": None, "confirmN": 0, "toasts": [],
                          "refresh": 0, "msg": "Изменений нет"}
     assert r["empty"]["msg"] == "Выберите хотя бы один адрес" and not r["empty"]["puts"]
+    assert r["duplicate"]["puts"] == [] and r["duplicate"]["confirmN"] == 0
+    assert "указан дважды" in r["duplicate"]["msg"]
 
     # прокси работает: смена подтверждается, отмена не шлёт запрос
     c = r["cancel"]
@@ -3293,7 +3298,9 @@ function el(id) {
   return els[id];
 }
 const $ = (id) => el(id);
-""" + _ui_fn(html, "escapeHtml") + _ui_fn(html, "listenerRow") + _ui_fn(html, "renderListenerRows") + """
+const IC = {x:'X'};
+""" + _ui_fn(html, "escapeHtml") + _ui_fn(html, "listenerBinding") \
+        + _ui_fn(html, "listenerGroup") + _ui_fn(html, "renderListenerRows") + """
 renderListenerRows({
   rows: [{scheme:'socks', address:'::1', port:1080}],
   interfaces: [{name:'lo', address:'127.0.0.1', kind:'loopback', available:true}],
@@ -3306,6 +3313,253 @@ console.log(JSON.stringify({rows: els.listenerRows.innerHTML,
     assert "::1" in result["rows"]
     assert result["dropHidden"] is True
     assert "все интерфейсы, включая WAN" in result["rows"]
+
+
+def test_ui_listener_groups_keep_multiple_bindings_for_same_address(app, tmp_path):
+    """Один адрес — одна группа с несколькими привязками scheme+port;
+    сохранённый массив на один адрес отрисовывается без потери строк."""
+    html = _ui_all()
+    script = """
+const els = {};
+function el(id) {
+  if (!els[id]) els[id] = {innerHTML:'', hidden:false, checked:false,
+    querySelector: () => null, querySelectorAll: () => []};
+  return els[id];
+}
+const $ = (id) => el(id);
+const IC = {x:'X'};
+""" + _ui_fn(html, "escapeHtml") + _ui_fn(html, "listenerBinding") \
+        + _ui_fn(html, "listenerGroup") + _ui_fn(html, "renderListenerRows") + """
+renderListenerRows({
+  rows: [
+    {scheme:'socks', address:'127.0.0.1', port:1080},
+    {scheme:'http', address:'127.0.0.1', port:8080}
+  ],
+  interfaces: [
+    {name:'lo', address:'127.0.0.1', kind:'loopback', available:true},
+    {name:'br0', address:'192.168.1.1', kind:'lan', available:true}
+  ],
+  invalid: []
+});
+const html = els.listenerRows.innerHTML;
+const groups = html.split('class="listener-group').slice(1);
+const lo = groups.find(g => g.includes('data-address="127.0.0.1"')) || '';
+console.log(JSON.stringify({
+  loGroups: groups.filter(g => g.includes('data-address="127.0.0.1"')).length,
+  loBindings: (lo.match(/class="listener-binding"/g) || []).length,
+  loHasSocks: lo.includes('value="socks" selected') && lo.includes('value="1080"'),
+  loHasHttp: lo.includes('value="http" selected') && lo.includes('value="8080"'),
+  addBtn: lo.includes('data-listener-add'),
+  addContext: lo.includes('+ ещё порт/протокол<span class="sr-only"> для 127.0.0.1 (lo)</span>'),
+  delHiddenForSingle: (groups.find(g => g.includes('data-address="192.168.1.1"')) || '')
+    .includes('data-listener-remove hidden'),
+}));
+"""
+    out = _ui_node(tmp_path, script)
+    assert out["loGroups"] == 1, "адрес должен быть одной группой"
+    assert out["loBindings"] == 2, "обе привязки одного адреса должны сохраниться"
+    assert out["loHasSocks"] and out["loHasHttp"]
+    assert out["addBtn"] is True and out["addContext"] is True
+    assert out["delHiddenForSingle"] is True
+
+
+def test_ui_listener_payload_and_next_binding(app, tmp_path):
+    """Payload собирает все привязки выбранных групп; следующая привязка
+    выбирает свободный протокол и не дублирует занятый порт адреса."""
+    html = _ui_all()
+    script = """
+function mkBinding(scheme, port) {
+  const s = {value: scheme}, p = {value: String(port)};
+  return {querySelector: (sel) => sel === '[data-listener-scheme]' ? s
+    : sel === '[data-listener-port]' ? p : null};
+}
+const groups = [{
+  dataset: {address: '127.0.0.1'},
+  querySelector: (sel) => sel === '[data-listener-pick]' ? {checked: true} : null,
+  querySelectorAll: (sel) => sel === '.listener-binding'
+    ? [mkBinding('socks', 1080), mkBinding('http', 8080)] : []
+}, {
+  dataset: {address: '192.168.1.1'},
+  querySelector: (sel) => sel === '[data-listener-pick]' ? {checked: false} : null,
+  querySelectorAll: () => []
+}];
+const $ = (id) => id === 'listenerDlg'
+  ? {querySelectorAll: (sel) => sel === '.listener-group' ? groups : []}
+  : {checked: false};
+""" + _ui_fn(html, "listenerRowsPayload") + _ui_fn(html, "nextListenerBinding") + """
+const rows = listenerRowsPayload();
+const next = {
+  socksOnly: nextListenerBinding([{scheme:'socks', port:1080}]),
+  httpOnly: nextListenerBinding([{scheme:'http', port:8080}]),
+  both: nextListenerBinding([{scheme:'socks', port:1080}, {scheme:'http', port:8080}]),
+};
+console.log(JSON.stringify({rows, next}));
+"""
+    out = _ui_node(tmp_path, script)
+    assert out["rows"] == [
+        {"scheme": "socks", "address": "127.0.0.1", "port": 1080},
+        {"scheme": "http", "address": "127.0.0.1", "port": 8080},
+    ]
+    assert out["next"] == {
+        "socksOnly": {"scheme": "http", "port": 8080},
+        "httpOnly": {"scheme": "socks", "port": 1080},
+        "both": {"scheme": "socks", "port": 1081},
+    }
+
+
+def test_ui_listener_same_port_is_per_protocol_across_addresses(app, tmp_path):
+    """Same-port не сталкивает socks/http на одном адресе: копирует порт
+    только того же протокола на другие адреса."""
+    html = _ui_all()
+    script = """
+function group(address) { return {dataset: {address}}; }
+const gA = group('127.0.0.1'), gB = group('192.168.1.1');
+function binding(g, scheme, port) {
+  const sel = {value: scheme}, inp = {value: String(port)};
+  const b = {
+    closest: (sel) => sel === '.listener-group' ? g : null,
+    querySelector: (s) => s === '[data-listener-scheme]' ? sel
+      : s === '[data-listener-port]' ? inp : null,
+  };
+  b.sel = sel; b.inp = inp;
+  return b;
+}
+const aSocks = binding(gA, 'socks', 1080);
+const aSocks2 = binding(gA, 'socks', 1091);
+const aHttp = binding(gA, 'http', 8080);
+const bSocks = binding(gB, 'socks', 1081);
+const bHttp = binding(gB, 'http', 8081);
+const pairs = [aSocks, aSocks2, aHttp, bSocks, bHttp].map(b => ({group: b.closest('.listener-group'), binding: b}));
+function listenerCheckedBindings() { return pairs; }
+const $ = (id) => id === 'listenerSamePort' ? {checked: true} : null;
+""" + _ui_fn(html, "listenerBindingScheme") + _ui_fn(html, "listenerBindingPort") \
+        + _ui_fn(html, "samePortPeers") + _ui_fn(html, "applySamePortFrom") \
+        + _ui_fn(html, "syncSamePorts") + """
+syncSamePorts();
+const afterSync = [aSocks.inp.value, aHttp.inp.value, bSocks.inp.value, bHttp.inp.value];
+bSocks.inp.value = '1090';
+applySamePortFrom(bSocks);
+console.log(JSON.stringify({afterSync, afterEdit: [aSocks.inp.value, bSocks.inp.value],
+  extra: aSocks2.inp.value}));
+"""
+    out = _ui_node(tmp_path, script)
+    assert out["afterSync"] == ["1080", "8080", "1080", "8080"]
+    assert out["afterEdit"] == ["1090", "1090"]
+    assert out["extra"] == "1091", "дополнительная привязка того же протокола независима"
+
+
+def test_ui_listener_add_same_port_avoids_self_conflict(app, tmp_path):
+    """Подхват порта того же протокола при добавлении привязки не должен
+    создавать дубль address+port на этом же адресе."""
+    html = _ui_all()
+    script = """
+const $ = () => null;
+""" + _ui_fn(html, "samePortInheritedPort") + """
+console.log(JSON.stringify({
+  bothPresent: samePortInheritedPort('socks', [
+    {scheme:'socks', port:1080}, {scheme:'http', port:8080}], '1080'),
+  portTaken: samePortInheritedPort('socks', [
+    {scheme:'http', port:1080}], '1080'),
+  firstSocks: samePortInheritedPort('socks', [
+    {scheme:'http', port:8079}], '1080'),
+  extraSocks: samePortInheritedPort('socks', [
+    {scheme:'socks', port:1081}], '1080'),
+  noPeer: samePortInheritedPort('socks', [], null),
+}));
+"""
+    out = _ui_node(tmp_path, script)
+    assert out == {
+        "bothPresent": None,
+        "portTaken": None,
+        "firstSocks": "1080",
+        "extraSocks": None,
+        "noPeer": None,
+    }
+
+
+def test_ui_listener_update_group_toggles_controls(app, tmp_path):
+    """Чекбокс адреса включает/выключает все привязки; × остаётся только
+    у выбранной группы с несколькими привязками."""
+    html = _ui_all()
+    script = """
+function mkEl() {
+  return {disabled:false, hidden:false, textContent:'', attrs:{},
+    setAttribute(k, v) { this.attrs[k] = v; }};
+}
+function mkBinding() {
+  const scheme = mkEl(), port = mkEl(), del = mkEl();
+  return {
+    scheme, port, del,
+    querySelector(sel) {
+      if (sel === '[data-listener-scheme]') return scheme;
+      if (sel === '[data-listener-port]') return port;
+      if (sel === '[data-listener-remove]') return del;
+      return null;
+    },
+    querySelectorAll(sel) { return sel.includes('scheme') ? [scheme, port] : []; },
+  };
+}
+const b1 = mkBinding(), b2 = mkBinding();
+const pick = {checked:false};
+const add = mkEl();
+const laddr = {textContent:'127.0.0.1'}, lname = {textContent:'(lo)'};
+const group = {
+  dataset: {address:'127.0.0.1'},
+  querySelector(sel) {
+    if (sel === '[data-listener-pick]') return pick;
+    if (sel === '.laddr') return laddr;
+    if (sel === '.lname') return lname;
+    if (sel === '[data-listener-add]') return add;
+    return null;
+  },
+  querySelectorAll(sel) { return sel === '.listener-binding' ? [b1, b2] : []; },
+};
+""" + _ui_fn(html, "updateListenerGroup") + """
+updateListenerGroup(group);
+const off = {disabled:b1.scheme.disabled, del:b1.del.hidden, add:add.hidden};
+pick.checked = true;
+updateListenerGroup(group);
+const on = {disabled:b1.scheme.disabled, del:b1.del.hidden, add:add.hidden,
+            label:b1.scheme.attrs['aria-label'],
+            delLabel:b2.del.attrs['aria-label']};
+b2.del.hidden = true;
+group.querySelectorAll = () => [b1];
+updateListenerGroup(group);
+const single = {del:b1.del.hidden, delLabel:b1.del.attrs['aria-label']};
+console.log(JSON.stringify({off, on, single}));
+"""
+    out = _ui_node(tmp_path, script)
+    assert out["off"] == {"disabled": True, "del": True, "add": True}
+    assert out["on"]["disabled"] is False and out["on"]["del"] is False and out["on"]["add"] is False
+    assert out["on"]["label"] == "Схема для 127.0.0.1 (lo), привязка 1"
+    assert out["on"]["delLabel"] == "Убрать привязку: 127.0.0.1 (lo), привязка 2"
+    assert out["single"] == {"del": True,
+                             "delLabel": "Убрать привязку: 127.0.0.1 (lo)"}
+
+
+def test_ui_listener_hint_has_single_label(app, tmp_path):
+    """В редакторе пресета подпись «Общий listen для всех пресетов» не
+    дублируется внутри #listenerHintText."""
+    html = _ui_all()
+    script = """
+const els = {
+  listenerInfo: {textContent:'', title:''},
+  listenerHint: {},
+  listenerHintText: {textContent:''},
+};
+const $ = (id) => els[id];
+let lastListenerInfo = '', lastListenerHint = '';
+""" + _ui_fn(html, "renderListeners") + """
+renderListeners({listeners: {listen: ['socks://127.0.0.1:1080'], invalid: [], migration: {}}});
+console.log(JSON.stringify({
+  info: els.listenerInfo.textContent,
+  hint: els.listenerHintText.textContent,
+}));
+"""
+    out = _ui_node(tmp_path, script)
+    assert out["info"] == "прокси слушает: socks://127.0.0.1:1080"
+    assert out["hint"] == "socks://127.0.0.1:1080"
+    assert "Общий listen" not in out["hint"]
 
 
 def test_ui_listener_show_wan_keeps_unsaved_edits(app, tmp_path):
@@ -5359,6 +5613,54 @@ def test_ui_has_naive_binary_controls(app):
 
 # --- UI: смена пароля администратора -------------------------------------------
 
+def test_ui_system_sections_split_by_component_and_rollback_shared(app, tmp_path):
+    """«Система» делится по компонентам; откат панели и naive — общая
+    секция «Бэкапы и откат», её строка показывает бэкапы обоих."""
+    html = _ui_html()
+    system = html.split('id="sec-system"', 1)[1].split('</section>', 1)[0]
+    heads = ('<h2 class="sect">Прокси (naive)</h2>',
+             '<h2 class="sect">Панель</h2>',
+             '<h2 class="sect">Бэкапы и откат</h2>',
+             '<h2 class="sect">Роутер / SSH</h2>')
+    for head in heads:
+        assert head in system, head
+    assert [system.index(h) for h in heads] == sorted(system.index(h) for h in heads)
+    rollback = system.split(heads[2], 1)[1].split(heads[3], 1)[0]
+    assert 'id="rbInfo"' in rollback and 'data-action="rollbackOpen"' in rollback
+    panel = system.split(heads[1], 1)[1].split(heads[2], 1)[0]
+    assert 'id="sysinfo"' in panel and 'id="updInfo"' in panel
+    assert 'data-action="rollbackOpen"' not in panel
+    assert "Бинарник naive</h2>" not in system
+
+    script = """
+const els = {};
+function el(id) {
+  if (!els[id]) els[id] = {textContent:'', hidden:false, disabled:false, innerHTML:''};
+  return els[id];
+}
+const $ = (id) => el(id);
+let rb = null;
+""" + _ui_fn(html, "fmtBytes") + _ui_fn(html, "escapeHtml") + _ui_fn(html, "renderRollback") + """
+renderRollback();
+const none = els.rbInfo.textContent;
+rb = {current:'0.37.0', panel:[
+  {version:'v0.37.0', size:2048, ts:1},
+  {version:'v0.36.1', size:1024, ts:0}
+], binary:{present:true, tag:'v113.0.5672.3-1', size:100}};
+renderRollback();
+const both = els.rbInfo.textContent;
+rb = {current:'0.37.0', panel:[], binary:{present:false}};
+renderRollback();
+const noBin = els.rbInfo.textContent;
+console.log(JSON.stringify({none, both, noBin}));
+"""
+    out = _ui_node(tmp_path, script)
+    assert "недоступен" in out["none"]
+    for part in ("панель", "2", "3,0 КБ", "naive", "v113.0.5672.3-1"):
+        assert part in out["both"], part
+    assert "бэкапа нет" in out["noBin"]
+
+
 def test_ui_has_password_change_controls(app):
     html = _ui_all()
     for marker in ('id="pwDlg"', 'data-action="pwOpen"', 'id="pwCurrent"',
@@ -5370,24 +5672,37 @@ def test_ui_has_password_change_controls(app):
     assert 'minlength="8"' not in html
 
 
-def test_ui_password_opener_lives_in_access_section(app):
+def test_ui_password_lives_in_panel_settings_not_with_listener(app):
     html = _ui_html()
     settings = html.split('id="sec-settings"', 1)[1].split('</section>', 1)[0]
-    assert '<h2 class="sect">Доступ</h2>' in settings
-    access = settings.split('<h2 class="sect">Доступ</h2>', 1)[1]
-    access = access.split('<h2 class="sect">Уведомления</h2>', 1)[0]
-    assert 'id="btnListeners"' in access and 'id="btnPwChange"' in access
-    assert access.index('id="btnListeners"') < access.index('id="btnPwChange"')
-    group = access.split('id="btnListeners"', 1)[1].split('</div>', 1)[0]
-    assert 'id="btnPwChange"' in group, "пароль должен делить .actions с «Изменить…»"
-    tag = access.split('id="btnListeners"', 1)[0].rsplit('<button', 1)[-1]
-    assert 'class="ghost solo"' in tag, "без auth «Изменить…» занимает строку целиком"
+    assert '<h2 class="sect">Доступ</h2>' not in settings
+    assert '<h2 class="sect">Панель</h2>' in settings
+    panel = settings.split('<h2 class="sect">Панель</h2>', 1)[1]
+    panel = panel.split('<h2 class="sect">Уведомления</h2>', 1)[0]
+    assert 'id="pwInfo"' in panel and 'id="btnPwChange"' in panel
+    assert 'id="btnListeners"' not in settings, "listen — не настройка панели"
+    tag = panel.split('id="btnPwChange"', 1)[0].rsplit('<button', 1)[-1]
+    assert 'class="ghost danger"' in tag
+    assert 'id="btnPwChange" hidden' in panel
+    assert "Сменить пароль панели…" in panel
+
+    presets = html.split('id="sec-presets"', 1)[1].split('</section>', 1)[0]
+    assert '<h2 class="sect">Общий listen</h2>' in presets
+    listen = presets.split('<h2 class="sect">Общий listen</h2>', 1)[1]
+    listen = listen.split('<h2 class="sect">Данные пресетов</h2>', 1)[0]
+    assert 'id="listenerInfo"' in listen and 'id="btnListeners"' in listen
+    tag = listen.split('id="btnListeners"', 1)[0].rsplit('<button', 1)[-1]
+    assert 'class="ghost"' in tag and "solo" not in tag
+    assert "Изменить адреса…" in listen
+    assert presets.index('id="foSection"') < presets.index('id="listenerInfo"')
+    assert presets.index('id="listenerInfo"') < presets.index('id="btnExport"')
 
 
-def test_ui_access_solo_tracks_password_visibility(app):
+def test_ui_panel_section_password_tracks_auth(app):
     fn = _ui_fn(_ui_html(), "renderStatus")
     assert "$('btnPwChange').hidden = !st.auth.enabled" in fn
-    assert "$('btnListeners').classList.toggle('solo'" in fn
+    assert "$('pwInfo').textContent" in fn
+    assert "$('btnListeners').classList.toggle('solo'" not in fn
 
 
 # --- E2E-проверка: реальный запрос через listen-прокси --------------------------
@@ -5991,7 +6306,7 @@ def test_failover_listen_missing_notified_and_audited(client, app, env, monkeypa
         {"event": "listen-missing", "active": "home", "missing": ["10.8.0.1"]})
     app.mon._report_failover_event({"event": "listen-restored", "active": "home"})
     assert [e for e, _ in sent] == ["failover_listen_missing", "failover_listen_restored"]
-    assert "10.8.0.1" in sent[0][1] and "Настройки → Доступ" in sent[0][1]
+    assert "10.8.0.1" in sent[0][1] and "Пресеты → Общий listen" in sent[0][1]
     entry = next(e for e in _audit_lines(env) if e["event"] == "failover.listen_missing")
     assert entry["actor"] == "monitor" and entry["name"] == "home"
 
@@ -6030,7 +6345,7 @@ def test_ui_failover_lives_with_presets(app):
                    'id="foCount"', 'data-action="foAll"', 'data-action="foToggle"',
                    'data-action="foUp"', 'data-action="foDown"',
                    "groupPresets", "foMoveTo", "canReorderChain",
-                   "Добавить в цепочку", "FO_CHAIN_MAX",
+                   "В цепочку", "FO_CHAIN_MAX",
                    "captureFocus", "restoreFocus",
                    'id="foEnabled" aria-label="Автофейловер включён" disabled',
                    'id="foAuto" aria-label="Возвращать на основной" disabled',
@@ -6146,7 +6461,7 @@ let foChainArr = ['home', 'eu', 'us'], foBusy = false;
 const FO_CHAIN_MAX = 8, isActivePreset = () => false, presetMeta = () => 'meta', escapeHtml = (s) => s;
 let reorder = true;
 const canReorderChain = () => reorder;
-""" + _ui_fn(html, "openPresetMenu") + """
+""" + _ui_fn(html, "chainAvailable") + _ui_fn(html, "openPresetMenu") + """
 const out = {};
 const items = () => els.pmActions.innerHTML.match(/data-action="fo(?:Up|Down)"[^>]*>[^<]*/g)
   .map((s) => s.replace(/ data-arg="[^"]*"/, ''));
@@ -6350,7 +6665,7 @@ console.log(JSON.stringify([viewShortcut(ev({})), viewShortcut(ev({code: 'Digit3
         "overview", "diagnostics", "settings", None, None, None, None, None, None, None, None]
     keydown = html.split("document.addEventListener('keydown'", 1)[1]
     assert "viewShortcut(e)" in keydown and "location.hash = '#' + view" in keydown
-    for marker in ("skipCloseOnTab($('editorTitle'), () => $('f_name'))",
+    for marker in ("skipCloseOnTab($('editorTitle'), () => $('btnListenerEdit'))",
                    "skipCloseOnTab($('listenerTitle'), () => $('listenerDlg').querySelector('[data-listener-pick]'))"):
         assert marker in html, marker
     fn = _ui_fn(html, "skipCloseOnTab")
@@ -9410,19 +9725,24 @@ def test_ui_overview_system_split(app):
 
 
 def test_ui_overview_button_grid(app):
-    """E2E — primary; сервисные действия — компактной вторичной сеткой."""
+    """E2E — primary; сервисные действия — компактной вторичной сеткой;
+    PAC — отдельный клиентский блок, не в группе управления прокси."""
     html = _ui_html()
     match = re.search(r'<div class="svcbtns secondary-actions"[^>]*>([\s\S]*?)</div>', html)
     assert match, "вторичные кнопки Обзора не переведены на сетку .svcbtns"
     grid = match.group(1)
-    for bid in ("btnStart", "btnStop", "btnRestart", "btnPac"):
+    for bid in ("btnStart", "btnStop", "btnRestart"):
         assert f'id="{bid}"' in grid, f"{bid} не в .svcbtns"
+    assert 'id="btnPac"' not in grid, "PAC не должен быть в группе управления прокси"
     assert 'id="btnE2e"' not in grid
+    pac = re.search(r'<div class="status-pac panel-section">([\s\S]*?)</div>\s*</div>', html)
+    assert pac and 'id="btnPac"' in pac.group(1), "PAC не в отдельном .status-pac"
     check = re.search(r'<div class="status-check panel-section">([\s\S]*?)</div>\s*</div>', html)
     assert check and 'id="btnE2e"' in check.group(1) and 'id="e2eInfo"' in check.group(1)
     css = html.split("</style>", 1)[0]
-    assert ".svcbtns > #btnStart, .svcbtns > #btnPac" in css, \
-        "нет spanning-правила для Запуск/PAC"
+    assert ".svcbtns > #btnStart" in css, \
+        "нет spanning-правила для Запуск"
+    assert ".svcbtns > #btnPac" not in css, "PAC остался в spanning-правиле .svcbtns"
 
 
 def test_ui_actions_button_grid(app):
@@ -9441,8 +9761,9 @@ def test_ui_actions_button_grid(app):
         "остался мёртвый .wide"
     assert ".row {" not in css and 'class="row"' not in html, \
         "ряд редактора не переведён с .row на .actions"
-    # Primary и его результат идут до вторичных service/PAC-действий.
+    # Primary и его результат идут до PAC и вторичных service-действий.
     assert html.index('id="btnE2e"') < html.index('id="e2eInfo"') < html.index('id="btnPac"')
+    assert html.index('id="btnPac"') < html.index('class="svcbtns secondary-actions"')
     # скрытый #importFile — не ребёнок группы пресетов: он сбивает
     # nth-child-подсчёт spanning-правила (поймано live bbox-проверкой)
     grp = html.split('data-action="newPreset"', 1)[1].split("</div>", 1)[0]
@@ -9492,7 +9813,8 @@ def test_ui_desktop_actions_are_compact_and_sections_are_rows(app):
     assert ".sect-row .actions { grid-template-columns:1fr; margin-top:var(--sp-2); }" in mobile
     html = UI_HTML.read_text(encoding="utf-8")
     for card, infos in (("sec-system", ("nvInfo", "sysinfo", "updInfo", "rbInfo", "sshInfo")),
-                        ("sec-settings", ("listenerInfo",))):
+                        ("sec-presets", ("listenerInfo",)),
+                        ("sec-settings", ("pwInfo",))):
         body = html.split('id="' + card + '"', 1)[1].split("</section>", 1)[0]
         assert body.count('<div class="sect-row">') == len(infos), card
         for info in infos:
@@ -9506,13 +9828,23 @@ def test_ui_desktop_actions_are_compact_and_sections_are_rows(app):
 def test_ui_diagnostics_controls_use_compact_groups(app):
     html = _ui_html()
     diag = html.split('id="sec-diag"', 1)[1].split('</section>', 1)[0]
-    assert '<div class="segmented" role="group" aria-label="Источник лога">' in diag
-    assert '<div class="log-actions">' in diag
+    controls = diag.split('<div class="log-controls">', 1)[1]
+    controls = controls.split('<pre ', 1)[0]
+    assert '<div class="segmented" role="group" aria-label="Источник лога">' in controls
+    assert 'id="btnLogFilter"' in controls, "фильтр — элемент управления просмотром"
+    actions = diag.split('<div class="log-actions">', 1)[1]
+    assert diag.index('id="log"') < diag.index('<div class="log-actions">')
+    assert 'id="btnLogFilter"' not in actions, "фильтр не должен жить среди действий"
+    for marker in ('data-action="loadLog"', 'data-action="logDownload"',
+                   'data-action="logCopy"'):
+        assert marker in actions, marker
     assert 'class="actions"' not in diag
     css = UI_CSS.read_text(encoding="utf-8")
+    assert ".log-controls { display:grid; grid-template-columns:1fr" in css
     assert ".segmented { display:grid; grid-template-columns:repeat(3,1fr)" in css
     assert ".log-actions { display:grid; grid-template-columns:1fr 1fr" in css
-    assert ".segmented, .log-actions { display:flex; flex-wrap:wrap; }" in css
+    assert ".log-actions > :last-child:nth-child(odd) { grid-column:1 / -1; }" in css
+    assert ".log-controls, .segmented, .log-actions { display:flex;" in css
 
 
 def test_ui_diagnostics_log_uses_free_height(app):
@@ -10020,10 +10352,52 @@ def test_p0_preset_menu_has_labelled_actions(app):
     assert 'id="pmActions"' in html
     menu = _ui_fn(html, "openPresetMenu")
     for label in ("Сделать активным", "Дублировать",
-                  "Добавить в цепочку", "Убрать из цепочки", "Удалить"):
+                  "Убрать из цепочки", "Удалить"):
         assert label in menu, label
+    assert "Добавить в цепочку" not in menu, \
+        "у пресета вне цепочки уже есть прямое «В цепочку» — дубль в меню не нужен"
+    assert "chainAvailable()" in menu
     assert "isActivePreset" in menu
     assert "presetMenuDlg" in menu or "showModal" in menu
+
+
+def test_ui_chain_hidden_with_single_preset(app, tmp_path):
+    """При <2 пресетах цепочка скрыта целиком: нет роли, стрелок, «В цепочку»
+    и пунктов цепочки в меню; со вторым пресетом управление возвращается."""
+    html = _ui_all()
+    assert "function chainAvailable(" in html
+    row = _ui_fn(html, "renderPresetRow")
+    presets_fn = _ui_fn(html, "renderPresets")
+    assert "chainAvailable()" in row and "chainAvailable()" in presets_fn
+    script = """
+const IC = {more:'MORE', up:'UP', down:'DOWN'};
+function escapeHtml(s) { return String(s); }
+let lastPresets = [], foChainArr = [], foBusy = false, current = null, activeName = null;
+let FO_CHAIN_MAX = 8;
+const $ = () => ({value:''});
+""" + _ui_fn(html, "proxyHost") + _ui_fn(html, "presetMeta") \
+        + _ui_fn(html, "isActivePreset") + _ui_fn(html, "canReorderChain") \
+        + _ui_fn(html, "chainDndEnabled") + _ui_fn(html, "chainAvailable") \
+        + _ui_fn(html, "renderPresetRow") + """
+const p = {name:'home', proxy:'https://u:p@host', active:false, username:'u'};
+const backup = {name:'backup', proxy:'https://h', active:false};
+lastPresets = [p];
+const one = renderPresetRow(p);
+lastPresets = [p, backup];
+foChainArr = ['backup'];
+const two = renderPresetRow(p);
+console.log(JSON.stringify({one, two}));
+"""
+    out = _ui_node(tmp_path, script)
+    one = out["one"]
+    assert "В цепочку" not in one and "chain-add" not in one
+    assert "data-chain-index" not in one and "reorder" not in one
+    assert "основной" not in one and "резерв" not in one
+    two = out["two"]
+    assert "В цепочку" in two and 'data-action="foToggle"' in two
+    assert "data-chain-index" not in two  # p вне цепочки
+    # поиск при одном пресете не обещает менять порядок
+    assert "reorderHint').hidden = !q || !chainAvailable()" in presets_fn
 
 
 def test_existing_preset_name_is_editable_and_current_name_is_allowed(app):
@@ -10111,7 +10485,9 @@ def test_ui_preset_editor_has_no_listen_field(app):
     html = _ui_all()
     assert 'id="f_listen"' not in html
     assert 'id="listenerHint"' in html
-    assert "Локальный вход общий" in html
+    assert "Общий listen для всех пресетов" in html
+    assert "Локальный вход общий" not in html
+    assert "Изменить адреса…" in html
 
 
 def test_ui_has_listener_migration_banner(app):
@@ -10163,13 +10539,13 @@ console.log(JSON.stringify(out));
     assert r["none"]["hidden"] is True
     bad = r["invalid"]
     assert bad["hidden"] is False and "10.8.0.1" in bad["text"]
-    assert bad["setup"] == "Исправить" and bad["ackHidden"] is True
-    assert r["invalid_wins"]["setup"] == "Исправить" and r["invalid_wins"]["ackHidden"] is True
+    assert bad["setup"] == "Исправить адреса" and bad["ackHidden"] is True
+    assert r["invalid_wins"]["setup"] == "Исправить адреса" and r["invalid_wins"]["ackHidden"] is True
     assert "10.8.0.1" in r["invalid_wins"]["text"] and "socks://127.0.0.1:1082" \
         not in r["invalid_wins"]["text"]
     # адрес исправили — миграционное уведомление показывается как обычно
     good = r["notice"]
-    assert good["hidden"] is False and good["setup"] == "Настроить"
+    assert good["hidden"] is False and good["setup"] == "Настроить адреса"
     assert good["ackHidden"] is False and "socks://127.0.0.1:1082" in good["text"]
     assert r["no_status"]["hidden"] is True
 
@@ -10490,13 +10866,45 @@ def test_listener_validation_rejects_conflicts(app):
     assert app.lst.validate_rows([])
     too_many = [{"scheme": "socks", "address": "127.0.0.1", "port": 1080 + i}
                 for i in range(app.cfg.LISTEN_MAX + 1)]
-    assert any(str(app.cfg.LISTEN_MAX) in e for e in app.lst.validate_rows(too_many))
+    limit = app.lst.validate_rows(too_many)
+    assert any(str(app.cfg.LISTEN_MAX) in e and "привязок" in e for e in limit), limit
     assert app.lst.validate_rows([
         {"scheme": "socks", "address": "127.0.0.1", "port": 70000}])
     assert app.lst.validate_rows([
         {"scheme": "quic", "address": "127.0.0.1", "port": 1080}])
     assert app.lst.validate_rows([
         {"scheme": "socks", "address": "127.0.0.1", "port": True}])
+
+
+def test_listener_validation_allows_same_address_different_ports(app):
+    rows = [
+        {"scheme": "socks", "address": "127.0.0.1", "port": 1080},
+        {"scheme": "http", "address": "127.0.0.1", "port": 8080},
+    ]
+    assert app.lst.validate_rows(rows) == []
+    assert app.lst.rows_to_uris(rows) == [
+        "socks://127.0.0.1:1080", "http://127.0.0.1:8080"]
+
+
+def test_put_listeners_same_address_different_protocols(client, app, env):
+    stub, marker = _stub_init(env)
+    app.cfg.INIT_SCRIPT = stub
+    _seed_listeners(app, "socks://127.0.0.1:1080")
+    app.pres._save_json(app.CONF_D / "home.json",
+                        {"listen": "socks://127.0.0.1:1080", "proxy": "https://u:p@h"})
+    app.pres._write_active("home", _stored(app, "home"))
+    rows = [
+        {"scheme": "socks", "address": "127.0.0.1", "port": 1080},
+        {"scheme": "http", "address": "127.0.0.1", "port": 8080},
+    ]
+    r = client.put("/api/listeners", headers=CSRF, json={"rows": rows})
+    assert r.status_code == 200, r.get_json()
+    assert r.get_json()["restarted"] is True
+    expected = ["socks://127.0.0.1:1080", "http://127.0.0.1:8080"]
+    assert json.loads(app.LISTENER_CONF.read_text())["listen"] == expected
+    assert _stored(app, "home")["listen"] == expected
+    assert json.loads(app.ACTIVE_CONFIG.read_text())["listen"] == expected
+    assert marker.read_text().splitlines()[-1] == "restart"
 
 
 def test_listener_missing_addresses_ignores_legacy_ipv6(app):

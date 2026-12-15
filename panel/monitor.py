@@ -1110,7 +1110,7 @@ def _preset_cfg(name: str) -> dict[str, Any] | None:
 
 
 # Пауза фейловера, пока адрес общего listen отсутствует на интерфейсах.
-_IDLE_LISTEN_MISSING = "адрес локального входа не найден на роутере"
+_IDLE_LISTEN_MISSING = "адрес прокси (listen) не найден на роутере"
 
 
 def _shared_listen_missing() -> list[str]:
@@ -1412,19 +1412,19 @@ def _report_failover_event(ev: dict[str, Any]) -> None:
     elif ev["event"] == "listen-missing":
         sec._audit("failover.listen_missing", actor="monitor", name=ev["active"])
         log.error(
-            "фейловер: адрес локального входа не найден на роутере (%s) — "
+            "фейловер: адрес прокси (listen) не найден на роутере (%s) — "
             "пауза: ни один пресет цепочки не активируется; исправьте в "
-            "«Настройки → Доступ»", ", ".join(ev["missing"]))
+            "«Пресеты → Общий listen»", ", ".join(ev["missing"]))
         _notify("failover_listen_missing",
-                "NaivePanel: адрес локального входа не найден на роутере ("
+                "NaivePanel: адрес прокси (listen) не найден на роутере ("
                 + ", ".join(ev["missing"]) + ") — автофейловер на паузе. "
-                "Проверьте интерфейс или смените адрес: Настройки → Доступ")
+                "Проверьте интерфейс или смените адрес: Пресеты → Общий listen")
     elif ev["event"] == "listen-restored":
         log.warning(
-            "фейловер: адрес локального входа снова доступен — проверки "
+            "фейловер: адрес прокси (listen) снова доступен — проверки "
             "и переключения продолжаются")
         _notify("failover_listen_restored",
-                "NaivePanel: адрес локального входа снова доступен — "
+                "NaivePanel: адрес прокси (listen) снова доступен — "
                 "автофейловер работает")
     elif ev["event"] == "exhausted":
         sec._audit("failover.exhausted", actor="monitor", name=ev["active"])
@@ -1576,14 +1576,14 @@ def _apply_active(name: str, cfgd: dict[str, Any]) -> dict[str, Any]:
 def _require_listen_addresses(cfgd: dict[str, Any]) -> None:
     """409, если конкретный сохранённый listen-IP пропал с интерфейсов.
 
-    Адрес общий для всех пресетов и правится только в «Настройках» — текст
-    говорит, куда идти: из ответа на активацию пресета этого не видно.
+    Адрес общий для всех пресетов и правится в «Пресетах → Общий listen» —
+    текст говорит, куда идти: из ответа на активацию пресета этого не видно.
     """
     missing = lst.missing_addresses(lst.uris_from_listen(cfgd.get("listen")))
     if missing:
-        abort(409, description="адрес локального входа не найден на роутере ("
+        abort(409, description="адрес прокси (listen) не найден на роутере ("
                                + ", ".join(missing)
-                               + ") — исправьте в «Настройки → Доступ»")
+                               + ") — исправьте в «Пресеты → Общий listen»")
 
 
 def _listeners_snapshot() -> dict[str, Any]:

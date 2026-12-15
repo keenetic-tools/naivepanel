@@ -347,7 +347,7 @@ def _validate_cfg(cfgd: dict[str, Any], name: str) -> None:
         if not listen or any(not isinstance(l, str) or not l.strip() for l in listen):
             errors.append("listen: нужны непустые строки")
         elif len(listen) > _LISTEN_MAX:
-            errors.append(f"listen: не больше {_LISTEN_MAX} адресов")
+            errors.append(f"listen: не больше {_LISTEN_MAX} привязок (адрес + порт)")
         listen_items = [l for l in listen if isinstance(l, str)]
     elif isinstance(listen, str) and listen.strip():
         listen_items = [listen]
