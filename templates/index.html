@@ -106,7 +106,11 @@
   <section class="card view-panel" id="sec-presets" data-view-panel="presets" hidden>
     <div class="view-header presets-header">
       <h2 data-view-title tabindex="-1">Пресеты и фейловер</h2>
-      <button data-action="newPreset" id="btnNewPreset">+ Новый</button>
+      <div class="presets-head-actions">
+        <button type="button" class="ghost" data-action="pingAll" id="btnPingAll"
+                title="TCP-доступность upstream всех пресетов с роутера (без TLS и кредов, таймаут 3с)">Проверить пинг</button>
+        <button data-action="newPreset" id="btnNewPreset">+ Новый</button>
+      </div>
     </div>
     <div class="preset-toolbar">
       <input id="search" placeholder="Поиск пресета — /" aria-label="Поиск пресета"
@@ -146,6 +150,8 @@
         </label>
       </div>
       <div class="actions secondary-actions" style="margin-top:8px">
+        <button class="ghost" data-action="foSortPing" id="btnFoSortPing" disabled
+                title="Упорядочить цепочку по последнему TCP-пингу: живые — по возрастанию задержки, недоступные и непроверенные — в конце">По пингу</button>
         <button class="ghost" data-action="foAll" id="btnFoAll"
                 title="Добавить все пресеты в цепочку (не больше 8)">Все в цепочку</button>
       </div>

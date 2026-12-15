@@ -3869,6 +3869,86 @@ def test_probe_measures_real_tcp(client):
     assert r.status_code == 200 and "error" in d
 
 
+def test_tcp_ping_success_failure_and_invalid_port(app):
+    import socket as s
+    srv = s.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+    try:
+        ok = app.mon._tcp_ping("127.0.0.1", srv.getsockname()[1], timeout=1.0)
+    finally:
+        srv.close()
+    assert ok["ok"] is True and isinstance(ok["ms"], int) and ok["error"] is None
+    bad = app.mon._tcp_ping("127.0.0.1", 1, timeout=0.2)
+    assert bad["ok"] is False and bad["ms"] is None and bad["error"]
+    huge = app.mon._tcp_ping("127.0.0.1", 99999, timeout=0.1)
+    assert huge["ok"] is False and huge["error"]
+
+
+def test_ping_presets_endpoint_reports_all_and_hides_creds(client, app, monkeypatch):
+    _create(client, name="home", upstream="https://h1.example",
+            username="u1", password="SECRET1")
+    _create(client, name="backup", upstream="https://h2.example:8443")
+    app._save_json(app.CONF_D / "weird.json",
+                   {"listen": "socks://127.0.0.1:1080", "proxy": 123})
+    (app.CONF_D / "broken.json").write_text("{oops", encoding="utf-8")
+    calls = []
+
+    def fake_tcp_ping(host, port, timeout=3.0):
+        calls.append((host, port, timeout))
+        if host == "h1.example":
+            return {"ok": True, "ms": 12, "error": None}
+        return {"ok": False, "ms": None, "error": "timed out"}
+
+    monkeypatch.setattr(app.mon, "_tcp_ping", fake_tcp_ping)
+    r = client.post("/api/presets/ping", headers=CSRF)
+    assert r.status_code == 200
+    assert r.headers["Cache-Control"] == "no-store"
+    d = r.get_json()
+    assert isinstance(d["checked_at"], int)
+    assert [x["name"] for x in d["results"]] == ["backup", "home", "weird"]
+    by = {x["name"]: x for x in d["results"]}
+    assert by["home"] == {"name": "home", "host": "h1.example", "port": 443,
+                          "ok": True, "ms": 12, "error": None}
+    assert by["backup"]["host"] == "h2.example" and by["backup"]["port"] == 8443
+    assert by["backup"]["ok"] is False and by["backup"]["ms"] is None
+    assert by["weird"]["ok"] is False and by["weird"]["host"] is None
+    assert sorted(calls) == [("h1.example", 443, 3.0), ("h2.example", 8443, 3.0)]
+    raw = r.get_data(as_text=True)
+    assert "SECRET1" not in raw and "p@ss" not in raw
+
+
+def test_ping_presets_survives_bad_files_and_proxy_forms(client, app):
+    _create(client, name="home", upstream="https://127.0.0.1:99999")
+    app._save_json(app.CONF_D / "weird.json",
+                   {"listen": "socks://127.0.0.1:1080", "proxy": "https://u:p@h:²"})
+    (app.CONF_D / "broken.json").write_bytes(b"\xff")
+    r = client.post("/api/presets/ping", headers=CSRF)
+    assert r.status_code == 200
+    by = {x["name"]: x for x in r.get_json()["results"]}
+    assert set(by) == {"home", "weird"}
+    assert by["home"]["ok"] is False and by["home"]["error"]
+    assert by["weird"]["ok"] is False and by["weird"]["host"] is None
+    assert by["weird"]["error"] == "upstream не распознан"
+
+
+def test_preset_e2e_broken_utf8_returns_404(client, app):
+    app.cfg._ensure_dirs()
+    (app.CONF_D / "broken.json").write_bytes(b"\xff")
+    assert client.post("/api/presets/broken/e2e", headers=CSRF).status_code == 404
+
+
+def test_presets_ping_requires_csrf_and_returns_429_when_busy(client, app):
+    assert client.post("/api/presets/ping").status_code == 403
+    for _ in range(app.mon._EXPENSIVE_LIMIT):
+        assert app.mon._EXPENSIVE_SEM.acquire(blocking=False)
+    try:
+        assert client.post("/api/presets/ping", headers=CSRF).status_code == 429
+    finally:
+        for _ in range(app.mon._EXPENSIVE_LIMIT):
+            app.mon._EXPENSIVE_SEM.release()
+
+
 def test_probe_requires_upstream(client):
     assert client.post("/api/probe", headers=CSRF, json={}).status_code == 400
 
@@ -6337,6 +6417,266 @@ def test_failover_switch_restarts_service(client, app, monkeypatch, env):
     assert isinstance(ev["restart"]["rc"], int)
 
 
+# --- UI: пинг всех пресетов ------------------------------------------------------
+
+def test_ui_ping_all_controls_and_contracts(app):
+    html = _ui_all()
+    for marker in ('id="btnPingAll"', 'data-action="pingAll"', "Проверить пинг",
+                   "pingAllPresets", "/api/presets/ping", "presetCheckBadges",
+                   "clearPresetChecks", "badge.check"):
+        assert marker in html, marker
+    assert 'class="presets-head-actions"' in html
+    css = UI_CSS.read_text(encoding="utf-8")
+    assert ".presets-head-actions {" in css
+    assert "ul.presets .badge.check.fail" in css
+
+
+def test_ui_ping_all_stores_results_and_shows_badges(app, tmp_path):
+    html = _ui_html()
+    script = """
+let presetPings = {}, presetE2e = {}, pingBusy = false, e2eProbeBusy = null, checksEpoch = 0;
+let lastPresets = [{name:'home', proxy:'https://u:p@h:443'}], renders = 0, flashes = [];
+const els = {};
+const $ = (id) => els[id] || (els[id] = {textContent: id === 'btnPingAll' ? 'Проверить пинг' : '', disabled: false});
+function escapeHtml(s) { return String(s); }
+function flash(m, ok) { flashes.push([m, !!ok]); }
+function renderPresets() { renders++; }
+async function jpost(url) {
+  if (url !== '/api/presets/ping') throw new Error('unexpected ' + url);
+  return {checked_at: 1765800000, results: [
+    {name:'home', host:'h', port:443, ok:true, ms:24, error:null},
+    {name:'down', host:'d', port:443, ok:false, ms:null, error:'timed out'}]};
+}
+""" + _ui_fn(html, "emptyCheckMap") + _ui_fn(html, "fmtCheckTime") \
+        + _ui_fn(html, "checkBadge") \
+        + _ui_fn(html, "presetCheckBadges") + _ui_fn(html, "pingAllPresets") + """
+(async () => {
+  await pingAllPresets();
+  console.log(JSON.stringify({
+    home: presetPings.home, down: presetPings.down,
+    homeBadge: presetCheckBadges('home'),
+    downBadge: presetCheckBadges('down'),
+    renders, flashes, busy: pingBusy,
+    btn: [$('btnPingAll').textContent, $('btnPingAll').disabled]
+  }));
+})();
+"""
+    out = _ui_node(tmp_path, script)
+    assert out["home"]["ok"] is True and out["home"]["ms"] == 24
+    assert out["down"]["error"] == "timed out"
+    assert "24 мс" in out["homeBadge"] and "badge check ok" in out["homeBadge"]
+    assert "недоступен" in out["downBadge"] and "timed out" in out["downBadge"]
+    assert out["busy"] is False and out["btn"] == ["Проверить пинг", False]
+    assert out["renders"] >= 1
+
+
+def test_ui_checks_invalidated_on_save_and_delete(app, tmp_path):
+    html = _ui_all()
+    save = _ui_fn(html, "save")
+    delete = _ui_fn(html, "del")
+    assert "clearPresetChecks(oldName)" in save
+    assert "clearPresetChecks(d.name)" in save
+    assert "clearPresetChecks(n)" in delete
+    script = """
+let presetPings = {home:{ok:true, ms:1}, other:{ok:true, ms:2}};
+let presetE2e = {home:{ok:true, ms:3}};
+let checksEpoch = 0;
+""" + _ui_fn(html, "clearPresetChecks") + """
+clearPresetChecks('home');
+console.log(JSON.stringify({pings: presetPings, e2e: presetE2e, epoch: checksEpoch}));
+"""
+    assert _ui_node(tmp_path, script) == {
+        "pings": {"other": {"ok": True, "ms": 2}}, "e2e": {}, "epoch": 1}
+
+
+def test_ui_checks_ignore_stale_inflight_responses(app, tmp_path):
+    html = _ui_html()
+    script = """
+let pingBusy = false, e2eProbeBusy = null, checksEpoch = 0, renders = 0, flashes = [];
+let lastPresets = [{name:'home'}];
+const els = {};
+const $ = (id) => els[id] || (els[id] = {textContent: 'Проверить пинг', disabled: false});
+function escapeHtml(s) { return String(s); }
+function flash(m, ok) { flashes.push([m, !!ok]); }
+function renderPresets() { renders++; }
+let resolvePing, resolveE2e;
+async function jpost(url) {
+  return await new Promise(resolve => {
+    if (url === '/api/presets/ping') resolvePing = resolve;
+    else resolveE2e = resolve;
+  });
+}
+""" + _ui_fn(html, "emptyCheckMap") + """
+let presetPings = emptyCheckMap(), presetE2e = emptyCheckMap();
+""" + _ui_fn(html, "clearPresetChecks") + _ui_fn(html, "pingAllPresets") \
+        + _ui_fn(html, "presetE2E") + """
+(async () => {
+  const p = pingAllPresets();
+  clearPresetChecks('home');
+  resolvePing({checked_at: 1, results: [
+    {name:'home', host:'h', port:443, ok:true, ms:1, error:null}]});
+  await p;
+  const e = presetE2E('home');
+  clearPresetChecks('home');
+  resolveE2e({ok: true, ms: 5});
+  await e;
+  console.log(JSON.stringify({
+    pings: Object.keys(presetPings),
+    e2e: Object.keys(presetE2e)
+  }));
+})();
+"""
+    assert _ui_node(tmp_path, script) == {"pings": [], "e2e": []}
+
+
+def test_ui_check_state_survives_prototype_names(app, tmp_path):
+    html = _ui_html()
+    script = """
+let pingBusy = false, e2eProbeBusy = null, checksEpoch = 0, renders = 0, flashes = [];
+let lastPresets = [{name:'constructor'}, {name:'__proto__'}];
+const els = {};
+const $ = (id) => els[id] || (els[id] = {textContent: 'Проверить пинг', disabled: false});
+function escapeHtml(s) { return String(s); }
+function flash(m, ok) { flashes.push([m, !!ok]); }
+function renderPresets() { renders++; }
+async function jpost(url) {
+  if (url === '/api/presets/ping') return {checked_at: 1, results: [
+    {name:'constructor', host:'c', port:443, ok:true, ms:7, error:null},
+    {name:'__proto__', host:'p', port:443, ok:false, ms:null, error:'down'}]};
+  return {ok: true, ms: 9};
+}
+""" + _ui_fn(html, "emptyCheckMap") + """
+let presetPings = emptyCheckMap(), presetE2e = emptyCheckMap();
+""" + _ui_fn(html, "fmtCheckTime") + _ui_fn(html, "checkBadge") \
+        + _ui_fn(html, "clearPresetChecks") + _ui_fn(html, "presetCheckBadges") \
+        + _ui_fn(html, "pingAllPresets") + _ui_fn(html, "presetE2E") + """
+(async () => {
+  const beforeCtor = presetCheckBadges('constructor');
+  const beforeProto = presetCheckBadges('__proto__');
+  await pingAllPresets();
+  await presetE2E('__proto__');
+  const afterProto = presetPings['__proto__'] || null;
+  const e2eProto = presetE2e['__proto__'] || null;
+  clearPresetChecks('__proto__');
+  console.log(JSON.stringify({
+    beforeCtor, beforeProto,
+    afterProtoOk: afterProto && afterProto.ok,
+    e2eProtoOk: e2eProto && e2eProto.ok,
+    pingsLeft: Object.keys(presetPings),
+    e2eLeft: Object.keys(presetE2e),
+    afterClearE2e: presetE2e['__proto__'] || null
+  }));
+})();
+"""
+    out = _ui_node(tmp_path, script)
+    assert out["beforeCtor"] == "" and out["beforeProto"] == ""
+    assert out["afterProtoOk"] is False and out["e2eProtoOk"] is True
+    assert out["pingsLeft"] == ["constructor"] and out["e2eLeft"] == []
+    assert out["afterClearE2e"] is None
+
+
+# --- UI: E2E-проба пресета и сортировка по пингу ---------------------------------
+
+def test_ui_preset_e2e_and_sort_controls(app):
+    html = _ui_all()
+    for marker in ('id="btnFoSortPing"', 'data-action="foSortPing"', "По пингу",
+                   'data-action="presetE2E"', "Проверить прокси (E2E)",
+                   "/e2e", "sortChainByPing", "renderFoSortPing"):
+        assert marker in html, marker
+
+
+def test_sort_chain_by_ping_is_stable_and_keeps_members(app, tmp_path):
+    html = _ui_html()
+    script = _ui_fn(html, "sortChainByPing") + """
+const pings = {
+  a: {ok: true, ms: 30}, b: {ok: true, ms: 10}, c: {ok: false},
+  d: {ok: true, ms: 10}
+};
+console.log(JSON.stringify({
+  sorted: sortChainByPing(['a','b','c','d','e'], pings),
+  empty: sortChainByPing([], pings)
+}));
+"""
+    assert _ui_node(tmp_path, script) == {
+        "sorted": ["b", "d", "a", "c", "e"], "empty": []}
+
+
+def test_ui_fo_sort_ping_confirm_save_and_search_guard(app, tmp_path):
+    html = _ui_html()
+    script = """
+let foChainArr = ['a','b','c'], foEnabled = true, foAutoReturn = true,
+    foBusy = false, query = '', presetPings = {
+      a: {ok: true, ms: 50}, b: {ok: true, ms: 10}, c: {ok: false}
+    };
+const $ = () => ({value: query});
+let confirmAnswer = true, confirms = [], saves = [], notes = [];
+async function askConfirm(msg, opts) { confirms.push(msg); return confirmAnswer; }
+async function foSaveState(...args) { saves.push(args); return true; }
+function announce(m) { notes.push(m); }
+""" + _ui_fn(html, "canReorderChain") + _ui_fn(html, "sortChainByPing") \
+        + _ui_fn(html, "foSortPing") + """
+(async () => {
+  await foSortPing();
+  confirmAnswer = false;
+  await foSortPing();
+  query = 'a';
+  await foSortPing();
+  console.log(JSON.stringify({confirms, saves, notes}));
+})();
+"""
+    d = _ui_node(tmp_path, script)
+    assert d["saves"] == [[True, ["b", "a", "c"], True]]
+    assert len(d["confirms"]) == 2  # третий вызов отсечён canReorderChain
+    assert "Активный пресет не переключится" in d["confirms"][0]
+    assert d["notes"] == ["Цепочка упорядочена по пингу"]
+
+
+def test_ui_preset_e2e_action_and_flash_rules(app, tmp_path):
+    html = _ui_html()
+    script = """
+let presetPings = {}, presetE2e = {}, e2eProbeBusy = null, checksEpoch = 0, renders = 0, flashes = [];
+let lastPresets = [{name:'home'}, {name:'down'}, {name:'broken'}];
+const $ = () => ({});
+function renderPresets() { renders++; }
+function flash(m, ok) { flashes.push([m, !!ok]); }
+const responses = {
+  home: {ok: true, ms: 321, exit_ip: '198.51.100.1'},
+  down: {ok: false, error: 'CONNECT rejected'},
+  broken: null
+};
+async function jpost(url) {
+  const name = decodeURIComponent(url.split('/')[3]);
+  if (responses[name] === null) throw new Error('Слишком много запросов. Попробуйте позже.');
+  return responses[name];
+}
+function escapeHtml(s) { return String(s); }
+""" + _ui_fn(html, "fmtCheckTime") + _ui_fn(html, "checkBadge") \
+        + _ui_fn(html, "presetCheckBadges") + _ui_fn(html, "presetE2E") + """
+(async () => {
+  await presetE2E('home');
+  const home = presetE2e.home, busyAfterHome = e2eProbeBusy;
+  await presetE2E('down');
+  const down = presetE2e.down;
+  const flashesAfterDown = flashes.slice();
+  await presetE2E('broken');
+  console.log(JSON.stringify({
+    home, down, busyAfterHome, flashesAfterDown,
+    flashes, busy: e2eProbeBusy, renders,
+    homeBadge: presetCheckBadges('home'),
+    downBadge: presetCheckBadges('down')
+  }));
+})();
+"""
+    out = _ui_node(tmp_path, script)
+    assert out["home"]["ok"] is True and out["home"]["ms"] == 321
+    assert out["busyAfterHome"] is None
+    assert out["down"]["ok"] is False and out["flashesAfterDown"] == []
+    assert len(out["flashes"]) == 1
+    assert out["busy"] is None
+    assert "E2E 321 мс" in out["homeBadge"]
+    assert "E2E сбой" in out["downBadge"] and "CONNECT rejected" in out["downBadge"]
+
+
 # --- UI: фейловер ---------------------------------------------------------------
 
 def test_ui_failover_lives_with_presets(app):
@@ -6457,7 +6797,7 @@ const el = (id) => els[id] || (els[id] = {textContent:'', innerHTML:''});
 els.presetMenuDlg = {open: false, showModal() { this.open = true; }};
 const $ = el;
 let lastPresets = ['home', 'eu', 'us'].map((name) => ({name, proxy: 'https://u:p@' + name}));
-let foChainArr = ['home', 'eu', 'us'], foBusy = false;
+let foChainArr = ['home', 'eu', 'us'], foBusy = false, e2eProbeBusy = null;
 const FO_CHAIN_MAX = 8, isActivePreset = () => false, presetMeta = () => 'meta', escapeHtml = (s) => s;
 let reorder = true;
 const canReorderChain = () => reorder;
@@ -7478,6 +7818,79 @@ class _FakeProc:
 
     def kill(self):
         self._alive = False
+
+
+def test_probe_preset_serializes_and_nowait_refuses(app, monkeypatch):
+    calls = []
+
+    def fake_locked(cfgd, timeout):
+        calls.append(timeout)
+        return {"ok": True}
+
+    monkeypatch.setattr(app.mon, "_probe_preset_locked", fake_locked)
+    assert app.mon._probe_preset_nowait({}, timeout=1.0) == {"ok": True}
+    with app.mon._PRESET_PROBE_LOCK:
+        assert app.mon._probe_preset_nowait({}, timeout=2.0) is None
+    assert app.mon._probe_preset({}, timeout=3.0) == {"ok": True}
+    assert calls == [1.0, 3.0]
+
+
+def test_probe_preset_waits_for_lock(app, monkeypatch):
+    entered, release = threading.Event(), threading.Event()
+
+    def fake_locked(cfgd, timeout):
+        entered.set()
+        release.wait(timeout=2)
+        return {"ok": True}
+
+    monkeypatch.setattr(app.mon, "_probe_preset_locked", fake_locked)
+    out = []
+    with app.mon._PRESET_PROBE_LOCK:
+        t = threading.Thread(target=lambda: out.append(app.mon._probe_preset({})))
+        t.start()
+        time.sleep(0.05)
+        assert t.is_alive() and not out
+    assert entered.wait(2)
+    release.set()
+    t.join(timeout=2)
+    assert out == [{"ok": True}]
+
+
+def test_preset_e2e_endpoint_probes_without_activation(client, app, monkeypatch):
+    _create(client, name="home")
+    seen = {}
+
+    def fake_locked(cfgd, timeout):
+        seen["proxy"], seen["timeout"] = cfgd.get("proxy"), timeout
+        return {"ok": True, "ms": 37, "exit_ip": "198.51.100.7", "probe": True}
+
+    def boom(*a, **kw):
+        raise AssertionError("must not activate/restart")
+
+    monkeypatch.setattr(app.mon, "_probe_preset_locked", fake_locked)
+    monkeypatch.setattr(app.mon, "_activate_preset", boom)
+    monkeypatch.setattr(app.svc, "_service", boom)
+    r = client.post("/api/presets/home/e2e", headers=CSRF)
+    assert r.status_code == 200 and r.headers["Cache-Control"] == "no-store"
+    d = r.get_json()
+    assert d["ok"] is True and d["ms"] == 37 and d["probe"] is True
+    assert seen["timeout"] == 10.0 and "@" in seen["proxy"]
+
+
+def test_preset_e2e_endpoint_errors_and_locks(client, app, monkeypatch):
+    _create(client, name="home")
+    assert client.post("/api/presets/BAD!/e2e", headers=CSRF).status_code == 400
+    assert client.post("/api/presets/ghost/e2e", headers=CSRF).status_code == 404
+    assert client.post("/api/presets/home/e2e").status_code == 403
+    with app.mon._PRESET_PROBE_LOCK:
+        assert client.post("/api/presets/home/e2e", headers=CSRF).status_code == 429
+    monkeypatch.setattr(app.mon, "_EXPENSIVE_SEM", threading.BoundedSemaphore(1))
+    assert app.mon._EXPENSIVE_SEM.acquire(blocking=False)
+    try:
+        r = client.post("/api/presets/home/e2e", headers=CSRF)
+        assert r.status_code == 429
+    finally:
+        app.mon._EXPENSIVE_SEM.release()
 
 
 def test_probe_preset_via_stub(app, monkeypatch):
@@ -10373,12 +10786,14 @@ def test_ui_chain_hidden_with_single_preset(app, tmp_path):
 const IC = {more:'MORE', up:'UP', down:'DOWN'};
 function escapeHtml(s) { return String(s); }
 let lastPresets = [], foChainArr = [], foBusy = false, current = null, activeName = null;
+let presetPings = {}, presetE2e = {}, pingBusy = false, e2eProbeBusy = null;
 let FO_CHAIN_MAX = 8;
 const $ = () => ({value:''});
 """ + _ui_fn(html, "proxyHost") + _ui_fn(html, "presetMeta") \
         + _ui_fn(html, "isActivePreset") + _ui_fn(html, "canReorderChain") \
         + _ui_fn(html, "chainDndEnabled") + _ui_fn(html, "chainAvailable") \
-        + _ui_fn(html, "renderPresetRow") + """
+        + _ui_fn(html, "fmtCheckTime") + _ui_fn(html, "checkBadge") \
+        + _ui_fn(html, "presetCheckBadges") + _ui_fn(html, "renderPresetRow") + """
 const p = {name:'home', proxy:'https://u:p@host', active:false, username:'u'};
 const backup = {name:'backup', proxy:'https://h', active:false};
 lastPresets = [p];

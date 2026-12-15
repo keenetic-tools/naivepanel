@@ -597,6 +597,38 @@ def api_listeners_put():
     return jsonify(result)
 
 
+@app.route("/api/presets/ping", methods=["POST"])
+def api_presets_ping():
+    if not mon._EXPENSIVE_SEM.acquire(blocking=False):
+        abort(429, description="too many concurrent checks, try later")
+    try:
+        resp = jsonify(mon._ping_presets())
+    finally:
+        mon._EXPENSIVE_SEM.release()
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@app.route("/api/presets/<name>/e2e", methods=["POST"])
+def api_preset_e2e(name: str):
+    if not cfg.NAME_RE.match(name):
+        abort(400, description="invalid name")
+    cfgd = mon._preset_cfg(name)
+    if cfgd is None:
+        abort(404, description=f"preset {name!r} not found")
+    if not mon._EXPENSIVE_SEM.acquire(blocking=False):
+        abort(429, description="too many concurrent checks, try later")
+    try:
+        result = mon._probe_preset_nowait(cfgd, timeout=10.0)
+    finally:
+        mon._EXPENSIVE_SEM.release()
+    if result is None:
+        abort(429, description="too many concurrent checks, try later")
+    resp = jsonify(result)
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
 @app.route("/api/probe", methods=["POST"])
 def api_probe():
     """TCP-доступность upstream: коннект с роутера, таймаут 3с.
@@ -1434,6 +1466,8 @@ __all__ = [
     "api_notify_test",
     "api_panel_restart",
     "api_password",
+    "api_preset_e2e",
+    "api_presets_ping",
     "api_probe",
     "api_rollback_cleanup",
     "api_rollback_delete",

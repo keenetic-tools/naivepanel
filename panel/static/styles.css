@@ -100,6 +100,7 @@
   .view-header h2 { margin:0; font-size:var(--fs-24); line-height:1.25; letter-spacing:-.01em; }
   .presets-header { display:flex; align-items:center; justify-content:space-between;
                     flex-wrap:wrap; gap:var(--sp-3); }
+  .presets-head-actions { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
   .quick-uri { display:flex; gap:6px; margin-bottom:10px; }
   .quick-uri input { flex:1; min-width:0; }
   .reorder-hint { margin:0 0 var(--sp-2); color:var(--warn); font-size:var(--fs-12); }
@@ -213,6 +214,9 @@
   ul.presets .badge { font-size:var(--fs-12); font-weight:600; padding:2px 7px; border-radius:999px;
                       background:var(--badge-bg); color:var(--acc); white-space:nowrap; }
   ul.presets .badge.listen { background:var(--mut-tint); color:var(--badge-mut); }
+  ul.presets .badge.check.ok { background:var(--badge-bg); color:var(--acc); }
+  ul.presets .badge.check.fail { background:var(--err-tint); color:var(--err); }
+  ul.presets .badge.check.busy { background:var(--mut-tint); color:var(--badge-mut); }
   ul.presets .badge-full { display:inline; }
   ul.presets .badge-short { display:none; }
   @media (hover:hover) and (pointer:fine) {

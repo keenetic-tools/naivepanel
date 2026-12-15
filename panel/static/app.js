@@ -1388,6 +1388,8 @@ async function pollStatus() {
 }
 
 let lastPresets = []; // кэш для перерисовки при смене selected/поиска без запроса
+let presetPings = emptyCheckMap(), presetE2e = emptyCheckMap();
+let pingBusy = false, e2eProbeBusy = null, checksEpoch = 0;
 function chainAvailable() { return lastPresets.length >= 2; }
 
 // host:port без схемы и кредов: в строке пресета он должен читаться, а не
@@ -1483,6 +1485,113 @@ function restoreFocus(f) {
   if (el && !el.disabled && !el.hidden) el.focus();
 }
 
+function emptyCheckMap() { return Object.create(null); }
+
+function clearPresetChecks(name) {
+  checksEpoch++;
+  delete presetPings[name];
+  delete presetE2e[name];
+}
+
+function fmtCheckTime(ts) {
+  const d = new Date(ts * 1000);
+  return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+}
+
+function checkBadge(full, short, title, cls) {
+  return '<span class="badge check ' + cls + '" title="' + escapeHtml(title) + '">'
+    + '<span class="badge-full" aria-hidden="true">' + escapeHtml(full) + '</span>'
+    + '<span class="badge-short" aria-hidden="true">' + escapeHtml(short) + '</span>'
+    + '<span class="sr-only">' + escapeHtml(full) + '</span></span>';
+}
+
+function presetCheckBadges(name) {
+  const out = [];
+  const p = presetPings[name];
+  if (p) {
+    const target = p.host ? p.host + ':' + p.port : 'upstream';
+    const when = fmtCheckTime(p.at);
+    if (p.ok) {
+      out.push(checkBadge(p.ms + ' мс', p.ms + ' мс',
+        'TCP ' + target + ' · ' + p.ms + ' мс · проверено ' + when, 'ok'));
+    } else {
+      out.push(checkBadge('недоступен', 'нет',
+        'TCP ' + target + ' · недоступен: ' + (p.error || '?') + ' · проверено ' + when, 'fail'));
+    }
+  }
+  if (e2eProbeBusy === name) {
+    out.push(checkBadge('E2E…', 'E2E…',
+      'Идёт E2E-проверка через временный naive', 'busy'));
+  } else if (presetE2e[name]) {
+    const r = presetE2e[name];
+    if (r.ok) {
+      out.push(checkBadge('E2E ' + r.ms + ' мс', 'E2E',
+        'E2E ok · ' + r.ms + ' мс'
+        + (r.exit_ip ? ' · exit ' + r.exit_ip : '')
+        + (r.note ? ' · ' + r.note : '')
+        + ' · проверено ' + fmtCheckTime(r.at), 'ok'));
+    } else {
+      out.push(checkBadge('E2E сбой', 'E2E ✗',
+        'E2E сбой: ' + (r.error || '?') + ' · проверено ' + fmtCheckTime(r.at), 'fail'));
+    }
+  }
+  return out.join('');
+}
+
+async function pingAllPresets() {
+  if (pingBusy) return;
+  const b = $('btnPingAll');
+  const label = b.textContent;
+  const epoch = checksEpoch;
+  pingBusy = true;
+  b.disabled = true;
+  b.textContent = 'Проверяю…';
+  try {
+    const d = await jpost('/api/presets/ping', {});
+    if (epoch !== checksEpoch) return;
+    const at = d.checked_at || Math.floor(Date.now() / 1000);
+    const next = emptyCheckMap();
+    for (const r of (d.results || [])) {
+      next[r.name] = {host: r.host, port: r.port, ok: !!r.ok,
+                      ms: r.ms, error: r.error || null, at};
+    }
+    presetPings = next;
+    const total = (d.results || []).length;
+    const alive = (d.results || []).filter(r => r.ok).length;
+    flash('Пинг проверен: доступно ' + alive + ' из ' + total, alive > 0);
+  } catch (e) {
+    flash(e.message, false);
+  } finally {
+    pingBusy = false;
+    b.disabled = false;
+    b.textContent = label;
+    renderPresets(lastPresets);
+  }
+}
+
+async function presetE2E(name) {
+  if (e2eProbeBusy) {
+    flash('E2E-проверка уже идёт: ' + e2eProbeBusy, false);
+    return;
+  }
+  const epoch = checksEpoch;
+  e2eProbeBusy = name;
+  delete presetE2e[name];
+  renderPresets(lastPresets);
+  try {
+    const d = await jpost('/api/presets/' + encodeURIComponent(name) + '/e2e', {});
+    if (epoch !== checksEpoch || !lastPresets.some(p => p.name === name)) return;
+    presetE2e[name] = {ok: !!d.ok, ms: d.ms, exit_ip: d.exit_ip || null,
+                       error: d.error || null, note: d.note || null,
+                       at: Math.floor(Date.now() / 1000)};
+  } catch (e) {
+    flash(e.message, false);
+  } finally {
+    if (e2eProbeBusy === name) e2eProbeBusy = null;
+    renderPresets(lastPresets);
+  }
+}
+
 function renderPresetRow(p) {
   const chainOn = chainAvailable();
   const idx = chainOn ? foChainArr.indexOf(p.name) : -1;
@@ -1527,7 +1636,7 @@ function renderPresetRow(p) {
     + (isActive ? activeBadge : '') + '</span>'
     + '<span class="pmeta"><span class="proxy" title="' + escapeHtml(masked) + '">'
     + escapeHtml(presetMeta(p)) + '</span>'
-    + '<span class="pbadges">' + role + '</span></span></button>'
+    + '<span class="pbadges">' + role + presetCheckBadges(p.name) + '</span></span></button>'
     + add
     + '<button class="kebab" type="button" data-action="presetMenu" data-arg="' + name + '"'
     + ' aria-label="Действия с ' + name + '" aria-haspopup="dialog">' + IC.more + '</button></li>';
@@ -1537,6 +1646,7 @@ function renderPresets(presets) {
   lastPresets = presets;
   renderActivePreset(lastStatus);
   syncEditorChrome();
+  renderFoSortPing();
   // Счётчик цепочки зависит и от списка: после восстановления связи
   // refreshPresets не трогает renderFailover, и «N из 0» залипал бы.
   $('foCount').textContent = foChainArr.length + ' из ' + presets.length
@@ -1617,6 +1727,8 @@ function openPresetMenu(name) {
     acts.push('<button type="button" class="ghost" data-action="foToggle" data-arg="' + n + '"'
       + (foBusy ? ' disabled' : '') + '>Убрать из цепочки</button>');
   }
+  acts.push('<button type="button" class="ghost" data-action="presetE2E" data-arg="' + n + '"'
+    + (e2eProbeBusy ? ' disabled' : '') + '>Проверить прокси (E2E)</button>');
   acts.push('<button type="button" class="ghost" data-action="duplicate" data-arg="' + n + '">Дублировать</button>');
   if (!isActive)
     acts.push('<button type="button" class="ghost danger" data-action="del" data-arg="' + n + '">Удалить</button>');
@@ -2193,6 +2305,7 @@ function renderFailover(d) {
   $('btnFoAll').disabled = foBusy
     || chain.length >= FO_CHAIN_MAX
     || !lastPresets.some(p => !chain.includes(p.name));
+  renderFoSortPing();
 }
 
 async function foSaveState(enabled, chain, auto) {
@@ -2267,6 +2380,43 @@ async function foAll() {
     flash('В цепочку влезли первые ' + FO_CHAIN_MAX + ' пресетов', false);
   }
   await foSaveState(foEnabled, chain, foEnabled ? foAutoReturn : false);
+}
+
+function sortChainByPing(chain, pings) {
+  const alive = [];
+  const rest = [];
+  chain.forEach((name, i) => {
+    const r = pings[name];
+    if (r && r.ok && typeof r.ms === 'number') alive.push({name, ms: r.ms, i});
+    else rest.push(name);
+  });
+  alive.sort((a, b) => a.ms - b.ms || a.i - b.i);
+  return alive.map(item => item.name).concat(rest);
+}
+
+async function foSortPing() {
+  if (!canReorderChain()) return;
+  if (!foChainArr.some(name => presetPings[name] && presetPings[name].ok)) return;
+  const sorted = sortChainByPing(foChainArr, presetPings);
+  const ok = await askConfirm(
+    'Переставить цепочку по пингу? Живые — по возрастанию задержки, '
+    + 'недоступные и непроверенные — в конце. Активный пресет не переключится.',
+    {ok: 'Переставить'});
+  if (!ok) return;
+  const saved = await foSaveState(foEnabled, sorted, foEnabled ? foAutoReturn : false);
+  if (saved) announce('Цепочка упорядочена по пингу');
+}
+
+function renderFoSortPing() {
+  const b = $('btnFoSortPing');
+  if (!b) return;
+  const alive = foChainArr.some(name => presetPings[name] && presetPings[name].ok);
+  b.disabled = !canReorderChain() || !alive;
+  b.title = !canReorderChain()
+    ? 'Недоступно при непустом поиске, одном пресете или во время сохранения'
+    : (alive
+      ? 'Упорядочить цепочку по последнему TCP-пингу: живые — по возрастанию задержки, недоступные и непроверенные — в конце'
+      : 'Сначала проверьте пинг: нет успешных результатов для цепочки');
 }
 
 function foRerender() {
@@ -2355,7 +2505,10 @@ async function save(ev) {
   renderEditorChrome();
   try {
     if (current) {
+      const oldName = current;
       const d = await jput('/api/configs/'+encodeURIComponent(current), payload);
+      clearPresetChecks(oldName);
+      clearPresetChecks(d.name);
       current = d.name;
       $('f_name').value = d.name;
       $('editorTitleText').textContent = 'Редактор — '+d.name;
@@ -2437,6 +2590,7 @@ async function del(name) {
   if (!(await askConfirm(msg, {ok: 'Удалить', danger: true}))) return;
   try {
     await jdel('/api/configs/'+encodeURIComponent(n));
+    clearPresetChecks(n);
     // current читаем после ответа, а не до: пока DELETE летел, могли открыть
     // другой пресет или новый черновик — такой редактор не закрываем.
     const wasCurrent = current === n;
@@ -3231,6 +3385,9 @@ const ACTIONS = {
   import: () => $('importFile').click(),
   foToggle: (arg) => foToggle(arg),
   foAll: () => foAll(),
+  foSortPing: () => foSortPing(),
+  pingAll: () => pingAllPresets(),
+  presetE2E: (arg) => presetE2E(arg),
   foUp: (arg) => foMove(arg, -1),
   foDown: (arg) => foMove(arg, 1),
   panelRestart: () => panelRestart(),

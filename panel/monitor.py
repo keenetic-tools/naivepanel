@@ -24,6 +24,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -74,6 +75,9 @@ def _notify_channel(cfgd: dict[str, str] | None = None) -> str | None:
 # дешёвые роуты стоят в общей очереди); сверх лимита — немедленный 429.
 _EXPENSIVE_LIMIT = max(1, min(4, cfg.WAITRESS_THREADS - 2))
 _EXPENSIVE_SEM = threading.BoundedSemaphore(_EXPENSIVE_LIMIT)
+_PRESET_PROBE_LOCK = threading.Lock()
+_PING_WORKERS = 4
+_PING_TIMEOUT = 3.0
 # Коалесцирование параллельных update-check'ов: один внешний резолв на
 # залп; ждавшие получают только что заполненный кэш (и force тоже — его
 # смысл «свежее, чем TTL», а не «обязательно лично сходить»).
@@ -134,6 +138,51 @@ def _tcp_probe(host: str, port: int, timeout: float = 3.0) -> int | None:
         return None
 
 
+def _tcp_ping(host: str, port: int, timeout: float = _PING_TIMEOUT) -> dict[str, Any]:
+    """TCP-коннект до upstream; ошибка — нормальный результат проверки."""
+    t0 = time.monotonic()
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            pass
+    except (OSError, OverflowError, ValueError) as exc:
+        return {"ok": False, "ms": None, "error": str(exc) or type(exc).__name__}
+    return {"ok": True, "ms": round((time.monotonic() - t0) * 1000), "error": None}
+
+
+def _ping_presets(timeout: float = _PING_TIMEOUT) -> dict[str, Any]:
+    """TCP-пинг upstream всех пресетов conf.d (пул 4 потока)."""
+    final: list[dict[str, Any]] = []
+    pending: list[tuple[str, str, int]] = []
+    cfg._ensure_dirs()
+    for path in sorted(cfg.CONF_D.glob("*.json")):
+        name = path.stem
+        cfgd = _preset_cfg(name)
+        if cfgd is None:
+            log.warning("ping: skipping %s: unreadable preset", path.name)
+            continue
+        proxy = cfgd.get("proxy")
+        ep = None
+        if isinstance(proxy, str):
+            try:
+                ep = pres._upstream_endpoint(proxy)
+            except (ValueError, TypeError):
+                ep = None
+        if ep is None:
+            final.append({"name": name, "host": None, "port": None,
+                          "ok": False, "ms": None,
+                          "error": "upstream не распознан"})
+            continue
+        pending.append((name, ep[0], ep[1]))
+    if pending:
+        with ThreadPoolExecutor(max_workers=_PING_WORKERS) as pool:
+            futures = {pool.submit(_tcp_ping, host, port, timeout): (name, host, port)
+                       for name, host, port in pending}
+            for fut, (name, host, port) in futures.items():
+                final.append({"name": name, "host": host, "port": port, **fut.result()})
+    final.sort(key=lambda item: item["name"])
+    return {"checked_at": int(time.time()), "results": final}
+
+
 def _free_port() -> int:
     """Свободный localhost-порт (bind(0)); гонка с системой пренебрежима."""
     with socket.socket() as s:
@@ -142,6 +191,20 @@ def _free_port() -> int:
 
 
 def _probe_preset(cfgd: dict[str, Any], timeout: float = 15.0) -> dict[str, Any]:
+    with _PRESET_PROBE_LOCK:
+        return _probe_preset_locked(cfgd, timeout)
+
+
+def _probe_preset_nowait(cfgd: dict[str, Any], timeout: float = 15.0) -> dict[str, Any] | None:
+    if not _PRESET_PROBE_LOCK.acquire(blocking=False):
+        return None
+    try:
+        return _probe_preset_locked(cfgd, timeout)
+    finally:
+        _PRESET_PROBE_LOCK.release()
+
+
+def _probe_preset_locked(cfgd: dict[str, Any], timeout: float = 15.0) -> dict[str, Any]:
     """Полный E2E пресета-кандидата БЕЗ его активации.
 
     Поднимаем второй naive прямо из CLI — `--listen socks://127.0.0.1:<порт>
@@ -1104,7 +1167,7 @@ def _preset_cfg(name: str) -> dict[str, Any] | None:
     """Конфиг пресета из conf.d для пробы (без HTTP-исключений)."""
     try:
         data = json.loads((cfg.CONF_D / f"{name}.json").read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) else None
 
@@ -1894,6 +1957,9 @@ __all__ = [
     "_uptime_stats",
     "_uptime_trim",
     "_NOTIFY_PENDING_CAP",
+    "_PING_TIMEOUT",
+    "_PING_WORKERS",
+    "_PRESET_PROBE_LOCK",
     "_SERVICE_LOCK",
     "_TG_CHAT_RE",
     "_TG_TOKEN_RE",
@@ -1935,8 +2001,11 @@ __all__ = [
     "_notify_send",
     "_notify_snapshot",
     "_notify_tick",
+    "_ping_presets",
     "_preset_cfg",
     "_probe_preset",
+    "_probe_preset_locked",
+    "_probe_preset_nowait",
     "_proxy_e2e_check",
     "_recv_exact",
     "_recv_until",
@@ -1946,6 +2015,7 @@ __all__ = [
     "_socks5_connect_via_proxy",
     "_status",
     "_tail_path",
+    "_tcp_ping",
     "_tcp_probe",
     "_tg_bot_name",
     "_update_listeners",

@@ -1,0 +1,115 @@
+# AGENTS.md — NaivePanel
+
+Локальная веб-панель управления NaiveProxy на Entware-роутере (Keenetic и
+OpenWrt-подобные прошивки). Flask + Waitress, один процесс, JSON-файлы,
+vanilla HTML/CSS/JS без build step. Продовый Python — `/opt/bin/python3`
+(Entware); CI проверяет 3.10–3.14, macOS — только для разработки.
+
+## Карта репозитория
+
+| Путь | Назначение |
+|---|---|
+| `naivepanel.py` | entrypoint, compatibility-шим, фоновые потоки |
+| `panel/app.py`, `panel/config.py` | Flask-приложение, `/api/*`, env + `panel.conf`, `APP_VERSION` |
+| `panel/security.py` | CSP/nonce, Host allowlist, CSRF, Basic auth, audit |
+| `panel/presets.py`, `panel/listeners.py` | пресеты, общий listen, атомарная запись |
+| `panel/service.py`, `panel/connections.py` | init/pid/runtime probe и `/proc/net/tcp` |
+| `panel/monitor.py`, `panel/updates.py` | статус, E2E, watchdog, failover, обновления |
+| `templates/index.html`, `panel/static/` | UI без сборки |
+| `tests/` | unit/contract suite, meta-тесты CI и подписи |
+| `install.sh`, `S99naivepanel`, `S99naiveproxy`, `docker-e2e.sh` | установка, init, E2E |
+| `docs/plans/`, `docs/ROADMAP.md`, `docs/UI-GUIDELINES.md` | планы, backlog, UI-контракты |
+| `tools/release_sign.py` | подпись `SHA256SUMS` (Ed25519/minisign) |
+
+## Команды
+
+```bash
+# окружение
+python3 -m venv .venv && source .venv/bin/activate
+./.venv/bin/pip install -r requirements-dev.txt
+
+# локальный запуск (etc/ и var/ — gitignored фикстуры)
+NAIVEPROXY_DIR=./etc/naiveproxy \
+NAIVEPROXY_INIT=./etc/init.d/S99naiveproxy \
+NAIVEPROXY_LOG=./var/log/naiveproxy.log \
+NAIVEPANEL_BIND=127.0.0.1:8089 \
+./.venv/bin/python naivepanel.py
+
+# тесты и проверки
+./.venv/bin/python -m pytest -q
+./.venv/bin/ruff check .
+./.venv/bin/bandit -q -ll -r naivepanel.py panel
+sh -n install.sh S99naiveproxy S99naivepanel docker-e2e.sh
+node --check panel/static/app.js
+
+# E2E (нужны Docker и сеть; поднимает Entware-контейнер)
+./docker-e2e.sh
+```
+
+`install.sh` на macOS не запускать: он рассчитан на роутер с `opkg` и
+перезаписывает init-скрипты. Настройки — только в
+`/opt/etc/naive/panel/panel.conf`.
+
+## Тесты
+
+- Pytest-конфига нет; тесты лежат в `tests/test_*.py`.
+- Пути подменяются env **до импорта**, затем `importlib.reload`; фикстуры —
+  `env`, `app`, `client`, `conf_env`.
+- Все мутации API требуют `X-Requested-With: naivepanel`. Monkeypatch — на
+  модуль-владелец (`app.cfg.*`, `app.mon.*`, `app.upd.*`, `app.svc.*`), не на
+  функции роутов.
+- UI-тесты проверяют строковые контракты `templates/index.html` и
+  `panel/static/app.js|styles.css`; JS-тесты в Node пропускаются без Node.
+- Меняешь поведение или UI — обновляй тесты, `README.md` и
+  `docs/UI-GUIDELINES.md` в том же изменении.
+
+## Git и релиз
+
+- После работы все коммиты ветки сливаются в `main` одним squash-коммитом,
+  затем готовится релиз. Отдельный PR не требуется; прямые коммиты в `main` —
+  только в этом флоу и docs-only по явной просьбе.
+- Релизный коммит `chore(release): Release vX.Y.Z` готовится поверх
+  squash-коммита в `main`; он синхронизирует версию, `SHA256SUMS`/подпись,
+  README/install/docker-e2e и заметки `tmp/release-notes-vX.Y.Z.md`. Тег
+  ставится после успешного E2E.
+- Версия — единственный источник `APP_VERSION` в `panel/config.py`. Релиз
+  синхронизирует `APP_VERSION`, `install.sh` (`REF` и URL), `README.md`,
+  `docker-e2e.sh` (`REF`/`NEXT_REF`), `-dev`-пин в тестах, `SHA256SUMS` и
+  `SHA256SUMS.minisig`.
+- Перед тегом вручную запустить E2E через `workflow_dispatch` на release
+  candidate и дождаться успеха. Тег неизменяемый.
+- Приватный ключ подписи — в macOS Keychain (`naivepanel-release` /
+  `signing-key`); не читать и не коммитить `naivepanel-release.sec`.
+- CHANGELOG-файла нет: заметки — в GitHub Releases и `tmp/release-notes-*.md`.
+
+## Ограничения и гочи
+
+- Приоритет настроек: `env > panel.conf > default`. Init-скрипты
+  перезаписываются установщиком.
+- LAN-bind без пароля запрещён; LAN-bind без Waitress требует
+  `NAIVEPANEL_DEV_SERVER=1`. Host allowlist включён всегда — reverse proxy
+  требует `NAIVEPANEL_HOSTS`.
+- CSRF: все POST/PUT/DELETE требуют `X-Requested-With: naivepanel`. CSP
+  запрещает inline-обработчики и внешние origin’ы; единственный
+  inline-script — theme bootstrap.
+- Секреты (`panel.conf`, `config.json`, `admin.pass`, `session.key`,
+  `naivepanel-release.sec`) — 0600, не логировать и не коммитить.
+- `requirements-runtime.txt` — не install-path на роутере: Flask/Waitress/
+  bcrypt ставятся через `opkg`; файл нужен для CI и `pip-audit --strict`.
+- BusyBox/ash: избегай GNU-only флагов; `tar -J` может отсутствовать. Python
+  3.10-совместимость обязательна; локальный 3.15 может скрыть несовместимость.
+- Linux-специфика: `/proc` нужен для connections/pid; на macOS часть
+  функциональности недоступна.
+- Любой новый `panel/*.py` добавляется в `PANEL_PKG` в `install.sh` и в
+  `SHA256SUMS`; изменение shipped-файлов требует пересоздать и подписать
+  `SHA256SUMS`.
+
+## Definition of Done
+
+- Запустить релевантные проверки из блока «Команды»; при изменении
+  зависимостей — `pip-audit -r requirements-runtime.txt --strict`.
+- Для UI — ручная проверка в браузере на 375/390/768/1024/1440. Если проверка
+  не выполнена, сказать об этом явно; тесты без браузера не заменяют её.
+- Обновить README, `docs/UI-GUIDELINES.md` и `AGENTS.md` при изменении
+  поведения, конфигурации или контрактов.
+- В отчёте перечислить, что проверено, а что нет.
