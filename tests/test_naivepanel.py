@@ -2707,7 +2707,7 @@ def test_preset_dialog_sizing_contract(app):
     assert "[data-view-title]:focus-visible" in css
     assert "#editorTitle:focus-visible" not in css, \
         "фокус заголовка редактора не должен рисовать рамку"
-    assert "#editorTitle:focus, #listenerTitle:focus { outline:none; }" in css, \
+    assert "#editorTitle:focus, #listenerTitle:focus, #clientsTitle:focus { outline:none; }" in css, \
         "нативная рамка фокуса заголовков диалогов должна быть подавлена"
     assert re.search(r"#editorTitleText \{[^}]*min-width:0[^}]*"
                      r"text-overflow:ellipsis", css)
@@ -3178,12 +3178,13 @@ def test_ui_listener_dialog_frame_matches_editor(app):
     assert 'class="edlg-foot dlg-actions"' in body and 'class="dlg-actions"' not in body
     # шапка — flex-строка: ✕ уходит в правый угол
     assert re.search(r"#listenerDlg \.edlg-head \{[^}]*display:flex", css)
-    # ✕ — тихая иконка редактора (иначе рисуется первичной зелёной кнопкой)
-    assert re.search(r"#editorTitle \.close, #listenerDlg \.close \{[^}]*background:none", css)
+    # ✕ — тихая иконка редактора (иначе рисуется первичной зелёной кнопкой);
+    # тот же ✕ у диалога устройств «Обзора» (#clientsDlg)
+    assert re.search(r"#editorTitle \.close, #listenerDlg \.close, #clientsDlg \.close \{[^}]*background:none", css)
     assert re.search(r"#btnListenerCancel \{ min-width:44px; \}", css)
     # кликабельная подпись-чекбокс — flex с зазором: □ не приклеен к адресу
     assert re.search(r"label\.chk \{[^}]*display:flex[^}]*gap:var\(--sp-2\)", css)
-    assert "#listenerTitle:focus { outline:none; }" in css
+    assert re.search(r"#editorTitle:focus, #listenerTitle:focus, #clientsTitle:focus \{ outline:none; \}", css)
     # на ≤800px строка адреса двухрядная: подпись сверху, схема и порт рядом
     assert re.search(r"@media \(max-width:800px\)[\s\S]*?"
                      r"\.listener-head \.chk \{ flex:1 1 100%; \}", css)
@@ -9601,7 +9602,7 @@ def test_backup_and_restore_include_panel_package(app, env):
 
 def test_install_sh_ships_panel_package(app):
     src = (APP_DIR / "install.sh").read_text(encoding="utf-8")
-    assert 'PANEL_PKG="__init__.py config.py listeners.py security.py presets.py service.py connections.py monitor.py updates.py app.py"' in src, \
+    assert 'PANEL_PKG="__init__.py config.py listeners.py security.py presets.py service.py connections.py monitor.py updates.py keenetic.py app.py"' in src, \
         "installer не качает пакет"
     assert '"$BASE/panel/$f"' in src, "нет загрузки файлов пакета"
     assert 'rm -rf "$PANEL_DIR/panel"' in src, "пакет не заменяется целиком"
@@ -9625,7 +9626,7 @@ def test_sha256sums_covers_panel_package(app):
     for f in ("naivepanel.py", "panel/__init__.py", "panel/config.py",
               "panel/security.py", "panel/presets.py", "panel/service.py",
               "panel/monitor.py", "panel/updates.py", "panel/app.py",
-              "panel/connections.py", "templates/index.html"):
+              "panel/connections.py", "panel/keenetic.py", "templates/index.html"):
         assert f in listed, f"{f} нет в SHA256SUMS"
 
 

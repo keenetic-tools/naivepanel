@@ -15,8 +15,9 @@ vanilla HTML/CSS/JS без build step. Продовый Python — `/opt/bin/pyt
 | `panel/presets.py`, `panel/listeners.py` | пресеты, общий listen, атомарная запись |
 | `panel/service.py`, `panel/connections.py` | init/pid/runtime probe и `/proc/net/tcp` |
 | `panel/monitor.py`, `panel/updates.py` | статус, E2E, watchdog, failover, обновления |
+| `panel/keenetic.py` | устройства роутера: политика XKeen per device через Keenetic RCI |
 | `templates/index.html`, `panel/static/` | UI без сборки |
-| `tests/` | unit/contract suite, meta-тесты CI и подписи |
+| `tests/` | unit/contract suite, meta-тесты CI и подписи; `tests/fake_rci.py` — заглушка Keenetic RCI (и стенд для ручной проверки UI) |
 | `install.sh`, `S99naivepanel`, `S99naiveproxy`, `docker-e2e.sh` | установка, init, E2E |
 | `docs/plans/`, `docs/ROADMAP.md`, `docs/UI-GUIDELINES.md` | планы, backlog, UI-контракты |
 | `tools/release_sign.py` | подпись `SHA256SUMS` (Ed25519/minisign) |
@@ -56,8 +57,13 @@ node --check panel/static/app.js
 - Пути подменяются env **до импорта**, затем `importlib.reload`; фикстуры —
   `env`, `app`, `client`, `conf_env`.
 - Все мутации API требуют `X-Requested-With: naivepanel`. Monkeypatch — на
-  модуль-владелец (`app.cfg.*`, `app.mon.*`, `app.upd.*`, `app.svc.*`), не на
-  функции роутов.
+  модуль-владелец (`app.cfg.*`, `app.mon.*`, `app.upd.*`, `app.svc.*`,
+  `app.kn.*`), не на функции роутов.
+- Роутер Keenetic в тестах — заглушка `tests/fake_rci.py` (поток в процессе
+  теста, свободный порт; формы ответов сняты с Keenetic Ultra KN-1811).
+  `python3 tests/fake_rci.py` без pytest поднимает стенд на порту 18079 для
+  ручной проверки UI (панель: `NAIVEPANEL_KEENETIC_RCI=http://127.0.0.1:18079`,
+  `NAIVEPANEL_XKEEN_BIN=<существующий файл>`).
 - UI-тесты проверяют строковые контракты `templates/index.html` и
   `panel/static/app.js|styles.css`; JS-тесты в Node пропускаются без Node.
 - Меняешь поведение или UI — обновляй тесты, `README.md` и
@@ -100,6 +106,11 @@ node --check panel/static/app.js
   3.10-совместимость обязательна; локальный 3.15 может скрыть несовместимость.
 - Linux-специфика: `/proc` нужен для connections/pid; на macOS часть
   функциональности недоступна.
+- Keenetic RCI (`panel/keenetic.py`): вызовы только оттуда и не из `/api/status`
+  — опрос статуса идёт каждые 3 с. ndm отвечает HTTP 200 и на отказ: ошибку
+  читать в `status` тела, каждую запись подтверждать чтением, после изменения
+  делать явной save. Токен RCI — секрет (как `panel.conf`): не логировать и не
+  отдавать в API.
 - Любой новый `panel/*.py` добавляется в `PANEL_PKG` в `install.sh` и в
   `SHA256SUMS`; изменение shipped-файлов требует пересоздать и подписать
   `SHA256SUMS`.

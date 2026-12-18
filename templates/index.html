@@ -96,6 +96,18 @@
         </div>
       </div>
     </div>
+    <!-- Клиенты роутера и политика XKeen: блок виден, только когда XKeen
+         установлен (показывает renderClients() из /api/clients); управление —
+         в диалоге #clientsDlg. -->
+    <div class="status-clients panel-section" id="clientsSection" hidden>
+      <div class="sect-row">
+        <div class="hint" id="clientsInfo">устройства в сети: …</div>
+        <div class="actions">
+          <button class="ghost" data-action="clientsOpen" id="btnClients"
+                  title="Кто ходит в интернет через XKeen, а кто — напрямую. Переключение перезапускает соединения устройства">Устройства…</button>
+        </div>
+      </div>
+    </div>
     <div class="svcbtns secondary-actions" role="group" aria-label="Управление прокси">
       <button class="ghost" data-action="svc" data-arg="start" id="btnStart" disabled>Запуск</button>
       <button class="ghost danger" data-action="svc" data-arg="stop" id="btnStop" disabled>Стоп</button>
@@ -484,6 +496,29 @@
       <button type="submit" id="btnListenerSave">Сохранить</button>
     </div>
   </form>
+</dialog>
+<!-- Устройства роутера и политика XKeen: тот же каркас, что #listenerDlg, но
+     формы внутри нет — каждая строка применяется сама (PUT /api/clients/<mac>). -->
+<dialog id="clientsDlg" aria-labelledby="clientsTitle" aria-describedby="clientsState">
+  <div class="edlg-head">
+    <h2 id="clientsTitle" tabindex="-1">Устройства и XKeen</h2>
+    <button type="button" class="close" id="btnClientsCancel"
+            data-action="clientsClose" aria-label="Закрыть"
+            title="Закрыть (Esc)"><svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+  </div>
+  <div class="edlg-body">
+    <p id="clientsWarn" class="hint" role="status" hidden></p>
+    <p id="clientsState" class="hint"></p>
+    <ul class="clients" id="clientList" aria-label="Устройства в сети" aria-busy="false"></ul>
+  </div>
+  <div class="edlg-foot">
+    <p id="clientsMsg" class="hint" role="status" style="min-height:16px;margin:0 0 var(--sp-2)"></p>
+    <div class="dlg-actions">
+      <button type="button" class="ghost" data-action="clientsReload" id="btnClientsReload"
+              title="Перечитать устройства и их политики из роутера">Обновить</button>
+      <button type="button" class="ghost" data-action="clientsClose">Закрыть</button>
+    </div>
+  </div>
 </dialog>
 <div id="connBanner" hidden>
   <span class="dot off" aria-hidden="true"></span>

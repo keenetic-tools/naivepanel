@@ -26,6 +26,7 @@ from flask import (Flask, Response, abort, g, jsonify, make_response,
 from werkzeug.exceptions import HTTPException
 
 from panel import config as cfg
+from panel import keenetic as kn
 from panel import listeners as lst
 from panel import monitor as mon
 from panel import presets as pres
@@ -620,6 +621,41 @@ def api_listeners_put():
     sec._audit("listeners.update", count=len(result.get("listen") or []),
                ack=data.get("ack_notice") is True)
     return jsonify(result)
+
+
+# --- Клиенты роутера: политика XKeen для устройств (panel/keenetic.py) ---------
+
+@app.route("/api/clients")
+def api_clients_get():
+    """Устройства роутера и их политика XKeen. RCI-ошибки не 5xx, а state=error:
+    раздел необязательный — «Обзор» не должен падать из-за XKeen."""
+    resp = jsonify(kn.api_snapshot())
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@app.route("/api/clients/<mac>", methods=["PUT"])
+def api_clients_put(mac: str):
+    """Включить/выключить политику XKeen для устройства: {enabled: true|false}."""
+    data = request.get_json(silent=True)
+    enabled = data.get("enabled") if isinstance(data, dict) else None
+    if not isinstance(enabled, bool):
+        abort(400, description="enabled must be true or false")
+    try:
+        result = kn.set_policy(mac, enabled)
+    except KeyError:
+        abort(404, description="device not found")
+    except ValueError as exc:
+        abort(409 if str(exc) == "device is not registered" else 400,
+              description=str(exc))
+    except LookupError as exc:
+        abort(409, description=str(exc))
+    except kn.RciError as exc:
+        abort(409 if exc.kind == "auth" else 502, description=str(exc))
+    sec._audit("clients.policy", mac=mac.strip().lower(), enabled=result["enabled"])
+    resp = jsonify(result)
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
 
 
 @app.route("/api/presets/ping", methods=["POST"])
