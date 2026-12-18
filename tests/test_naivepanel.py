@@ -11454,3 +11454,377 @@ def test_activate_syncs_drifted_preset_listen(client, app, env):
     assert r.status_code == 200
     assert _stored(app, "home")["listen"] == "socks://127.0.0.1:1081"
     assert json.loads(app.ACTIVE_CONFIG.read_text())["listen"] == "socks://127.0.0.1:1081"
+
+
+# --- Системные настройки --------------------------------------------------------
+
+SYS_SETTING_KEYS = (
+    "NAIVEPANEL_E2E_URL", "NAIVEPANEL_E2E_KEEP",
+    "NAIVEPANEL_WATCHDOG", "NAIVEPANEL_WATCHDOG_INTERVAL",
+    "NAIVEPANEL_FAILOVER", "NAIVEPANEL_FAILOVER_INTERVAL",
+    "NAIVEPANEL_FAILOVER_FAST", "NAIVEPANEL_FAILOVER_THRESHOLD",
+    "NAIVEPANEL_FAILOVER_RETURN_ALIVE", "NAIVEPANEL_FAILOVER_RETURN_COOLDOWN",
+    "NAIVEPANEL_LOG_MAX", "NAIVEPANEL_LOG_KEEP",
+)
+
+
+def _sys_reload(conf_env, monkeypatch, text="", *, env=None):
+    monkeypatch.setenv("NAIVEPANEL_CONF", str(conf_env))
+    for k in SYS_SETTING_KEYS:
+        monkeypatch.delenv(k, raising=False)
+    for k, v in (env or {}).items():
+        monkeypatch.setenv(k, v)
+    conf_env.write_text(text)
+    return _reload()
+
+
+def test_system_settings_get_defaults_and_schema(conf_env, monkeypatch):
+    m = _sys_reload(conf_env, monkeypatch)
+    r = m.app.test_client().get("/api/system-settings")
+    assert r.status_code == 200 and r.headers["Cache-Control"] == "no-store"
+    d = r.get_json()
+    assert d["restart_pending"] is False
+    assert [i["key"] for i in d["items"]] == list(SYS_SETTING_KEYS)
+    items = {i["key"]: i for i in d["items"]}
+    assert items["NAIVEPANEL_E2E_URL"]["kind"] == "url"
+    assert items["NAIVEPANEL_E2E_URL"]["value"] == "https://api.ipify.org/"
+    assert items["NAIVEPANEL_E2E_URL"]["default"] == "https://api.ipify.org/"
+    assert items["NAIVEPANEL_WATCHDOG"]["value"] is True
+    assert items["NAIVEPANEL_WATCHDOG"]["source"] == "default"
+    assert items["NAIVEPANEL_FAILOVER_THRESHOLD"]["min"] == 1
+    assert items["NAIVEPANEL_FAILOVER_THRESHOLD"]["max"] == 10
+    for it in d["items"]:
+        assert it["editable"] is True and it["label"] and it["hint"] and it["group"]
+        assert it["source"] in ("default", "panel.conf", "env")
+    assert m.cfg.SYSTEM_SETTINGS[0]["key"] == "NAIVEPANEL_E2E_URL"
+
+
+def test_system_settings_get_reads_file_env_and_pending(conf_env, monkeypatch):
+    m = _sys_reload(
+        conf_env, monkeypatch,
+        '# comment\n'
+        'NAIVEPANEL_E2E_URL="https://ident.me/"\n'
+        'NAIVEPANEL_WATCHDOG="0"\n'
+        'NAIVEPANEL_FAILOVER_THRESHOLD="5"\n'
+        'NAIVEPANEL_FAILOVER="1"\n'
+        'FOO=bar\n')
+    skipped = len(m.cfg._CONF_SKIPPED)
+    c = m.app.test_client()
+    d = c.get("/api/system-settings").get_json()
+    items = {i["key"]: i for i in d["items"]}
+    assert items["NAIVEPANEL_E2E_URL"]["value"] == "https://ident.me/"
+    assert items["NAIVEPANEL_E2E_URL"]["source"] == "panel.conf"
+    assert items["NAIVEPANEL_WATCHDOG"]["value"] is False
+    assert items["NAIVEPANEL_FAILOVER_THRESHOLD"]["value"] == 5
+    assert items["NAIVEPANEL_FAILOVER"]["value"] is True
+    assert d["restart_pending"] is False
+    assert len(m.cfg._CONF_SKIPPED) == skipped
+    c.get("/api/system-settings")  # повторный GET не копит unknown-ключи
+    assert len(m.cfg._CONF_SKIPPED) == skipped
+
+    conf_env.write_text(conf_env.read_text() + 'NAIVEPANEL_LOG_MAX="1048576"\n')
+    d2 = c.get("/api/system-settings").get_json()
+    it = {i["key"]: i for i in d2["items"]}["NAIVEPANEL_LOG_MAX"]
+    assert it["value"] == 1048576 and it["source"] == "panel.conf"
+    assert d2["restart_pending"] is True
+
+    m2 = _sys_reload(conf_env, monkeypatch, 'NAIVEPANEL_FAILOVER="1"\n',
+                     env={"NAIVEPANEL_FAILOVER": "0"})
+    d3 = m2.app.test_client().get("/api/system-settings").get_json()
+    it = {i["key"]: i for i in d3["items"]}["NAIVEPANEL_FAILOVER"]
+    assert it["value"] is False and it["source"] == "env"
+    assert it["editable"] is False
+
+
+def test_system_settings_get_invalid_values_fallback(conf_env, monkeypatch):
+    m = _sys_reload(conf_env, monkeypatch,
+                    'NAIVEPANEL_E2E_URL="not a url"\n'
+                    'NAIVEPANEL_FAILOVER_THRESHOLD="99"\n'
+                    'NAIVEPANEL_WATCHDOG_INTERVAL="3"\n'
+                    'NAIVEPANEL_E2E_KEEP="30"\n'
+                    'NAIVEPANEL_LOG_MAX="-5"\n')
+    d = m.app.test_client().get("/api/system-settings").get_json()
+    items = {i["key"]: i for i in d["items"]}
+    # для невалидного сырья показываем нормализованное значение, реально
+    # применённое конфигом (clamp/fallback), а не исходный дефолт
+    assert items["NAIVEPANEL_FAILOVER_THRESHOLD"]["value"] == 10
+    assert items["NAIVEPANEL_E2E_URL"]["value"] == "https://api.ipify.org/"
+    assert items["NAIVEPANEL_WATCHDOG_INTERVAL"]["value"] == 5
+    assert items["NAIVEPANEL_E2E_KEEP"]["value"] == 60
+    assert items["NAIVEPANEL_LOG_MAX"]["value"] == 0
+    assert d["restart_pending"] is False
+
+    # «abc» не число — конфиг берёт дефолт 3
+    m2 = _sys_reload(conf_env, monkeypatch,
+                     'NAIVEPANEL_FAILOVER_THRESHOLD="abc"\n'
+                     'NAIVEPANEL_E2E_URL="not a url"\n')
+    d2 = m2.app.test_client().get("/api/system-settings").get_json()
+    items2 = {i["key"]: i for i in d2["items"]}
+    assert items2["NAIVEPANEL_FAILOVER_THRESHOLD"]["value"] == 3
+    assert items2["NAIVEPANEL_E2E_URL"]["value"] == "https://api.ipify.org/"
+    assert d2["restart_pending"] is False
+
+
+def test_system_settings_put_saves_and_reports_pending(conf_env, monkeypatch):
+    m = _sys_reload(conf_env, monkeypatch,
+                    '# keep me\n'
+                    'NAIVEPANEL_BIND="127.0.0.1:8089"\n')
+    calls = []
+    monkeypatch.setattr(m.sec, "_audit",
+                        lambda ev, **kw: calls.append((ev, kw)))
+    c = m.app.test_client()
+    r = c.put("/api/system-settings", headers=CSRF, json={"values": {
+        "NAIVEPANEL_E2E_URL": "https://checkip.amazonaws.com/",
+        "NAIVEPANEL_WATCHDOG": False,
+        "NAIVEPANEL_WATCHDOG_INTERVAL": 30,
+    }})
+    assert r.status_code == 200 and r.headers["Cache-Control"] == "no-store"
+    d = r.get_json()
+    items = {i["key"]: i for i in d["items"]}
+    assert items["NAIVEPANEL_E2E_URL"]["value"] == "https://checkip.amazonaws.com/"
+    assert items["NAIVEPANEL_E2E_URL"]["source"] == "panel.conf"
+    assert items["NAIVEPANEL_WATCHDOG"]["value"] is False
+    assert items["NAIVEPANEL_WATCHDOG_INTERVAL"]["value"] == 30
+    assert d["restart_pending"] is True
+    text = conf_env.read_text()
+    assert "# keep me" in text
+    assert 'NAIVEPANEL_BIND="127.0.0.1:8089"' in text
+    assert 'NAIVEPANEL_E2E_URL="https://checkip.amazonaws.com/"' in text
+    assert 'NAIVEPANEL_WATCHDOG="0"' in text
+    assert 'NAIVEPANEL_WATCHDOG_INTERVAL="30"' in text
+    assert calls and calls[0][0] == "settings.update"
+    assert "NAIVEPANEL_E2E_URL" in calls[0][1]["keys"]
+    assert "checkip" not in str(calls[0][1])
+
+
+@pytest.mark.parametrize("values", [
+    {"NAIVEPANEL_UNKNOWN": 1},
+    {"NAIVEPANEL_WATCHDOG": 1},
+    {"NAIVEPANEL_WATCHDOG_INTERVAL": True},
+    {"NAIVEPANEL_WATCHDOG_INTERVAL": "30"},
+    {"NAIVEPANEL_WATCHDOG_INTERVAL": 4},
+    {"NAIVEPANEL_FAILOVER_INTERVAL": 9},
+    {"NAIVEPANEL_FAILOVER_FAST": 1},
+    {"NAIVEPANEL_FAILOVER_FAST": 31},
+    {"NAIVEPANEL_FAILOVER_THRESHOLD": 0},
+    {"NAIVEPANEL_FAILOVER_THRESHOLD": 11},
+    {"NAIVEPANEL_FAILOVER_RETURN_ALIVE": 0},
+    {"NAIVEPANEL_FAILOVER_RETURN_COOLDOWN": 59},
+    {"NAIVEPANEL_E2E_KEEP": 59},
+    {"NAIVEPANEL_LOG_MAX": -1},
+    {"NAIVEPANEL_LOG_KEEP": -1},
+    {"NAIVEPANEL_LOG_KEEP": 5242880},
+    {"NAIVEPANEL_E2E_URL": "ftp://e.example/"},
+    {"NAIVEPANEL_E2E_URL": "https://"},
+    {"NAIVEPANEL_E2E_URL": 'https://e.example/"x"'},
+    {"NAIVEPANEL_E2E_URL": "https://e.example/ x"},
+    {"NAIVEPANEL_E2E_URL": "https://e.example/" + "a" * 2049},
+])
+def test_system_settings_put_rejects_invalid(conf_env, monkeypatch, values):
+    m = _sys_reload(conf_env, monkeypatch, "# keep\n")
+    before = conf_env.read_text()
+    r = m.app.test_client().put("/api/system-settings", headers=CSRF,
+                                json={"values": values})
+    assert r.status_code == 400, r.get_json()
+    assert conf_env.read_text() == before
+
+
+def test_system_settings_put_is_atomic_on_error(conf_env, monkeypatch):
+    m = _sys_reload(conf_env, monkeypatch,
+                    '# keep\nNAIVEPANEL_BIND="127.0.0.1:8089"\n')
+    before = conf_env.read_text()
+    r = m.app.test_client().put("/api/system-settings", headers=CSRF, json={
+        "values": {"NAIVEPANEL_WATCHDOG": False,
+                   "NAIVEPANEL_WATCHDOG_INTERVAL": 1}})
+    assert r.status_code == 400
+    assert conf_env.read_text() == before
+
+
+def test_system_settings_put_rejects_env_override(conf_env, monkeypatch):
+    m = _sys_reload(conf_env, monkeypatch, 'NAIVEPANEL_FAILOVER="1"\n',
+                    env={"NAIVEPANEL_FAILOVER": "0"})
+    before = conf_env.read_text()
+    r = m.app.test_client().put("/api/system-settings", headers=CSRF,
+                                json={"values": {"NAIVEPANEL_FAILOVER": True}})
+    assert r.status_code == 400
+    assert "NAIVEPANEL_FAILOVER" in r.get_json()["error"]
+    assert conf_env.read_text() == before
+
+
+def test_system_settings_put_cross_field_rules(conf_env, monkeypatch):
+    m = _sys_reload(conf_env, monkeypatch)
+    c = m.app.test_client()
+    r = c.put("/api/system-settings", headers=CSRF, json={"values": {
+        "NAIVEPANEL_FAILOVER_INTERVAL": 10, "NAIVEPANEL_FAILOVER_FAST": 10}})
+    assert r.status_code == 200
+    # частичное изменение FAST проверяется против эффективного INTERVAL=10
+    assert c.put("/api/system-settings", headers=CSRF, json={"values": {
+        "NAIVEPANEL_FAILOVER_FAST": 11}}).status_code == 400
+    # при LOG_MAX=0 LOG_KEEP не ограничен; при LOG_MAX>0 — меньше него
+    assert c.put("/api/system-settings", headers=CSRF, json={"values": {
+        "NAIVEPANEL_LOG_MAX": 0, "NAIVEPANEL_LOG_KEEP": 999999}}).status_code == 200
+    assert c.put("/api/system-settings", headers=CSRF, json={"values": {
+        "NAIVEPANEL_LOG_MAX": 1000, "NAIVEPANEL_LOG_KEEP": 1000}}).status_code == 400
+
+
+def test_system_settings_put_requires_csrf_and_valid_body(client, app):
+    assert client.put("/api/system-settings", json={"values": {
+        "NAIVEPANEL_WATCHDOG": False}}).status_code == 403
+    for kwargs in (
+        {"json": {}},
+        {"json": {"values": {}}},
+        {"json": {"values": []}},
+        {"json": {"values": "x"}},
+        {},
+    ):
+        r = client.put("/api/system-settings", headers=CSRF, **kwargs)
+        assert r.status_code == 400, (kwargs, r.status_code)
+
+
+def test_failover_put_preserves_intent_when_monitor_disabled(conf_env, monkeypatch):
+    m = _sys_reload(conf_env, monkeypatch, 'NAIVEPANEL_FAILOVER="0"\n')
+    m.CONF_D.mkdir(parents=True, exist_ok=True)
+    for n in ("home", "backup"):
+        (m.CONF_D / f"{n}.json").write_text(json.dumps(
+            {"name": n, "listen": "127.0.0.1:1080", "proxy": "https://u:p@h"}))
+    m.FAILOVER_CONF.write_text(json.dumps(
+        {"enabled": True, "chain": ["home"], "auto_return": True}))
+    c = m.app.test_client()
+    r = c.put("/api/failover", headers=CSRF, json={
+        "enabled": False, "chain": ["backup"], "auto_return": False})
+    assert r.status_code == 200
+    d = r.get_json()
+    assert d["monitor"] is False and d["enabled"] is False
+    assert d["auto_return"] is False
+    stored = json.loads(m.FAILOVER_CONF.read_text())
+    assert stored == {"enabled": True, "chain": ["backup"], "auto_return": True}
+
+    # удаление последнего члена цепочки сбрасывает намерение автофейловера
+    r = c.put("/api/failover", headers=CSRF, json={
+        "enabled": False, "chain": [], "auto_return": False})
+    assert r.status_code == 200
+    stored = json.loads(m.FAILOVER_CONF.read_text())
+    assert stored == {"enabled": False, "chain": [], "auto_return": False}
+
+
+def test_e2e_history_reports_monitor_flag(conf_env, monkeypatch):
+    m = _sys_reload(conf_env, monkeypatch)
+    r = m.app.test_client().get("/api/e2e/history")
+    assert r.status_code == 200 and r.get_json()["monitor"] is True
+    m2 = _sys_reload(conf_env, monkeypatch, 'NAIVEPANEL_FAILOVER="0"\n')
+    d = m2.app.test_client().get("/api/e2e/history").get_json()
+    assert d["monitor"] is False
+
+
+def test_ui_system_settings_section_contract(app):
+    html = UI_HTML.read_text(encoding="utf-8")
+    js = UI_JS.read_text(encoding="utf-8")
+    css = UI_CSS.read_text(encoding="utf-8")
+    order = [html.index(s) for s in (
+        'id="tgForm"', '<h2 class="sect">Системные настройки',
+        'id="sysSettingsDetails"', 'id="sysSettingsFields"',
+        'id="btnSysSettingsSave"')]
+    assert order == sorted(order)
+    tag = re.search(r'<details[^>]*id="sysSettingsDetails"[^>]*>', html).group(0)
+    assert " open" not in tag
+    assert "<summary>Показать системные настройки</summary>" in html
+    assert 'id="sysSettingsForm"' in html
+    assert 'id="btnSysSettingsRestart"' in html and 'data-action="panelRestart"' in html
+    assert 'id="sysSettingsMsg"' in html
+    for marker in ("/api/system-settings", "renderSysSettingsFields",
+                   "renderSysSettings", "sysSettingsChanges", "syncSysSettingsSave",
+                   "loadSysSettings", "saveSysSettings",
+                   "jput('/api/system-settings'",
+                   "Сохранено. Изменения применятся после перезапуска панели.",
+                   "Есть сохранённые изменения — перезапустите панель, чтобы применить.",
+                   "setTimeout(loadSysSettings, 1000);",
+                   "$('sysSettingsForm').addEventListener('submit', saveSysSettings);"):
+        assert marker in js, marker
+    for marker in (".sys-settings", ".sys-settings-group"):
+        assert marker in css, marker
+
+
+def test_ui_system_settings_render_and_changes(app, tmp_path):
+    html = UI_JS.read_text(encoding="utf-8")
+    script = (
+        "function escapeHtml(s){return String(s).replace(/[&<>\"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[c]));}\n"
+        + _ui_fn(html, "renderSysSettingsFields")
+        + """
+const items = [
+  {key:'NAIVEPANEL_E2E_URL', group:'E2E-проверка', label:'URL echo-хоста',
+   kind:'url', value:'https://ident.me/', default:'https://api.ipify.org/',
+   source:'panel.conf', editable:true, hint:'подсказка'},
+  {key:'NAIVEPANEL_FAILOVER', group:'Фейловер', label:'E2E-монитор',
+   kind:'bool', value:false, default:true, source:'env', editable:false, hint:'h'},
+  {key:'NAIVEPANEL_FAILOVER_THRESHOLD', group:'Фейловер', label:'Порог',
+   kind:'int', value:5, default:3, source:'panel.conf', editable:true,
+   min:1, max:10, hint:'h'}
+];
+const out = renderSysSettingsFields(items);
+const fail = out.match(/<input[^>]*data-sys-key="NAIVEPANEL_FAILOVER"[^>]*>/)[0];
+const url = out.match(/<input[^>]*data-sys-key="NAIVEPANEL_E2E_URL"[^>]*>/)[0];
+const thr = out.match(/<input[^>]*data-sys-key="NAIVEPANEL_FAILOVER_THRESHOLD"[^>]*>/)[0];
+console.log(JSON.stringify({
+  groups: out.includes('E2E-проверка') && out.includes('Фейловер'),
+  url: url.includes('value="https://ident.me/"'),
+  envDisabled: fail.includes('disabled') && out.includes('задано окружением — panel.conf перекрыт'),
+  threshold: thr.includes('min="1"') && thr.includes('max="10"') && thr.includes('value="5"'),
+  hint: out.includes('подсказка')
+}));
+""")
+    assert _ui_node(tmp_path, script) == {
+        "groups": True, "url": True, "envDisabled": True,
+        "threshold": True, "hint": True}
+
+    script2 = """
+let sysSettingsData = {items:[
+  {key:'A', label:'URL', kind:'url', value:'https://a/', editable:true},
+  {key:'B', label:'Bool', kind:'bool', value:false, editable:true},
+  {key:'C', label:'Int', kind:'int', value:10, editable:true},
+  {key:'D', label:'Env', kind:'url', value:'https://d/', editable:false}
+]};
+const els = {
+  A:{dataset:{sysKey:'A'}, value:'https://b/'},
+  B:{dataset:{sysKey:'B'}, checked:true},
+  C:{dataset:{sysKey:'C'}, value:'10'},
+  D:{dataset:{sysKey:'D'}, value:'https://changed/'}
+};
+const $ = (id) => id === 'sysSettingsFields'
+  ? {querySelectorAll: () => Object.values(els)} : {};
+""" + _ui_fn(html, "sysSettingsChanges") + """
+const out = sysSettingsChanges();
+els.C.value = '10.5';
+let bad = '';
+try { sysSettingsChanges(); } catch (e) { bad = e.message; }
+console.log(JSON.stringify({out, bad}));
+"""
+    result2 = _ui_node(tmp_path, script2)
+    assert result2["out"] == {"A": "https://b/", "B": True}
+    assert "целое число" in result2["bad"]
+
+
+def test_ui_failover_monitor_off_uses_system_settings_wording(app, tmp_path):
+    fn = _ui_fn(UI_JS.read_text(encoding="utf-8"), "foInfoLine")
+    text = _ui_node(tmp_path, "let activeName = 'home';\n" + fn + """
+console.log(JSON.stringify(foInfoLine({
+  monitor:false, chain:['home'], enabled:true
+}).text));
+""")
+    assert "монитор выключен в системных настройках" in text
+
+
+def test_ui_spark_hidden_when_monitor_disabled(app, tmp_path):
+    fn = _ui_fn(UI_JS.read_text(encoding="utf-8"), "drawSpark")
+    script = """
+const box = {hidden:false, innerHTML:'', title:''};
+const $ = () => box;
+""" + fn + """
+drawSpark({monitor:false, entries:[{ok:true, ms:1}]});
+const off = {hidden: box.hidden, html: box.innerHTML};
+box.hidden = false; box.innerHTML = '';
+drawSpark({monitor:true, entries:[{ok:true, ms:1}]});
+console.log(JSON.stringify({off, onHidden: box.hidden, onSvg: box.innerHTML.includes('<svg')}));
+"""
+    r = _ui_node(tmp_path, script)
+    assert r["off"] == {"hidden": True, "html": ""}
+    assert r["onHidden"] is False and r["onSvg"] is True

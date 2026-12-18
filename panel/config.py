@@ -13,6 +13,8 @@ import os
 import re
 import tempfile
 from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
 
 from flask import abort
 
@@ -54,7 +56,7 @@ _CONF_SKIPPED: list[str] = []
 _CONF_FILE_KEYS: set[str] = set()
 
 
-def _parse_conf(path: Path) -> dict[str, str]:
+def _parse_conf(path: Path, *, collect_skipped: bool = True) -> dict[str, str]:
     out: dict[str, str] = {}
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
@@ -68,7 +70,7 @@ def _parse_conf(path: Path) -> dict[str, str]:
         key, value = key.strip(), value.strip().strip('"').strip("'")
         if key in CONF_KEYS:
             out[key] = value
-        else:
+        elif collect_skipped:
             _CONF_SKIPPED.append(key)
     return out
 
@@ -406,9 +408,259 @@ def _conf_upsert(updates: dict[str, str | None]) -> None:
                 pass
 
 
+# --- Системные настройки в UI: безопасные ручки panel.conf ------------------
+# Реестр — единственный источник схемы для GET/PUT /api/system-settings.
+# Опасные ключи (bind/hosts/pass, пути, init-скрипты, потоки/selfheal,
+# секреты уведомлений) сюда сознательно не входят.
+SYSTEM_SETTINGS: tuple[dict[str, Any], ...] = (
+    {
+        "key": "NAIVEPANEL_E2E_URL", "group": "E2E-проверка",
+        "label": "URL echo-хоста", "kind": "url",
+        "default": "https://api.ipify.org/",
+        "hint": "Внешний URL для проверки прокси и определения exit-IP "
+                "(http:// или https://).",
+    },
+    {
+        "key": "NAIVEPANEL_E2E_KEEP", "group": "E2E-проверка",
+        "label": "Записей E2E-истории", "kind": "int",
+        "default": 2880, "min": 60,
+        "hint": "Сколько последних проверок хранить для спарклайна "
+                "(не меньше 60).",
+    },
+    {
+        "key": "NAIVEPANEL_WATCHDOG", "group": "Watchdog",
+        "label": "Авторестарт naive (watchdog)", "kind": "bool",
+        "default": True,
+        "hint": "Поднимать упавший naive автоматически. Выключение "
+                "отключает только фоновый watchdog.",
+    },
+    {
+        "key": "NAIVEPANEL_WATCHDOG_INTERVAL", "group": "Watchdog",
+        "label": "Интервал watchdog, с", "kind": "int",
+        "default": 15, "min": 5,
+        "hint": "Как часто проверять состояние naive (не меньше 5 с).",
+    },
+    {
+        "key": "NAIVEPANEL_FAILOVER", "group": "Фейловер",
+        "label": "E2E-монитор и фейловер", "kind": "bool",
+        "default": True,
+        "hint": "Мастер-выключатель: периодические E2E-проверки, история, "
+                "переключения и авто-возврат.",
+    },
+    {
+        "key": "NAIVEPANEL_FAILOVER_INTERVAL", "group": "Фейловер",
+        "label": "Интервал проверки, с", "kind": "int",
+        "default": 30, "min": 10,
+        "hint": "Проверка активного пресета, пока прокси здоров "
+                "(не меньше 10 с).",
+    },
+    {
+        "key": "NAIVEPANEL_FAILOVER_FAST", "group": "Фейловер",
+        "label": "Частый интервал при сбое, с", "kind": "int",
+        "default": 5, "min": 2,
+        "hint": "Проверка после первой неудачи до порога или восстановления "
+                "(от 2 с, не больше интервала).",
+    },
+    {
+        "key": "NAIVEPANEL_FAILOVER_THRESHOLD", "group": "Фейловер",
+        "label": "Порог неудач подряд", "kind": "int",
+        "default": 3, "min": 1, "max": 10,
+        "hint": "Сколько неудач подряд до переключения на следующий пресет "
+                "(1–10).",
+    },
+    {
+        "key": "NAIVEPANEL_FAILOVER_RETURN_ALIVE", "group": "Фейловер",
+        "label": "Живых проб для возврата", "kind": "int",
+        "default": 3, "min": 1,
+        "hint": "Сколько TCP-проб подряд должен пройти основной пресет для "
+                "авто-возврата.",
+    },
+    {
+        "key": "NAIVEPANEL_FAILOVER_RETURN_COOLDOWN", "group": "Фейловер",
+        "label": "Пауза после неудачной пробы, с", "kind": "int",
+        "default": 900, "min": 60,
+        "hint": "Сколько секунд не пробовать кандидата после неудачной "
+                "E2E-пробы (не меньше 60).",
+    },
+    {
+        "key": "NAIVEPANEL_LOG_MAX", "group": "Логи",
+        "label": "Обрезать логи больше, байт", "kind": "int",
+        "default": 5242880, "min": 0,
+        "hint": "Файлы больше этого размера обрезаются раз в час; 0 — "
+                "выключить обрезку.",
+    },
+    {
+        "key": "NAIVEPANEL_LOG_KEEP", "group": "Логи",
+        "label": "Оставлять хвост, байт", "kind": "int",
+        "default": 524288, "min": 0,
+        "hint": "Сколько последних байт оставлять в обрезанном логе "
+                "(меньше порога обрезки).",
+    },
+)
+
+
+def _validate_system_setting(spec: dict[str, Any], value: Any) -> Any:
+    """Строгая проверка типизированного значения настройки из JSON/константы."""
+    kind = spec["kind"]
+    key = spec["key"]
+    if kind == "bool":
+        if not isinstance(value, bool):
+            raise ValueError(f"{key}: ожидается true/false")
+        return value
+    if kind == "int":
+        if not isinstance(value, int) or isinstance(value, bool):
+            raise ValueError(f"{key}: ожидается целое число")
+        if "min" in spec and value < spec["min"]:
+            raise ValueError(f"{key}: минимум {spec['min']}")
+        if "max" in spec and value > spec["max"]:
+            raise ValueError(f"{key}: максимум {spec['max']}")
+        return value
+    if kind == "url":
+        if not isinstance(value, str):
+            raise ValueError(f"{key}: ожидается строка URL")
+        v = value.strip()
+        if not v or len(v) > 2048:
+            raise ValueError(f"{key}: недопустимая длина URL")
+        if any(ch.isspace() or ch in "\"'" or ord(ch) < 32 or ord(ch) == 127
+               for ch in v):
+            raise ValueError(f"{key}: недопустимые символы в URL")
+        try:
+            parts = urlsplit(v)
+            parts.port  # invalid port raises ValueError
+        except ValueError as exc:
+            raise ValueError(f"{key}: некорректный URL") from exc
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise ValueError(f"{key}: ожидается http:// или https:// URL с хостом")
+        return v
+    raise ValueError(f"{key}: неизвестный тип настройки")
+
+
+def _system_setting_from_raw(spec: dict[str, Any], raw: str) -> Any:
+    """Значение из строки panel.conf/env в типизированном виде."""
+    if spec["kind"] == "bool":
+        return str(raw).strip().lower() not in {"0", "no", "off", "false"}
+    if spec["kind"] == "int":
+        try:
+            parsed = int(str(raw).strip())
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{spec['key']}: ожидается целое число") from exc
+        return _validate_system_setting(spec, parsed)
+    if spec["kind"] == "url":
+        return _validate_system_setting(spec, raw)
+    raise ValueError(f"{spec['key']}: неизвестный тип настройки")
+
+
+def _system_setting_runtime_value(key: str) -> Any:
+    return {
+        "NAIVEPANEL_E2E_URL": E2E_URL,
+        "NAIVEPANEL_E2E_KEEP": E2E_KEEP,
+        "NAIVEPANEL_WATCHDOG": WATCHDOG_ENABLED,
+        "NAIVEPANEL_WATCHDOG_INTERVAL": WATCHDOG_INTERVAL,
+        "NAIVEPANEL_FAILOVER": FAILOVER_ENABLED,
+        "NAIVEPANEL_FAILOVER_INTERVAL": FAILOVER_INTERVAL,
+        "NAIVEPANEL_FAILOVER_FAST": FAILOVER_FAST,
+        "NAIVEPANEL_FAILOVER_THRESHOLD": FAILOVER_THRESHOLD,
+        "NAIVEPANEL_FAILOVER_RETURN_ALIVE": FAILOVER_RETURN_ALIVE,
+        "NAIVEPANEL_FAILOVER_RETURN_COOLDOWN": FAILOVER_RETURN_COOLDOWN,
+        "NAIVEPANEL_LOG_MAX": LOG_TRIM_MAX,
+        "NAIVEPANEL_LOG_KEEP": LOG_TRIM_KEEP,
+    }[key]
+
+
+def _system_settings_payload() -> dict[str, Any]:
+    """Снимок схемы безопасных настроек: значения, источник и pending."""
+    conf_raw = _parse_conf(PANEL_CONF, collect_skipped=False)
+    items: list[dict[str, Any]] = []
+    pending = False
+    for spec in SYSTEM_SETTINGS:
+        key = spec["key"]
+        try:
+            runtime = _validate_system_setting(spec,
+                                               _system_setting_runtime_value(key))
+        except (TypeError, ValueError):
+            runtime = spec["default"]
+        if key in os.environ and key not in _CONF_FILE_KEYS:
+            source = "env"
+            try:
+                value = _system_setting_from_raw(spec, os.environ[key])
+            except ValueError:
+                # невалидное сырьё конфиг нормализует при загрузке (clamp
+                # или fallback) — показываем фактически применённое значение
+                value = runtime
+        elif key in conf_raw:
+            source = "panel.conf"
+            try:
+                value = _system_setting_from_raw(spec, conf_raw[key])
+            except ValueError:
+                value = runtime
+        else:
+            source = "default"
+            value = spec["default"]
+        if value != runtime:
+            pending = True
+        item = {
+            "key": key,
+            "group": spec["group"],
+            "label": spec["label"],
+            "kind": spec["kind"],
+            "value": value,
+            "default": spec["default"],
+            "source": source,
+            "editable": source != "env",
+            "hint": spec["hint"],
+        }
+        if spec["kind"] == "int":
+            if "min" in spec:
+                item["min"] = spec["min"]
+            if "max" in spec:
+                item["max"] = spec["max"]
+        items.append(item)
+    return {"items": items, "restart_pending": pending}
+
+
+def _system_settings_save(values: dict[str, Any]) -> dict[str, Any]:
+    """Провалидировать и атомарно записать изменённые безопасные ключи."""
+    if not isinstance(values, dict) or not values:
+        raise ValueError("values must be a non-empty object")
+    specs = {spec["key"]: spec for spec in SYSTEM_SETTINGS}
+    snapshot = {item["key"]: item
+                for item in _system_settings_payload()["items"]}
+    validated: dict[str, Any] = {}
+    updates: dict[str, str] = {}
+    for key, raw in values.items():
+        spec = specs.get(key)
+        if spec is None:
+            raise ValueError(f"неизвестная настройка: {key}")
+        if not snapshot[key]["editable"]:
+            raise ValueError(f"{key}: задано окружением — panel.conf перекрыт")
+        value = _validate_system_setting(spec, raw)
+        validated[key] = value
+        if spec["kind"] == "bool":
+            updates[key] = "1" if value else "0"
+        elif spec["kind"] == "int":
+            updates[key] = str(value)
+        else:
+            updates[key] = value
+    effective = {key: item["value"] for key, item in snapshot.items()}
+    effective.update(validated)
+    if (effective["NAIVEPANEL_FAILOVER_FAST"]
+            > effective["NAIVEPANEL_FAILOVER_INTERVAL"]):
+        raise ValueError("NAIVEPANEL_FAILOVER_FAST: должен быть не больше "
+                         "NAIVEPANEL_FAILOVER_INTERVAL")
+    log_max = effective["NAIVEPANEL_LOG_MAX"]
+    if log_max > 0 and effective["NAIVEPANEL_LOG_KEEP"] >= log_max:
+        raise ValueError("NAIVEPANEL_LOG_KEEP: должен быть меньше "
+                         "NAIVEPANEL_LOG_MAX")
+    _conf_upsert(updates)
+    return _system_settings_payload()
+
+
 __all__ = [
     "PANEL_CONF", "CONF_KEYS", "_CONF_SKIPPED", "_CONF_FILE_KEYS",
     "_parse_conf", "_apply_conf_file", "_conf_upsert",
+    "SYSTEM_SETTINGS", "_system_settings_payload",
+    "_system_setting_from_raw", "_validate_system_setting",
+    "_system_settings_save",
     "NAIVEPROXY_DIR", "CONF_D", "ACTIVE_CONFIG", "ACTIVE_POINTER",
     "INIT_SCRIPT", "LOG_FILE", "PID_FILE", "STOP_MARKER",
     "NAIVE_BIN", "NAIVE_BUILD", "NAIVE_TAG", "NAIVE_SRC_REPO",

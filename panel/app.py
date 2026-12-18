@@ -135,6 +135,31 @@ def proxy_pac():
     return resp
 
 
+@app.route("/api/system-settings")
+def api_system_settings_get():
+    """Безопасные ручки panel.conf для UI: схема, значения, источник."""
+    resp = jsonify(cfg._system_settings_payload())
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@app.route("/api/system-settings", methods=["PUT"])
+def api_system_settings_put():
+    """Сохранение безопасных ручек panel.conf (только изменённые ключи)."""
+    data = request.get_json(silent=True)
+    values = data.get("values") if isinstance(data, dict) else None
+    if not isinstance(values, dict) or not values:
+        abort(400, description="values must be a non-empty object")
+    try:
+        payload = cfg._system_settings_save(values)
+    except ValueError as exc:
+        abort(400, description=str(exc))
+    sec._audit("settings.update", keys=",".join(sorted(values)))
+    resp = jsonify(payload)
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
 @app.route("/api/notify")
 def api_notify_get():
     cfgd = mon._notify_snapshot()
@@ -722,6 +747,7 @@ def api_e2e_history():
     resp = jsonify({
         "entries": entries,
         "keep": cfg.E2E_KEEP,
+        "monitor": bool(cfg.FAILOVER_ENABLED),
         "stats": {
             "total": n,
             "ok": ok_n,
@@ -760,10 +786,11 @@ def api_failover_put():
     # read-modify-write failover.json: chain-less PUT читает текущую цепочку,
     # поэтому чтение, зависящая от неё валидация и запись — под одним локом.
     with pres._PRESET_LOCK, mon._FAILOVER_LOCK:
+        stored = mon._load_failover_conf()
         if chain_raw is None:
             if enabled:
                 abort(400, description="chain required (non-empty list) when enabled")
-            chain_raw = mon._load_failover_conf()["chain"]
+            chain_raw = stored["chain"]
         if not isinstance(chain_raw, list):
             abort(400, description="chain must be a list")
         if len(chain_raw) > cfg.FAILOVER_CHAIN_MAX:
@@ -785,6 +812,15 @@ def api_failover_put():
         # авто-возврат осмыслен только с включённым фейловером
         if auto_return and not enabled:
             abort(400, description="auto_return requires enabled chain")
+        if not cfg.FAILOVER_ENABLED:
+            # мастер-выключатель в panel.conf: меняем только состав/порядок
+            # цепочки, сохраняя намерение enabled/auto_return из файла
+            if chain_raw:
+                enabled = stored["enabled"]
+                auto_return = stored["auto_return"]
+            else:
+                enabled = False
+                auto_return = False
         cfg._ensure_dirs()
         pres._save_json(cfg.FAILOVER_CONF, {"enabled": enabled, "chain": chain_raw,
                                    "auto_return": auto_return})

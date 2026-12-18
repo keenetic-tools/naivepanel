@@ -264,6 +264,19 @@
                 data-action="tgTest" hidden>Отправить тест</button>
       </div>
     </form>
+    <h2 class="sect">Системные настройки</h2>
+    <details id="sysSettingsDetails" class="sys-settings">
+      <summary>Показать системные настройки</summary>
+      <form id="sysSettingsForm">
+        <div id="sysSettingsFields"><p class="hint">загрузка…</p></div>
+        <p id="sysSettingsMsg" class="hint" role="status" style="min-height:16px;margin:10px 0 0"></p>
+        <div class="actions">
+          <button type="submit" id="btnSysSettingsSave" disabled>Сохранить</button>
+          <button type="button" class="ghost" id="btnSysSettingsRestart"
+                  data-action="panelRestart" hidden>Перезапустить панель</button>
+        </div>
+      </form>
+    </details>
   </section>
 </main>
 <div id="msg" class="sr-only" aria-live="polite"></div>

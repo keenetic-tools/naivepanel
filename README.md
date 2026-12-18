@@ -197,6 +197,13 @@ HTML page — no CDN, no build step. MIT-licensed.
   рестартах watchdog'ом и исчерпании цепочки.
 - Настройка Telegram из UI (v0.16): токен от @BotFather, chat_id и кнопка
   «Отправить тест» — без правки `panel.conf` и перезапуска панели.
+- Системные настройки из UI: в «Настройках» ниже «Уведомлений» под свёрнутым
+  спойлером «Показать системные настройки» — 12 безопасных ручек `panel.conf`
+  (`NAIVEPANEL_E2E_URL`, watchdog, интервалы/пороги фейловера, история E2E,
+  ротация логов). Сохранение пишет `panel.conf`, значения применяются после
+  перезапуска панели кнопкой рядом; поля, перекрытые `env`, заблокированы с
+  предупреждением. Опасные ключи (bind/hosts/pass, пути, потоки, selfheal,
+  секреты уведомлений) в UI не выводятся.
 - Смена пароля администратора из UI (v0.16): текущий пароль + новый, запись
   `admin.pass` атомарно — без SSH и `htpasswd`.
 - Перезапуск SSH-сервера роутера из «Системы» одной кнопкой: dropbear из
@@ -243,10 +250,12 @@ HTML page — no CDN, no build step. MIT-licensed.
 | `PUT` | `/api/listeners` | `{"rows":[{"scheme":"socks","address":"127.0.0.1","port":1080}]}` — один адрес может иметь несколько строк с разными портами/протоколами (например `socks` 1080 и `http` 8080), но не одинаковый `address + port`; валидирует, переписывает все пресеты, применяет активный `config.json` и перезапускает naive с откатом; в ответе `restarted:true/false` — был ли рестарт на самом деле (без активного пресета меняются только файлы); при `.stopped` только пишет файлы (`pending_start:true`); `{"ack_notice":true}` — подтвердить миграционный баннер; пропавший IP → 409 |
 | `POST` | `/api/probe` | TCP-доступность upstream с роутера (`{upstream}` → `{ms}` или `{error}`); при перегрузке — 429 |
 | `POST` | `/api/e2e` | реальный запрос через listen активного пресета (или явный `{listen}`): туннель до echo-хоста + GET → `{ok, ms, exit_ip}` или `{ok:false, error}` |
-| `GET` | `/api/e2e/history?last=120` | история периодических проверок монитора: `{entries:[{t,ok,ms}], stats:{availability, avg_ms, window_s}}` (спарклайн в статус-карте) |
+| `GET` | `/api/e2e/history?last=120` | история периодических проверок монитора: `{entries:[{t,ok,ms}], monitor, stats:{availability, avg_ms, window_s}}` (спарклайн в статус-карте; при `monitor:false` скрыт) |
+| `GET` | `/api/system-settings` | схема безопасных ручек `panel.conf`: `{items:[{key,group,label,kind,value,default,source,editable,hint,min?,max?}], restart_pending}`; `source` — `env`/`panel.conf`/`default`; значения читаются из актуального файла, невалидные показывают нормализованное значение, применённое конфигом (clamp/fallback); `no-store` |
+| `PUT` | `/api/system-settings` | `{"values":{KEY:value}}` — только изменённые безопасные ключи (bool/int/URL); проверяются типы, границы и пары (`FAILOVER_FAST ≤ FAILOVER_INTERVAL`, `LOG_KEEP < LOG_MAX` при `LOG_MAX>0`), env-перекрытые ключи → `400`; атомарная запись `panel.conf` через `_conf_upsert`; audit `settings.update` только с именами ключей; `no-store` |
 | `POST` | `/api/presets/ping` | TCP-пинг upstream всех пресетов (параллельно, таймаут 3с, без TLS/кредов): `{checked_at, results:[{name,host,port,ok,ms,error}]}`; `no-store`, 429 при перегрузке; битые файлы пропускаются, невалидный proxy → `ok:false` |
 | `POST` | `/api/presets/<name>/e2e` | полный E2E одного пресета через временный naive без активации/рестарта: `{ok, ms, exit_ip}` или `{ok:false, error}`, `400`/`404`/`429`, `no-store`; одновременно одна проба (общий лок с фейловером) |
-| `GET`/`PUT`/`DELETE` | `/api/failover` | цепочка автофейловера: `PUT {"enabled":true,"chain":["home","backup"],"auto_return":true}` — имена валидируются, цепочка проверяется и при `enabled:false`, а без `chain` при `enabled:false` сохраняется текущая; `enabled` — строго JSON-булево (`"true"` → 400); `DELETE` остаётся для совместимости API; ответ — конфиг + состояние монитора (`monitor`, `chain_max`, `fails`, `switches`, `returns`, `return_watch`, `last_ok`, …) |
+| `GET`/`PUT`/`DELETE` | `/api/failover` | цепочка автофейловера: `PUT {"enabled":true,"chain":["home","backup"],"auto_return":true}` — имена валидируются, цепочка проверяется и при `enabled:false`, а без `chain` при `enabled:false` сохраняется текущая; `enabled` — строго JSON-булево (`"true"` → 400); при выключенном мониторе (`NAIVEPANEL_FAILOVER=0`) `PUT` меняет только `chain`, сохраняя `enabled`/`auto_return` из `failover.json` (пустая цепочка сбрасывает оба в `false`), а ответ отдаёт `monitor:false`, `enabled:false`; `DELETE` остаётся для совместимости API; ответ — конфиг + состояние монитора (`monitor`, `chain_max`, `fails`, `switches`, `returns`, `return_watch`, `last_ok`, …) |
 | `POST` | `/api/service/{start,stop,restart}` | управление через S99naiveproxy |
 | `POST` | `/api/ssh/restart` | перезапустить SSH-сервер роутера его init-скриптом (dropbear из Entware, путь ищется автоматически или задаётся `NAIVEPANEL_SSH_INIT`): `{rc, stdout, stderr, init_script}`; `503` — init-скрипт не найден; текущие SSH-сессии оборвутся |
 | `POST` | `/api/panel/restart` | перезапуск самой панели (после обновления файлов); `409`, если свежий интерпретатор её не поднимет (сломанный рантайм) — перед spawn синхронная проверка, после починки по SSH клик сразу проходит |
@@ -591,6 +600,21 @@ NAIVEPANEL_HOSTS="192.168.1.1:8089,router.local:8089"
 удобны для dev-запуска, файл — для роутера. Ключи вне списка из шаблона
 игнорируются (опечатка не применится молча — в лог уйдёт warning). После
 правок: `/opt/etc/init.d/S99naivepanel restart`.
+
+Безопасные эксплуатационные ключи можно менять без SSH в UI: «Настройки →
+Системные настройки» (раздел ниже «Уведомлений», поля под свёрнутым спойлером
+«Показать системные настройки»). Это `NAIVEPANEL_E2E_URL`, `NAIVEPANEL_E2E_KEEP`,
+`NAIVEPANEL_WATCHDOG`, `NAIVEPANEL_WATCHDOG_INTERVAL`, `NAIVEPANEL_FAILOVER`,
+`NAIVEPANEL_FAILOVER_INTERVAL`, `NAIVEPANEL_FAILOVER_FAST`,
+`NAIVEPANEL_FAILOVER_THRESHOLD`, `NAIVEPANEL_FAILOVER_RETURN_ALIVE`,
+`NAIVEPANEL_FAILOVER_RETURN_COOLDOWN`, `NAIVEPANEL_LOG_MAX`,
+`NAIVEPANEL_LOG_KEEP`. «Сохранить» отправляет только изменённые поля и атомарно
+пишет их в `panel.conf`; значения читаются при старте панели, поэтому после
+сохранения нажмите «Перезапустить панель» (эквивалент
+`/opt/etc/init.d/S99naivepanel restart`, без SSH). Ключ, заданный через
+окружение, показан заблокированным с пометкой, что `panel.conf` перекрыт.
+Остальные ключи (bind/hosts/pass, пути, init-скрипты, потоки/selfheal,
+Telegram/webhook) по-прежнему меняются только в файле или через SSH.
 
 Флаги `--bind`/`--hosts` обновляют соответствующие ключи внутри существующего
 файла. Историческая схема с `/opt/etc/init.d/rc.conf` не работала (файл никто

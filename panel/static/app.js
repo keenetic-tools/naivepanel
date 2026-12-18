@@ -1371,6 +1371,131 @@ async function offTelegram() {
 $('tgForm').addEventListener('submit', saveTelegram);
 $('tgForm').addEventListener('input', syncTgSave);
 
+// --- Системные настройки: безопасные ручки panel.conf по схеме сервера ---------
+let sysSettingsData = null;
+
+function renderSysSettingsFields(items) {
+  const out = [];
+  let group = null;
+  for (const it of (items || [])) {
+    if (it.group && it.group !== group) {
+      group = it.group;
+      out.push('<div class="sys-settings-group">' + escapeHtml(group) + '</div>');
+    }
+    const key = escapeHtml(it.key);
+    const label = escapeHtml(it.label || it.key);
+    const hint = it.editable === false
+      ? 'задано окружением — panel.conf перекрыт; измените окружение'
+      : (it.hint || '');
+    if (it.kind === 'bool') {
+      out.push('<label class="chk"><input type="checkbox" data-sys-key="' + key + '"'
+        + (it.value ? ' checked' : '')
+        + (it.editable === false ? ' disabled' : '') + '>'
+        + label + '</label>');
+    } else {
+      const type = it.kind === 'int' ? 'number' : 'text';
+      let attrs = '';
+      if (it.kind === 'int') {
+        if (it.min != null) attrs += ' min="' + Number(it.min) + '"';
+        if (it.max != null) attrs += ' max="' + Number(it.max) + '"';
+      }
+      out.push('<label for="sysSet_' + key + '">' + label
+        + '<input id="sysSet_' + key + '" data-sys-key="' + key + '" type="' + type + '"'
+        + ' value="' + escapeHtml(String(it.value)) + '"' + attrs
+        + (it.kind === 'url' ? ' autocomplete="off" spellcheck="false"' : '')
+        + (it.editable === false ? ' disabled' : '') + '></label>');
+    }
+    if (hint) {
+      out.push('<p class="hint" style="margin:4px 0 0">' + escapeHtml(hint) + '</p>');
+    }
+  }
+  return out.join('');
+}
+
+function sysSettingsChanges() {
+  const out = {};
+  const items = (sysSettingsData && sysSettingsData.items) || [];
+  const root = $('sysSettingsFields');
+  const els = root ? root.querySelectorAll('[data-sys-key]') : [];
+  const byKey = Object.create(null);
+  for (const el of els) byKey[el.dataset.sysKey] = el;
+  for (const it of items) {
+    if (it.editable === false) continue;
+    const el = byKey[it.key];
+    if (!el) continue;
+    let v;
+    if (it.kind === 'bool') v = !!el.checked;
+    else if (it.kind === 'int') {
+      const raw = String(el.value).trim();
+      if (!raw || !Number.isInteger(Number(raw))) {
+        throw new Error((it.label || it.key) + ': нужно целое число');
+      }
+      v = Number(raw);
+    } else {
+      v = String(el.value).trim();
+    }
+    if (v !== it.value) out[it.key] = v;
+  }
+  return out;
+}
+
+function syncSysSettingsSave() {
+  const btn = $('btnSysSettingsSave');
+  if (!btn) return;
+  if (!sysSettingsData) { btn.disabled = true; return; }
+  try {
+    btn.disabled = Object.keys(sysSettingsChanges()).length === 0;
+  } catch (e) {
+    btn.disabled = false;
+  }
+}
+
+function renderSysSettings(d) {
+  sysSettingsData = d;
+  $('sysSettingsFields').innerHTML = renderSysSettingsFields(d.items || []);
+  $('btnSysSettingsRestart').hidden = !d.restart_pending;
+  $('sysSettingsMsg').textContent = d.restart_pending
+    ? 'Есть сохранённые изменения — перезапустите панель, чтобы применить.'
+    : '';
+  syncSysSettingsSave();
+}
+
+async function loadSysSettings() {
+  try {
+    renderSysSettings(await jget('/api/system-settings'));
+  } catch (err) {
+    $('sysSettingsMsg').textContent =
+      'Не удалось загрузить системные настройки: ' + humanError(err);
+  }
+}
+
+async function saveSysSettings(e) {
+  e.preventDefault();
+  if (!sysSettingsData) return;
+  let values;
+  try { values = sysSettingsChanges(); }
+  catch (err) { $('sysSettingsMsg').textContent = err.message; return; }
+  if (!Object.keys(values).length) return;
+  const btn = $('btnSysSettingsSave');
+  btn.disabled = true;
+  $('sysSettingsMsg').textContent = 'сохраняю…';
+  try {
+    const d = await jput('/api/system-settings', {values: values});
+    renderSysSettings(d);
+    $('sysSettingsMsg').textContent = d.restart_pending
+      ? 'Сохранено. Изменения применятся после перезапуска панели.'
+      : 'Сохранено.';
+  } catch (err) {
+    $('sysSettingsMsg').textContent = err.message;
+  } finally {
+    syncSysSettingsSave();
+  }
+}
+
+$('sysSettingsForm').addEventListener('submit', saveSysSettings);
+$('sysSettingsForm').addEventListener('input', syncSysSettingsSave);
+$('sysSettingsForm').addEventListener('change', syncSysSettingsSave);
+
 // Лёгкий поллинг: лог и статус сами показывают, что naive упал, без кликов.
 // Пресеты не трогаем — перерисовка списка каждые 3с мешает наведению/клику.
 async function pollStatus() {
@@ -2182,6 +2307,7 @@ async function loadSpark() {
 }
 function drawSpark(d) {
   const box = $('e2eSpark');
+  if (d.monitor === false) { box.hidden = true; return; }
   const es = d.entries || [];
   if (!es.length) { box.hidden = true; return; }
   box.hidden = false;
@@ -2252,7 +2378,7 @@ function foInfoLine(d) {
   const chain = d.chain || [];
   const detail = [];
   let t;
-  if (!d.monitor) t = 'монитор выключен в panel.conf';
+  if (!d.monitor) t = 'монитор выключен в системных настройках';
   else if (!chain.length) t = 'выкл, цепочка пуста';
   else if (!d.enabled) t = 'выкл · пресетов в цепочке: ' + chain.length;
   else {
@@ -3537,4 +3663,5 @@ setTimeout(() => checkNaive(false), 2500);
 // Сводка бэкапов для строки «откат: …» — тоже тихо
 setTimeout(() => loadRollback(), 3500);
 setTimeout(loadNotify, 1000);
+setTimeout(loadSysSettings, 1000);
 syncRoute();

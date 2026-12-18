@@ -119,6 +119,11 @@
              border:1px solid var(--border); border-radius:999px; color:var(--mut); white-space:nowrap; }
   .ntstate.telegram { background:var(--badge-bg); border-color:transparent; color:var(--acc); }
   .ntstate.webhook { background:var(--mut-tint); border-color:transparent; color:var(--badge-mut); }
+  .sys-settings { margin-top:var(--sp-2); }
+  .sys-settings summary { cursor:pointer; color:var(--mut); font-size:var(--fs-12); }
+  .sys-settings-group { margin-top:var(--sp-5); padding-top:var(--sp-4);
+                        border-top:1px solid var(--border); color:var(--mut);
+                        font-size:var(--fs-12); font-weight:600; }
   .fo-advanced { margin-top:var(--sp-2); color:var(--mut); font-size:var(--fs-12); }
   .fo-advanced summary { cursor:pointer; }
   #foDetail { margin-top:var(--sp-1); overflow-wrap:anywhere; }
