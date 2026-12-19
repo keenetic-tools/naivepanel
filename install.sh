@@ -3,7 +3,7 @@
 # firmware with Entware). Runs ON the router.
 #
 # Bootstrap (pin to a release tag, not `main`):
-#   curl -fsSL https://raw.githubusercontent.com/keenetic-tools/naivepanel/v0.42.0/install.sh | sh -s -- --with-auth
+#   curl -fsSL https://raw.githubusercontent.com/keenetic-tools/naivepanel/v0.43.0/install.sh | sh -s -- --with-auth
 #
 # Safe to pipe into `sh`: the confirmation and password prompts read the
 # terminal (/dev/tty), never the piped stdin. Add --yes to skip confirmation.
@@ -21,7 +21,7 @@
 #   --with-auth          create /opt/etc/naive/panel/admin.pass (interactive)
 #   --bind HOST:PORT     write NAIVEPANEL_BIND to /opt/etc/naive/panel/panel.conf
 #   --hosts LIST         write NAIVEPANEL_HOSTS to /opt/etc/naive/panel/panel.conf
-#   --ref TAG            git tag/ref to install (default: v0.42.0)
+#   --ref TAG            git tag/ref to install (default: v0.43.0)
 #   --ext LIST           also install/update extensions (comma-separated ids,
 #                        e.g. clients). Each ships its own signed SHA256SUMS
 #                        under ext/<id>/ and is kept across plain upgrades
@@ -48,7 +48,7 @@ set -u
 # NAIVEPANEL_REPO: переопределение репозитория (зеркала, e2e-тесты с локальным
 # сервером). Панель при self-update передаёт его в окружение потомку.
 REPO="${NAIVEPANEL_REPO:-keenetic-tools/naivepanel}"
-REF="v0.42.0"
+REF="v0.43.0"
 # Источник prebuilt-бинарников naive (зеркала, e2e с локальным сервером).
 NAIVE_SRC_REPO="${NAIVEPROXY_SRC_REPO:-klzgrad/naiveproxy}"
 NAIVE_SRC_API="${NAIVEPROXY_SRC_API:-https://api.github.com}"
@@ -121,7 +121,7 @@ Usage: install.sh [flags]
   --with-auth          create /opt/etc/naive/panel/admin.pass (interactive)
   --bind HOST:PORT     write NAIVEPANEL_BIND to /opt/etc/naive/panel/panel.conf
   --hosts LIST         write NAIVEPANEL_HOSTS to /opt/etc/naive/panel/panel.conf
-  --ref TAG            git tag/ref to install (default: v0.42.0)
+  --ref TAG            git tag/ref to install (default: v0.43.0)
   --ext LIST           also install/update extensions (comma-separated ids)
   --remove-ext LIST    remove these extensions (comma-separated ids)
   --naive-target TGT   openwrt target for naive binary (override detection)
