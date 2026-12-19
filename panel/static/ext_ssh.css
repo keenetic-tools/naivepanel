@@ -1,0 +1,7 @@
+/* Расширение «ssh» (panel/ext_ssh.py): карточка «Роутер / SSH» в «Системе» —
+   та же строка «статус + действие», что у разделов ядра. Загружается после
+   styles.css и пользуется его токенами. */
+#sshInfo { font-size:var(--fs-12); color:var(--mut); }
+@media (max-width:800px) {
+  #btnSshRestart { min-height:44px; }
+}

@@ -1,4 +1,4 @@
-"""Клиенты роутера и политика XKeen: список устройств и переключатель политики.
+"""Расширение «clients»: клиенты роутера и политика XKeen.
 
 XKeen не хранит список клиентов: он перехватывает трафик по метке политики
 доступа Keenetic (description — «xkeen» либо `.xkeen.policy_name` в
@@ -8,6 +8,12 @@ http://127.0.0.1:79/rci), тот же путь, что страница «Пол
 веб-интерфейсе Keenetic. Ядро XKeen перезапускать не нужно: NDM сам перевешивает
 метки и вызывает хук XKeen.
 
+Это расширение, а не ядро панели: функция меняет роутер, а не NaiveProxy.
+Ставится отдельно (install.sh --ext clients), роуты — /api/ext/clients…,
+ядро знает о ней только как о файле panel/ext_clients.py (docs/EXTENSIONS.md).
+Всё нужное от ядра приходит в register(ctx): аудит, атомарная запись, каталог
+панели, ключ panel.conf с токеном.
+
 Что проверено на Keenetic Ultra (KeeneticOS 5.02.C.2.0-1):
 - ndm отвечает HTTP 200 даже на отказ — ошибку читаем в `status` тела, а каждую
   запись сверяем чтением;
@@ -15,11 +21,11 @@ http://127.0.0.1:79/rci), тот же путь, что страница «Пол
   снятии — прежнее состояние помним в файле панели, чтобы вернуть точно;
 - конфигурация сама не сохраняется — после переключения нужен явный save;
 - токен (`X-Ndma-Tkn`) на 5.2 анонсирован, но не везде обязателен: посылаем,
-  если найден (NAIVEPANEL_KEENETIC_TOKEN, затем xkeen.json), иначе работаем без.
+  если найден (NAIVEPANEL_KEENETIC_TOKEN в panel.conf, затем xkeen.json), иначе
+  работаем без.
 
-Модуль зависит только от cfg и читает роутер; конфигурации NaiveProxy не
-касается. Снимок стоит трёх GET к RCI — в 3-секундный `/api/status` его не
-тянем: устройства отдаёт только `/api/clients`.
+Снимок стоит трёх GET к RCI — в 3-секундный `/api/status` его не тянем:
+устройства отдаёт только `/api/ext/clients`.
 """
 from __future__ import annotations
 
@@ -35,21 +41,33 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
-from panel import config as cfg
+from flask import abort, jsonify, request
 
-log = logging.getLogger("naivepanel")
+if TYPE_CHECKING:
+    from panel.extensions import ExtContext
 
-# --- Адреса и пути. Env — для тестов и стендов; в panel.conf из них есть только
-# токен (NAIVEPANEL_KEENETIC_TOKEN, см. cfg.CONF_KEYS) --------------------------
+log = logging.getLogger("naivepanel.ext.clients")
+
+EXT = {
+    "id": "clients",
+    "title": "Устройства и XKeen",
+    "version": "1.0.0",
+    "api": 1,
+    # ключ panel.conf, который читает расширение (env перекрывает его)
+    "conf": ("NAIVEPANEL_KEENETIC_TOKEN",),
+}
+
+# --- Адреса и пути. Env — для тестов и стендов; из panel.conf есть только токен
 RCI_BASE = os.environ.get("NAIVEPANEL_KEENETIC_RCI", "http://127.0.0.1:79").rstrip("/")
 XKEEN_BIN = Path(os.environ.get("NAIVEPANEL_XKEEN_BIN", "/opt/sbin/xkeen"))
 XKEEN_JSON = Path(os.environ.get("NAIVEPANEL_XKEEN_JSON", "/opt/etc/xkeen/xkeen.json"))
 # Что было у устройства до включения политики (conform, иная политика): роутер
 # это состояние не помнит, а вернуть нужно точно. Файл панели, не прокси.
-STATE_FILE = Path(os.environ.get("NAIVEPANEL_KEENETIC_STATE",
-                                 str(cfg.PANEL_DIR / "keenetic-state.json")))
+# По умолчанию — в каталоге панели; путь появляется в register().
+STATE_FILE: Path | None = (Path(os.environ["NAIVEPANEL_KEENETIC_STATE"])
+                           if os.environ.get("NAIVEPANEL_KEENETIC_STATE") else None)
 
 DEFAULT_POLICY_DESC = "xkeen"
 MAC_RE = re.compile(r"^([0-9a-f]{2}:){5}[0-9a-f]{2}$")
@@ -66,6 +84,8 @@ _opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 _SAVE_CMD = {"system": {"configuration": {"save": {}}}}
 
+_CTX: ExtContext | None = None
+
 
 class RciError(Exception):
     """RCI недоступен, требует токен или отклонил команду.
@@ -73,8 +93,8 @@ class RciError(Exception):
     kind: «unreachable» — транспорт; «auth» — 401/403 (нужен токен);
     «refused» — status=error в теле либо команда без эффекта; «unsaved» —
     команда применена, но конфигурация роутера не сохранилась. Строка
-    исключения — технический ключ для API (фронтенд переводит его в ERROR_RU),
-    токена не содержит.
+    исключения — технический ключ для API (скрипт расширения переводит его
+    в понятный текст), токена не содержит.
     """
 
     def __init__(self, kind: str, detail: str = "") -> None:
@@ -86,6 +106,18 @@ class RciError(Exception):
         super().__init__(key + (": " + verbose if verbose else ""))
         self.kind = kind
         self.detail = detail
+
+
+def _ctx() -> ExtContext:
+    if _CTX is None:
+        raise RuntimeError("clients extension is not registered")
+    return _CTX
+
+
+def _state_file() -> Path:
+    if STATE_FILE is None:
+        raise RuntimeError("clients extension is not registered")
+    return STATE_FILE
 
 
 def installed() -> bool:
@@ -120,7 +152,7 @@ def _xkeen_config() -> dict[str, Any]:
 
 
 def _token() -> str:
-    raw = (os.environ.get("NAIVEPANEL_KEENETIC_TOKEN") or "").strip()
+    raw = (_ctx().conf("NAIVEPANEL_KEENETIC_TOKEN") or "").strip()
     if not raw:
         raw = str(_xkeen_config().get("rci_token") or "").strip()
     return raw if _TOKEN_RE.match(raw) else ""
@@ -332,7 +364,7 @@ def _host_cmd(mac: str, **fields: Any) -> dict[str, Any]:
 
 
 def _readback(mac: str, main_id: str,
-                policies: dict[str, dict[str, Any]]) -> dict[str, Any]:
+              policies: dict[str, dict[str, Any]]) -> dict[str, Any]:
     saved_by_mac = {str(h.get("mac") or "").lower(): h
                     for h in _get_hosts("/rci/show/rc/ip/hotspot") if h.get("mac")}
     for host in _get_hosts("/rci/show/ip/hotspot"):
@@ -366,7 +398,7 @@ def _apply(mac: str, main_id: str, policies: dict[str, dict[str, Any]],
 
 def _load_state() -> dict[str, Any]:
     try:
-        data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        data = json.loads(_state_file().read_text(encoding="utf-8"))
     except (OSError, ValueError):
         data = None
     devices = data.get("devices") if isinstance(data, dict) else None
@@ -374,8 +406,7 @@ def _load_state() -> dict[str, Any]:
 
 
 def _save_state(state: dict[str, Any]) -> None:
-    from panel import presets as pres  # лениво: атомарная запись с 0600 уже есть там
-    pres._save_json(STATE_FILE, state)
+    _ctx().save_json(_state_file(), state)   # атомарно и с 0600 — средствами ядра
 
 
 def _forget(mac: str) -> None:
@@ -384,7 +415,7 @@ def _forget(mac: str) -> None:
     if state["devices"]:
         _save_state(state)
     else:
-        STATE_FILE.unlink(missing_ok=True)
+        _state_file().unlink(missing_ok=True)
 
 
 def _save_config(mac: str, want: dict[str, Any]) -> None:
@@ -479,8 +510,51 @@ def set_policy(mac: str, enabled: bool) -> dict[str, Any]:
         return {"enabled": final["in_xkeen"], "device": final, "saved": True}
 
 
+# --- Роуты: только внутри /api/ext/clients (иначе ctx.route откажет) ----------
+
+def api_clients_get():
+    """Устройства роутера и их политика XKeen. RCI-ошибки не 5xx, а state=error:
+    раздел необязательный — «Обзор» не должен падать из-за XKeen."""
+    resp = jsonify(api_snapshot())
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+def api_clients_put(mac: str):
+    """Включить/выключить политику XKeen для устройства: {enabled: true|false}."""
+    data = request.get_json(silent=True)
+    enabled = data.get("enabled") if isinstance(data, dict) else None
+    if not isinstance(enabled, bool):
+        abort(400, description="enabled must be true or false")
+    try:
+        result = set_policy(mac, enabled)
+    except KeyError:
+        abort(404, description="device not found")
+    except ValueError as exc:
+        abort(409 if str(exc) == "device is not registered" else 400,
+              description=str(exc))
+    except LookupError as exc:
+        abort(409, description=str(exc))
+    except RciError as exc:
+        abort(409 if exc.kind == "auth" else 502, description=str(exc))
+    _ctx().audit("clients.policy", mac=mac.strip().lower(), enabled=result["enabled"])
+    resp = jsonify(result)
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+def register(ctx: ExtContext) -> None:
+    """Подключение к панели (вызывает загрузчик): роуты и файл состояния."""
+    global _CTX, STATE_FILE
+    _CTX = ctx
+    if STATE_FILE is None:
+        STATE_FILE = ctx.panel_dir / "keenetic-state.json"
+    ctx.route("/api/ext/clients")(api_clients_get)
+    ctx.route("/api/ext/clients/<mac>", methods=["PUT"])(api_clients_put)
+
+
 __all__ = [
-    "DEFAULT_POLICY_DESC", "MAC_RE", "RCI_BASE", "STATE_FILE", "RciError",
+    "EXT", "DEFAULT_POLICY_DESC", "MAC_RE", "RCI_BASE", "RciError",
     "XKEEN_BIN", "XKEEN_JSON", "api_snapshot", "core_running", "installed",
-    "set_policy",
+    "register", "set_policy",
 ]

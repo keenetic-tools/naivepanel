@@ -66,9 +66,9 @@ _reload_or_import("panel.updates")
 from panel import updates as upd  # noqa: F401  # модуль-владелец обновлений/отката (патчи тестов — сюда)
 from panel.updates import *  # noqa: F401,F403 — re-export для совместимости
 
-_reload_or_import("panel.keenetic")
-from panel import keenetic as kn  # noqa: F401  # модуль-владелец клиентов роутера/политики XKeen (патчи тестов — сюда)
-from panel.keenetic import *  # noqa: F401,F403 — re-export для совместимости
+_reload_or_import("panel.extensions")
+from panel import extensions as ext  # noqa: F401  # загрузчик расширений panel/ext_<id>.py (сами расширения в шим не реэкспортируются)
+from panel.extensions import *  # noqa: F401,F403 — re-export для совместимости
 
 _reload_or_import("panel.app")
 from panel import app as appmod  # noqa: F401  # модуль-владелец Flask-app и роутов

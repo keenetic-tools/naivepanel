@@ -103,6 +103,44 @@ def test_cli_verify_matches_embedded_key():
                      APP_DIR / "SHA256SUMS.minisig", key_id, pub)
 
 
+def test_extension_sums_verify_with_the_embedded_key():
+    """Каждое расширение подписано тем же ключом, что и ядро: install.sh --ext
+    проверяет его подпись ext/<id>/SHA256SUMS.minisig тем же встроенным
+    верификатором — чужая или битая подпись не ставится."""
+    key_id, pub = rs.key_from_install_sh(APP_DIR / "install.sh")
+    found = sorted((APP_DIR / "ext").glob("*/SHA256SUMS"))
+    assert found, "в репозитории нет ни одного расширения"
+    for sums in found:
+        sig = sums.with_name("SHA256SUMS.minisig")
+        assert sig.is_file(), f"нет подписи: {sig}"
+        assert rs.verify(sums, sig, key_id, pub), f"подпись не сходится: {sig}"
+        assert not rs.verify(sums, sig, "0" * 16, pub), "чужой keyid не должен проходить"
+
+
+def test_cli_verify_repo_covers_extension_sets(capsys, tmp_path):
+    """verify-repo проверяет и ядро, и каждый ext/<id>/SHA256SUMS: подпись
+    расширения с тем же успехом могла остаться от прошлой версии файлов."""
+    assert rs.main(["verify-repo"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[0] == "OK  SHA256SUMS"
+    assert "OK  ext/clients/SHA256SUMS" in out
+
+    # тот же репозиторий с испорченными суммами расширения — FAIL и exit 1
+    import shutil
+    for rel in ("install.sh", "SHA256SUMS", "SHA256SUMS.minisig",
+                "ext/clients/SHA256SUMS", "ext/clients/SHA256SUMS.minisig"):
+        dst = tmp_path / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(APP_DIR / rel, dst)
+    ext_sums = tmp_path / "ext/clients/SHA256SUMS"
+    ext_sums.write_text(ext_sums.read_text(encoding="utf-8").replace("panel/", "Panel/", 1),
+                        encoding="utf-8")
+    assert rs.main(["verify-repo", "--root", str(tmp_path)]) == 1
+    out = capsys.readouterr().out.splitlines()
+    assert out[0] == "OK  SHA256SUMS"
+    assert out[1] == "FAIL  ext/clients/SHA256SUMS"
+
+
 def test_install_sh_embeds_verifier_markers():
     src = (APP_DIR / "install.sh").read_text(encoding="utf-8")
     assert "#@np-verify-begin" in src and "#@np-verify-end" in src

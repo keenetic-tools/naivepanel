@@ -1,0 +1,16 @@
+{
+  "api": 1,
+  "extensions": [
+    {
+      "id": "clients",
+      "title": "Устройства и XKeen",
+      "summary": "Кто из устройств роутера ходит через XKeen: переключатель политики доступа Keenetic.",
+      "requires": "Keenetic с установленным XKeen"
+    },
+    {
+      "id": "ssh",
+      "title": "SSH роутера",
+      "summary": "Состояние SSH-сервера роутера и его перезапуск."
+    }
+  ]
+}

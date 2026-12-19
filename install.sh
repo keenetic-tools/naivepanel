@@ -22,6 +22,10 @@
 #   --bind HOST:PORT     write NAIVEPANEL_BIND to /opt/etc/naive/panel/panel.conf
 #   --hosts LIST         write NAIVEPANEL_HOSTS to /opt/etc/naive/panel/panel.conf
 #   --ref TAG            git tag/ref to install (default: v0.41.0)
+#   --ext LIST           also install/update extensions (comma-separated ids,
+#                        e.g. clients). Each ships its own signed SHA256SUMS
+#                        under ext/<id>/ and is kept across plain upgrades
+#   --remove-ext LIST    remove these extensions (comma-separated ids)
 #   --naive-target TGT   openwrt target for the naive binary, overrides
 #                        hardware detection (e.g. aarch64_cortex-a53)
 #   --naive-ref TAG      klzgrad/naiveproxy tag to install (default: latest)
@@ -54,6 +58,8 @@ NAIVE_FORCE=0     # --naive-force: заменить даже существую�
 SKIP_NAIVE=0      # --skip-naive: не трогать бинарник вовсе
 BIND=""
 HOSTS=""
+EXT=""             # --ext: расширения к установке/обновлению, id через запятую
+REMOVE_EXT=""      # --remove-ext: расширения на удаление
 WITH_AUTH=0
 FROM_UPDATE=0
 NO_NAIVE_INIT=0
@@ -73,16 +79,39 @@ info() { echo "==> $*"; }
 warn() { echo "WARN: $*" >&2; }
 die()  { echo "ERROR: $*" >&2; exit 1; }
 
+fetch_opt() {  # $1=url -> stdout; код возврата — как у curl/wget, без die
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL --connect-timeout 15 --retry 2 "$1"
+    else
+        wget -q -T 30 -t 2 -O- "$1"
+    fi
+}
+
 fetch() {  # $1=url -> stdout
     # таймауты обязательны: self-update из панели крутит этот скрипт в фоне,
     # и зависший curl оставлял бы update.state «running» до протухания
+    command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1 \
+        || die "need curl or wget (opkg install curl)"
+    fetch_opt "$1" || die "download failed: $1"
+}
+
+# fetch_status $1=url $2=файл для тела $3=журнал ошибок -> stdout: HTTP-код,
+# 000 — транспортный сбой. Отличает «нет в этом релизе» (404) от сбоя сети:
+# fetch_opt для них возвращает одно и то же.
+fetch_status() {
     if command -v curl >/dev/null 2>&1; then
-        curl -fsSL --connect-timeout 15 --retry 2 "$1" || die "download failed: $1"
-    elif command -v wget >/dev/null 2>&1; then
-        wget -q -T 30 -t 2 -O- "$1" || die "download failed: $1"
+        curl -sSL --connect-timeout 15 --retry 2 -o "$2" -w '%{http_code}' "$1" 2>"$3"
     else
-        die "need curl or wget (opkg install curl)"
+        # wget код ответа не отдаёт: успех — 200, «404» в ответе сервера — 404
+        wget -S -T 30 -t 2 -O "$2" "$1" >"$3" 2>&1 && { echo 200; return 0; }
+        grep -q 'HTTP/[0-9.]* 404' "$3" && { echo 404; return 0; }
+        echo 000
     fi
+}
+
+# Расширения задаются списком id через запятую или пробел; пустой список — пусто.
+ext_ids() {  # $1=список -> stdout: по id в строке
+    printf '%s\n' "$1" | tr ',' ' ' | tr -s ' \t' '\n' | grep -v '^$' || true
 }
 
 usage() {
@@ -93,6 +122,8 @@ Usage: install.sh [flags]
   --bind HOST:PORT     write NAIVEPANEL_BIND to /opt/etc/naive/panel/panel.conf
   --hosts LIST         write NAIVEPANEL_HOSTS to /opt/etc/naive/panel/panel.conf
   --ref TAG            git tag/ref to install (default: v0.41.0)
+  --ext LIST           also install/update extensions (comma-separated ids)
+  --remove-ext LIST    remove these extensions (comma-separated ids)
   --naive-target TGT   openwrt target for naive binary (override detection)
   --naive-ref TAG      klzgrad/naiveproxy tag (default: latest release)
   --naive-force        (re)install naive binary even if one exists
@@ -144,6 +175,8 @@ while [ $# -gt 0 ]; do
         --bind)           BIND="${2:-}"; shift ;;
         --hosts)          HOSTS="${2:-}"; shift ;;
         --ref)            REF="${2:-}"; shift ;;
+        --ext)            EXT="${2:-}"; shift ;;
+        --remove-ext)     REMOVE_EXT="${2:-}"; shift ;;
         --naive-target)   NAIVE_TARGET="${2:-}"; shift ;;
         --naive-ref)      NAIVE_REF="${2:-}"; shift ;;
         --naive-force)    NAIVE_FORCE=1 ;;
@@ -152,6 +185,22 @@ while [ $# -gt 0 ]; do
         *) die "unknown flag: $1 (try --help)" ;;
     esac
     shift
+done
+
+# --- расширения: id — [a-z0-9]+ ----------------------------------------------
+# По id загрузчик панели находит точку входа panel/ext_<id>.py, а установщик —
+# подписанные суммы ext/<id>/SHA256SUMS. Подчёркивание нельзя: им отделяются
+# вспомогательные модули расширения (ext_<id>_<имя>.py) от чужих точек входа.
+for ext_id in $(ext_ids "$EXT") $(ext_ids "$REMOVE_EXT"); do
+    printf '%s' "$ext_id" | grep -Eq '^[a-z0-9]+$' \
+        || die "extension id must match [a-z0-9]+, got '$ext_id'"
+done
+# Один id в обоих списках — противоречивая команда: отказ, а не «кто последний».
+for ext_id in $(ext_ids "$EXT"); do
+    for rm_id in $(ext_ids "$REMOVE_EXT"); do
+        [ "$ext_id" != "$rm_id" ] \
+            || die "extension '$ext_id' is in both --ext and --remove-ext"
+    done
 done
 
 # --- validate values (попадают в panel.conf и в Host-allowlist) -------------
@@ -659,7 +708,7 @@ fetch "$BASE/templates/index.html"    >"$STAGE/templates/index.html" || die "tem
 fetch "$BASE/S99naivepanel"           >"$STAGE/S99naivepanel"       || die "S99naivepanel"
 fetch "$BASE/S99naiveproxy"           >"$STAGE/S99naiveproxy"       || die "S99naiveproxy"
 # backend-пакет panel/ (ARCH-01): каждый модуль — отдельный файл релиза
-PANEL_PKG="__init__.py config.py listeners.py security.py presets.py service.py connections.py monitor.py updates.py keenetic.py app.py"
+PANEL_PKG="__init__.py config.py listeners.py security.py presets.py service.py connections.py monitor.py updates.py extensions.py app.py"
 mkdir -p "$STAGE/panel"
 for f in $PANEL_PKG; do
     fetch "$BASE/panel/$f" >"$STAGE/panel/$f" || die "panel/$f"
@@ -669,6 +718,9 @@ mkdir -p "$STAGE/panel/static"
 for f in app.js styles.css; do
     fetch "$BASE/panel/static/$f" >"$STAGE/panel/static/$f" || die "panel/static/$f"
 done
+# каталог расширений этого релиза: по нему панель предлагает, что поставить из UI
+mkdir -p "$STAGE/ext"
+fetch "$BASE/ext/catalog.json" >"$STAGE/ext/catalog.json" || die "ext/catalog.json"
 
 # --- verify release signature (SEC-07) ---------------------------------------
 # minisign-совместимая Ed25519-подпись SHA256SUMS. Сначала openssl (быстро),
@@ -808,11 +860,12 @@ info "release signature verified (keyid ${NP_SIGN_KEYID})"
 # Контрольные суммы сверяются ПОСЛЕ подписи (SEC-07): SHA256SUMS аутентичен,
 # значит подмена любого файла релиза будет поймана здесь. Нет sha256sum —
 # верифицируем python3 (панель без него в любом случае не работает); нет и
-# его — умираем.
-if command -v sha256sum >/dev/null 2>&1; then
-    ( cd "$STAGE" && sha256sum -c SHA256SUMS ) || die "checksum verification failed"
-elif [ -x "$PYTHON" ]; then
-    ( cd "$STAGE" && "$PYTHON" -c '
+# его — умираем. Одна функция для ядра и для каждого расширения.
+verify_checksums() {  # $1=каталог с SHA256SUMS и файлами; $2=чей набор (текст ошибки)
+    if command -v sha256sum >/dev/null 2>&1; then
+        ( cd "$1" && sha256sum -c SHA256SUMS ) || die "$2: checksum verification failed"
+    elif [ -x "$PYTHON" ]; then
+        ( cd "$1" && "$PYTHON" -c '
 import hashlib, sys
 ok = True
 for line in open("SHA256SUMS", encoding="utf-8"):
@@ -833,10 +886,83 @@ for line in open("SHA256SUMS", encoding="utf-8"):
     else:
         print(name + ": OK")
 sys.exit(0 if ok else 1)
-' ) || die "checksum verification failed"
-else
-    die "neither sha256sum nor python3: cannot verify SHA256SUMS"
-fi
+' ) || die "$2: checksum verification failed"
+    else
+        die "neither sha256sum nor python3: cannot verify SHA256SUMS"
+    fi
+}
+
+verify_checksums "$STAGE" "release"
+
+# --- расширения (--ext): свои подписанные суммы, тот же ключ и верификатор ----
+# Ядро не знает содержимого расширений: у каждого — ext/<id>/SHA256SUMS с
+# подписью, а файлы живут только в пространстве имён расширения
+# (panel/ext_<id>*.py, panel/static/ext_<id>.*). Всё скачивается и проверяется
+# ДО подмены каких-либо файлов: битая подпись расширения не оставляет
+# полупоставленную панель.
+EXT_STAGE="$STAGE/.ext-ids"        # какие расширения реально ставить (id в строке)
+: >"$EXT_STAGE"
+# ext_check_rel $1=id $2=путь из ext/<id>/SHA256SUMS — файлы только этого
+# расширения и только плоские: panel/ext_<id>.py, panel/ext_<id>_<имя>.py,
+# panel/static/ext_<id>.<расширение>. Шаблон «*» в case матчит и «/», поэтому
+# хвост проверяется отдельно; «..» и абсолютные пути запрещены. Нарушение — die.
+ext_check_rel() {
+    case "$2" in *../*|/*) die "ext $1: unsafe path in SHA256SUMS: $2" ;; esac
+    case "$2" in
+        panel/ext_"$1".py|panel/ext_"$1"_*.py|panel/static/ext_"$1".*) ;;
+        *) die "ext $1: path outside the extension namespace in SHA256SUMS: $2" ;;
+    esac
+    case "$2" in
+        panel/ext_"$1"_*.py) ext_tail=${2#"panel/ext_$1"_} ;;
+        panel/static/ext_"$1".*) ext_tail=${2#"panel/static/ext_$1."} ;;
+        *) return 0 ;;
+    esac
+    case "$ext_tail" in
+        */*) die "ext $1: nested path in SHA256SUMS (extension files are flat): $2" ;;
+    esac
+    return 0
+}
+stage_ext() {  # $1=id — скачать в $STAGE/ext/<id>, проверить подпись и суммы
+    ext_id="$1"
+    ext_dir="$STAGE/ext/$ext_id"
+    mkdir -p "$ext_dir"
+    ext_http=$(fetch_status "$BASE/ext/$ext_id/SHA256SUMS" "$ext_dir/SHA256SUMS" \
+        "$ext_dir/fetch.log") || ext_http=000
+    case "$ext_http" in
+        2[0-9][0-9]) ;;
+        404)
+            # self-update ведёт панель на тег, где этого расширения может не быть
+            # (более старый релиз): ядро ставим, файлы расширения оставляем как были
+            if [ "$FROM_UPDATE" = 1 ]; then
+                warn "ext $ext_id: not found in $REF — keeping the installed files"
+                return 0
+            fi
+            die "extension '$ext_id' not found in $REF (no ext/$ext_id/SHA256SUMS)"
+            ;;
+        # не 404 — не «нет в релизе», а сбой сети или ответ сервера: как и для
+        # файлов ядра, отказ до подмены чего-либо, с настоящей причиной в логе
+        *)
+            ext_reason=$(tail -n 1 "$ext_dir/fetch.log" | tr -d '\r')
+            die "ext $ext_id: cannot download ext/$ext_id/SHA256SUMS from $REF (HTTP $ext_http): $ext_reason"
+            ;;
+    esac
+    fetch "$BASE/ext/$ext_id/SHA256SUMS.minisig" >"$ext_dir/SHA256SUMS.minisig" \
+        || die "ext $ext_id: SHA256SUMS.minisig"
+    verify_release_signature "$ext_dir/SHA256SUMS.minisig" "$ext_dir/SHA256SUMS"
+    info "ext $ext_id: signature verified"
+    while read -r ext_sum ext_rel; do
+        [ -n "$ext_rel" ] || continue
+        ext_rel=${ext_rel#\*}
+        ext_check_rel "$ext_id" "$ext_rel"
+        mkdir -p "$ext_dir/$(dirname "$ext_rel")"
+        fetch "$BASE/$ext_rel" >"$ext_dir/$ext_rel" || die "ext $ext_id: $ext_rel"
+    done <"$ext_dir/SHA256SUMS"
+    verify_checksums "$ext_dir" "ext $ext_id"
+    echo "$ext_id" >>"$EXT_STAGE"
+}
+for ext_id in $(ext_ids "$EXT"); do
+    stage_ext "$ext_id"
+done
 
 # --- install files ---------------------------------------------------------
 
@@ -849,9 +975,17 @@ mkdir -p "$PANEL_DIR/templates" "$NAIVEPROXY_DIR/conf.d"
 
 putfile "$STAGE/naivepanel.py" "$PANEL_DIR/naivepanel.py" 0644
 putfile "$STAGE/templates/index.html" "$PANEL_DIR/templates/index.html" 0644
-# пакет меняем целиком: файл, удалённый из релиза, не должен оставаться
-# на месте после апгрейда (смешение версий пакета)
-rm -rf "$PANEL_DIR/panel"
+# Пакет ЯДРА заменяем целиком: файл, удалённый из релиза, не должен оставаться
+# на месте после апгрейда (смешение версий пакета). Расширения — не ядро: их
+# файлы (panel/ext_*.py, panel/static/ext_*) ставит --ext со своими подписанными
+# суммами, и обычная установка/обновление панели их не трогает.
+if [ -d "$PANEL_DIR/panel" ]; then
+    for f in "$PANEL_DIR"/panel/*.py "$PANEL_DIR"/panel/static/*; do
+        [ -e "$f" ] || continue
+        case "${f##*/}" in ext_*) ;; *) rm -rf "$f" ;; esac
+    done
+    rm -rf "$PANEL_DIR/panel/__pycache__" "$PANEL_DIR/panel/static/__pycache__"
+fi
 mkdir -p "$PANEL_DIR/panel/static"
 for f in $PANEL_PKG; do
     putfile "$STAGE/panel/$f" "$PANEL_DIR/panel/$f" 0644
@@ -859,6 +993,37 @@ done
 for f in app.js styles.css; do
     putfile "$STAGE/panel/static/$f" "$PANEL_DIR/panel/static/$f" 0644
 done
+# каталог расширений — рядом с panel.conf: панель читает его для блока «Расширения»
+putfile "$STAGE/ext/catalog.json" "$PANEL_DIR/ext-catalog.json" 0644
+
+# --- расширения: убрать снятые, поставить запрошенные ------------------------
+# Файлы расширения: точка входа panel/ext_<id>.py, вспомогательные
+# panel/ext_<id>_<имя>.py, статика panel/static/ext_<id>.*.
+remove_ext_files() {  # $1=id — всё, что принадлежит расширению, в том числе устаревшее
+    for f in "$PANEL_DIR/panel/ext_$1.py" "$PANEL_DIR/panel/ext_$1"_*.py \
+             "$PANEL_DIR/panel/static/ext_$1".*; do
+        [ -e "$f" ] && rm -rf "$f"
+    done
+    return 0
+}
+for ext_id in $(ext_ids "$REMOVE_EXT"); do
+    remove_ext_files "$ext_id"
+    info "ext $ext_id: removed"
+done
+while read -r ext_id; do
+    remove_ext_files "$ext_id"   # файл, исчезнувший из сумм расширения, не остаётся
+    while read -r ext_sum ext_rel; do
+        [ -n "$ext_rel" ] || continue
+        ext_rel=${ext_rel#\*}
+        # суммы сверены в stage_ext; здесь — та же проверка пути и формат строки
+        ext_check_rel "$ext_id" "$ext_rel"
+        printf '%s' "$ext_sum" | grep -Eq '^[0-9a-f]{64}$' \
+            || die "ext $ext_id: malformed SHA256SUMS line: $ext_rel"
+        mkdir -p "$PANEL_DIR/$(dirname "$ext_rel")"
+        putfile "$STAGE/ext/$ext_id/$ext_rel" "$PANEL_DIR/$ext_rel" 0644
+    done <"$STAGE/ext/$ext_id/SHA256SUMS"
+    info "ext $ext_id: installed"
+done <"$EXT_STAGE"
 putfile "$STAGE/S99naivepanel" "$INIT_DIR/S99naivepanel" 0755
 
 if [ "$NO_NAIVE_INIT" = 1 ]; then
@@ -993,12 +1158,19 @@ if [ ! -f "$PANEL_CONF" ]; then
 #NAIVEPANEL_TG_CHAT=""
 #NAIVEPANEL_NOTIFY_URL=""
 
-# XKeen: token for the router API (RCI) — the "Устройства…" dialog on the
-# overview. Only needed when the firmware demands a token and
-# /opt/etc/xkeen/xkeen.json has none: the panel picks the token up from there.
-# Create one in the Keenetic web UI (Management → Users and access → Access
-# tokens). Secret — keep it here only.
+# XKeen: token for the router API (RCI). Read by the "clients" extension
+# (install.sh --ext clients) — the "Устройства…" dialog on the overview. Only
+# needed when the firmware demands a token and /opt/etc/xkeen/xkeen.json has
+# none: the extension picks the token up from there. Create one in the Keenetic
+# web UI (Management → Users and access → Access tokens). Secret — keep it
+# here only.
 #NAIVEPANEL_KEENETIC_TOKEN=""
+
+# SSH: init script of the router's SSH server (dropbear from Entware). Read by
+# the "ssh" extension (install.sh --ext ssh) — the "Роутер / SSH" card in
+# "Система". Leave commented to autodetect: S51dropbear, S50dropbear, S51sshd,
+# /etc/init.d/dropbear, /etc/init.d/ssh.
+#NAIVEPANEL_SSH_INIT=""
 EOF
     chmod 0600 "$PANEL_CONF"
     info "created $PANEL_CONF (settings template — uncomment what you need)"

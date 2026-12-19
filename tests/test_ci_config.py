@@ -141,25 +141,56 @@ def test_install_purge_removes_session_key():
     assert "session.key" in purge
 
 
-def test_sha256sums_matches_every_shipped_file():
-    sums: dict[str, str] = {}
-    for line in (APP_DIR / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
+def _read_sums(path):
+    sums = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
         line = line.strip()
-        if not line:
-            continue
-        digest, name = line.split(maxsplit=1)
-        sums[name] = digest
+        if line:
+            digest, name = line.split(maxsplit=1)
+            sums[name] = digest
+    return sums
 
-    shipped = [
+
+def _check_sums(sums_path, names, what):
+    sums = _read_sums(sums_path)
+    assert set(sums) == set(names), f"{what} covers a different file set"
+    for name in names:
+        actual = hashlib.sha256((APP_DIR / name).read_bytes()).hexdigest()
+        assert sums[name] == actual, f"{sums_path.relative_to(APP_DIR)} stale for {name}"
+
+
+def test_sha256sums_matches_every_shipped_file():
+    # Ядро и расширения — разные подписанные наборы: SHA256SUMS покрывает ядро
+    # (всё, кроме ext_*), каждое расширение — свой ext/<id>/SHA256SUMS. Вместе
+    # они обязаны покрыть каждый файл пакета ровно один раз.
+    pkg = sorted(p.name for p in (APP_DIR / "panel").glob("*.py"))
+    static = sorted(p.name for p in (APP_DIR / "panel" / "static").glob("*"))
+    core = [
         "S99naivepanel",
         "S99naiveproxy",
         "naivepanel.py",
         "templates/index.html",
-        *(f"panel/{p.name}" for p in sorted((APP_DIR / "panel").glob("*.py"))),
-        *(f"panel/static/{p.name}"
-          for p in sorted((APP_DIR / "panel" / "static").glob("*"))),
+        "ext/catalog.json",       # каталог расширений релиза — подписан вместе с ядром
+        *(f"panel/{name}" for name in pkg if not name.startswith("ext_")),
+        *(f"panel/static/{name}" for name in static if not name.startswith("ext_")),
     ]
-    assert set(sums) == set(shipped), "SHA256SUMS covers a different file set"
-    for name in shipped:
-        actual = hashlib.sha256((APP_DIR / name).read_bytes()).hexdigest()
-        assert sums[name] == actual, f"SHA256SUMS stale for {name}"
+    assert not any(name.startswith("ext_") for name in _read_sums(APP_DIR / "SHA256SUMS")), \
+        "файлы расширений не входят в подпись ядра"
+    _check_sums(APP_DIR / "SHA256SUMS", core, "SHA256SUMS")
+
+    ext_files = ({f"panel/{name}" for name in pkg if name.startswith("ext_")}
+                 | {f"panel/static/{name}" for name in static if name.startswith("ext_")})
+    entries = {name[4:-3] for name in pkg
+               if name.startswith("ext_") and name.endswith(".py") and "_" not in name[4:-3]}
+    covered = set()
+    for sums_path in sorted((APP_DIR / "ext").glob("*/SHA256SUMS")):
+        ext_id = sums_path.parent.name
+        prefix = (f"panel/ext_{ext_id}.py", f"panel/ext_{ext_id}_", f"panel/static/ext_{ext_id}.")
+        names = [name for name in ext_files
+                 if name == prefix[0] or name.startswith(prefix[1:])]
+        assert names, f"ext/{ext_id}/SHA256SUMS: в пакете нет файлов этого расширения"
+        _check_sums(sums_path, names, f"ext/{ext_id}/SHA256SUMS")
+        covered.update(names)
+    assert covered == ext_files, "файлы расширений вне своих SHA256SUMS"
+    assert {p.parent.name for p in (APP_DIR / "ext").glob("*/SHA256SUMS")} == entries, \
+        "каждая точка входа panel/ext_<id>.py — свой подписанный набор"

@@ -13,11 +13,6 @@ let lastListenerInfo = '';
 let lastListenerHint = '';
 let revealedPw = null; // пароль, подставленный из ответа reveal и ещё не правленный
 let pwReq = 0;         // токен запроса пароля: устаревший ответ не пишет в форму
-let clientsData = null;     // последний GET /api/clients — устройства роутера и политика XKeen
-let clientsBusy = false;    // летит PUT /api/clients/<mac> — чекбоксы выключены
-let clientsOpening = false; // диалог открывается (загружается список) — без повторного входа
-let lastClientsInfo = '';   // строка счётчиков на «Обзоре»: innerHTML/text только при изменении
-let lastClientsKey = '';    // ключ данных списка: не перерисовывать без изменений (фокус)
 
 const CSRF = {'X-Requested-With': 'naivepanel'}; // мутации без него сервер отбивает 403
 
@@ -58,33 +53,345 @@ const ERROR_RU = {
   'panel is exposed without a password — set one (install.sh --with-auth) first':
     'Панель открыта в сеть без пароля. Сначала задайте пароль (install.sh --with-auth).',
   'host not allowed (see NAIVEPANEL_HOSTS)': 'Адрес панели не разрешён. Проверьте NAIVEPANEL_HOSTS.',
-  // клиенты роутера / политика XKeen (panel/keenetic.py)
-  'keenetic unavailable': 'API роутера (RCI) не отвечает — переключить устройство не вышло.',
-  'keenetic token required': 'API роутера требует токен доступа. Задайте NAIVEPANEL_KEENETIC_TOKEN в panel.conf и перезапустите панель.',
-  'keenetic policy not found': 'В роутере нет политики доступа XKeen — переключать нечего.',
-  'xkeen not installed': 'XKeen не установлен.',
-  'device not found': 'Устройство не найдено — обновите список.',
-  'device is not registered': 'Устройство не зарегистрировано в Keenetic — политику можно назначить только зарегистрированному.',
-  'invalid mac': 'Некорректный MAC-адрес устройства.',
-  'enabled must be true or false': 'Нужен флаг enabled (true или false).',
+  'extension is not in the catalog of this release': 'Этого расширения нет в каталоге текущего релиза.',
+  'extension is already installed': 'Расширение уже установлено.',
+  'extension is not installed': 'Расширение не установлено.',
+  'extension install or remove needs a released vX.Y.Z build':
+    'Установка и удаление расширений доступны в релизной сборке vX.Y.Z.',
 };
 
+// --- Расширения ---------------------------------------------------------------
+// Ядро панели — NaiveProxy и сама панель. Всё, что меняет роутер или другое ПО,
+// — расширения panel/ext_<id>.py (docs/EXTENSIONS.md): их скрипты (static/
+// ext_<id>.js) шаблон подключает после app.js, и каждый получает API ядра через
+// NaivePanel.ext(). Сломанное расширение не должно ронять панель: его ошибка
+// уходит в консоль и одним тостом, ядро работает дальше.
+const EXT_ERRORS = [];              // {id, map, fn}: технические ключи → русский текст
+const EXT_HOOKS = {refresh: [], offline: []};   // хуки расширений: {id, title, fn}
+const EXT_FAILED = new Set();       // кому тост об ошибке уже показали (по одному на сессию)
+
+function extFailed(id, title, err) {
+  console.error('[ext ' + id + ']', err);
+  if (EXT_FAILED.has(id)) return;
+  EXT_FAILED.add(id);
+  flash('Расширение «' + (title || id) + '» работает с ошибкой', false);
+}
+
+// Ошибки расширений: точный ключ из errors либо разбор префиксных сообщений.
+// ruError спрашивает это последним: расширение переводит только то, что ядро
+// само не распознало, и не может перехватить ошибку ядра. Сломанный переводчик
+// одного расширения не должен ломать показ любой ошибки.
+function extErrorText(msg) {
+  if (typeof msg !== 'string') return '';
+  for (const ext of EXT_ERRORS) {
+    try {
+      // собственное свойство: для «constructor»/«toString» иначе вернулся бы Object.prototype
+      if (Object.prototype.hasOwnProperty.call(ext.map, msg) && typeof ext.map[msg] === 'string'
+          && ext.map[msg]) return ext.map[msg];
+      const text = ext.fn ? ext.fn(msg) : '';
+      if (typeof text === 'string' && text) return text;
+    } catch (e) {
+      console.error('[ext ' + ext.id + '] error translator failed', e);
+    }
+  }
+  return '';
+}
+
+function extEmit(event, arg) {
+  for (const hook of EXT_HOOKS[event]) hook.fn(arg);
+}
+
+// Регистрация расширения. Возвращает замороженный handle — единственное, что
+// расширению положено знать о ядре (контракт api 1, docs/EXTENSIONS.md).
+function NaivePanelExt(def) {
+  const id = def && def.id, title = (def && def.title) || id;
+  if (typeof id !== 'string' || !/^[a-z0-9]+$/.test(id))
+    throw new Error('NaivePanel.ext: id must match [a-z0-9]+');
+  const mine = [];                  // действия этой регистрации — снять, если setup упадёт
+  let dead = false;                 // setup уже упало: расширению больше ничего не положено
+  const alive = () => {
+    if (dead) throw new Error('NaivePanel.ext: setup of "' + id + '" failed — the extension is off');
+  };
+  // действия и хуки расширения — под страховкой: исключение или отказ промиса
+  // не должен уходить необработанным
+  const guarded = (fn) => (arg) => {
+    try {
+      const out = fn(arg);
+      if (out && typeof out.catch === 'function') out.catch((e) => extFailed(id, title, e));
+      return out;
+    } catch (e) { extFailed(id, title, e); }
+  };
+  const base = '/api/ext/' + id;
+  const NP = Object.freeze({
+    id,
+    url: (path) => base + path,     // '/api/ext/<id>' + path — запросы расширения
+    $, esc: escapeHtml, jget, jpost, jput, jdel,
+    askConfirm, flash, announce, humanError,
+    isOffline: () => offline,
+    skipCloseOnTab,
+    // слоты — в templates/index.html (data-ext-slot): карточки на «Обзоре» и в
+    // «Системе», диалоги — в конец body
+    mount(slot, html) {
+      alive();
+      const host = document.querySelector('[data-ext-slot="' + slot + '"]');
+      if (!host) throw new Error('NaivePanel.ext: unknown slot "' + slot + '"');
+      host.insertAdjacentHTML('beforeend', html);
+      return host;
+    },
+    // data-action расширения: тот же делегированный клик, что у ядра (nonce-CSP)
+    action(name, fn) {
+      alive();
+      if (typeof name !== 'string' || !/^[a-z][A-Za-z0-9]*$/.test(name) || typeof fn !== 'function')
+        throw new Error('NaivePanel.ext: bad action "' + name + '"');
+      if (Object.prototype.hasOwnProperty.call(ACTIONS, name))
+        throw new Error('NaivePanel.ext: action "' + name + '" is already taken');
+      ACTIONS[name] = guarded(fn);
+      mine.push(name);
+    },
+    // refresh — после полного обновления данных (обновите своё); offline —
+    // связь с панелью пропала/вернулась (аргумент — новое состояние)
+    on(event, fn) {
+      alive();
+      if (!(event in EXT_HOOKS) || typeof fn !== 'function')
+        throw new Error('NaivePanel.ext: unknown hook "' + event + '"');
+      EXT_HOOKS[event].push({id, title, fn: guarded(fn)});
+    },
+  });
+  EXT_ERRORS.push({id, map: def.errors || {}, fn: def.error || null});
+  // setup упало (синхронно или отказом промиса): подключилось наполовину —
+  // снимаем всё, что расширение успело зарегистрировать, и закрываем handle
+  const rollback = () => {
+    dead = true;
+    for (const list of Object.values(EXT_HOOKS)) {
+      for (let i = list.length - 1; i >= 0; i--) if (list[i].id === id) list.splice(i, 1);
+    }
+    mine.forEach((name) => { delete ACTIONS[name]; });
+    // не pop(): пока ждали async setup, могли зарегистрироваться другие
+    const at = EXT_ERRORS.findIndex((e) => e.id === id);
+    if (at >= 0) EXT_ERRORS.splice(at, 1);
+  };
+  if (typeof def.setup === 'function') {
+    try {
+      const out = def.setup(NP);
+      // async setup: вернуть промис — отказ промиса ждёт та же участь, что выброс
+      if (out && typeof out.catch === 'function')
+        out.catch((e) => { rollback(); extFailed(id, title, e); });
+    } catch (e) {
+      rollback();
+      extFailed(id, title, e);
+    }
+  }
+  return NP;
+}
+
+const NaivePanel = Object.freeze({ext: NaivePanelExt});
+
+// --- Расширения: что стоит и что можно поставить -----------------------------
+// Блок «Расширения» в «Системе» рисуется по /api/extensions: установленные (и
+// как загрузились) и доступные из каталога релиза. Установка и удаление идут
+// установщиком текущего релиза — тем же, что обновление панели: он сверяет
+// подпись набора расширения и в конце перезапускает панель. Итог операции
+// закрывает уже перезапущенная панель, поэтому вкладка помнит в sessionStorage,
+// что запустила: после переподключения она видит результат и перезагружает
+// страницу — у поставленного расширения появляются свои скрипт и стили.
+let extData = null;               // последний GET /api/extensions
+let extRendered = '';             // чем отрисован #extInfo: без изменений не перерисовывать
+let extBusy = false;              // летит POST install/remove
+let extTimer = null;              // опрос, пока идёт запущенная отсюда операция
+const EXT_OP_KEY = 'np.ext-op';             // {op, id, title, started, at}
+const EXT_RESULT_KEY = 'np.ext-op-result';  // {op, title} — итог после reload
+
+function extStore(key, value) {
+  try {
+    if (value === undefined) return JSON.parse(sessionStorage.getItem(key) || 'null');
+    sessionStorage.setItem(key, JSON.stringify(value));
+  } catch (e) { /* приватный режим или квота — обойдёмся без памяти */ }
+  return null;
+}
+function extForget(key) { try { sessionStorage.removeItem(key); } catch (e) {} }
+
+function extRunning() {
+  return !!(extData && extData.operation && extData.operation.phase === 'running');
+}
+
+function extTitle(id, d) {
+  const src = d || extData;
+  const all = ((src && src.installed) || []).concat((src && src.available) || []);
+  const e = all.find((x) => x.id === id);
+  return (e && e.title) || id;
+}
+
+function extButton(action, id, label, title, disabled, danger) {
+  // «Удалить» — контурный ghost danger: серьёзное, но за подтверждением (как
+  // «Удалить» пресета); сплошной danger — только кнопка в диалоге
+  return '<button type="button" class="ghost' + (danger ? ' danger' : '') + ' ext-btn" data-action="'
+    + action + '" data-arg="' + escapeHtml(id) + '" title="' + escapeHtml(title) + '"'
+    + (disabled ? ' disabled' : '') + '>' + escapeHtml(label) + '</button>';
+}
+
+function extStateText(e) {
+  return (e.id + ' ' + e.version).trim()
+    + (e.state === 'error' ? ' — не загружено: ошибка'
+       : e.state === 'incompatible' ? ' — не загружено: не подходит к этой версии панели' : '');
+}
+
+function extOpError(op) {
+  const m = /^installer exited with code (\d+)$/.exec(op.error || '');
+  if (m) return 'установщик завершился с кодом ' + m[1] + '.';
+  if (op.error === 'installer finished, but the extension files are not as expected')
+    return 'установщик отработал, но файлы расширения не на месте.';
+  if (op.error === 'interrupted by router reboot') return 'прервано перезагрузкой роутера.';
+  return op.error || '';
+}
+
+function extOpText(op, d) {
+  const title = extTitle(op.id, d);
+  if (op.phase === 'running') {
+    return (op.op === 'install' ? 'Устанавливаю расширение «' : 'Удаляю расширение «')
+      + title + '»… Панель перезапустится, страница перезагрузится сама.';
+  }
+  return 'Не удалось ' + (op.op === 'install' ? 'установить' : 'удалить') + ' расширение «'
+    + title + '»: ' + (extOpError(op) || 'причина неизвестна');
+}
+
+function renderExtensions(d) {
+  const key = JSON.stringify(d) + (offline ? '+offline' : '') + (extBusy ? '+busy' : '');
+  if (key !== extRendered) {
+    extRendered = key;
+    // всё берём из рисуемого ответа, а не из extData: так же рисует extStart
+    const running = !!(d.operation && d.operation.phase === 'running');
+    const disabled = extBusy || running || offline;
+    let html = '';
+    for (const e of d.installed || []) {
+      html += '<div class="ext-item"' + (e.error ? ' title="' + escapeHtml(e.error) + '"' : '') + '>'
+        + '<span>' + escapeHtml(e.title || e.id) + '</span>'
+        + '<span class="ext-meta"><span' + (e.state !== 'ok' ? ' class="ext-bad"' : '') + '>'
+        + escapeHtml(extStateText(e)) + '</span>'
+        + extButton('extRemove', e.id, 'Удалить',
+                    'Удалить расширение «' + (e.title || e.id) + '»', disabled, true)
+        + '</span></div>';
+    }
+    for (const e of d.available || []) {
+      html += '<div class="ext-item">'
+        + '<span>' + escapeHtml(e.title || e.id)
+        + (e.summary ? '<small class="ext-summary">' + escapeHtml(e.summary) + '</small>' : '')
+        + (e.requires ? '<small class="ext-summary">Требуется: ' + escapeHtml(e.requires) + '</small>' : '')
+        + '</span>'
+        + '<span class="ext-meta"><span>' + escapeHtml(e.id) + '</span>'
+        + extButton('extInstall', e.id, 'Установить',
+                    'Установить расширение «' + (e.title || e.id) + '»', disabled)
+        + '</span></div>';
+    }
+    $('extInfo').innerHTML = html;
+    const cat = $('extCatalogError');
+    cat.hidden = !d.catalog_error;
+    if (d.catalog_error) {
+      cat.textContent = 'Каталог расширений этого релиза не читается — поставить из панели нельзя.';
+      cat.title = d.catalog_error;
+    }
+    // строка операции: идущая или последняя неудачная (с хвостом лога установщика)
+    const op = d.operation, showOp = !!(op && op.phase !== 'done');
+    const line = $('extOp'), log = $('extOpLog');
+    line.hidden = !showOp;
+    line.classList.toggle('ext-bad', !!(showOp && op.phase === 'failed'));
+    if (showOp) line.textContent = extOpText(op, d);
+    log.hidden = !(showOp && op.phase === 'failed' && op.log_tail);
+    if (!log.hidden) log.textContent = op.log_tail;
+    $('extBlock').hidden = !html && !d.catalog_error && !showOp;
+  }
+}
+
+async function loadExtensions() {
+  try { extData = await jget('/api/extensions'); }
+  catch (e) { return false; }      // связи нет — список и строку операции не трогаем
+  renderExtensions(extData);
+  return true;
+}
+
+// Запущенная отсюда операция: дождаться результата. Панель перезапускается —
+// опрос переживает обрыв связи и продолжается, пока она не вернётся.
+function extWatch() {
+  clearTimeout(extTimer);
+  extTimer = setTimeout(async () => {
+    // своего установщика ждём не дольше 20 минут (порог протухания в панели —
+    // 15): недоступную панель не долбим бесконечно. Возраст считаем по своим
+    // часам (at): часы роутера могут стоять на 1970 годе
+    const mine = extStore(EXT_OP_KEY);
+    if (mine && Date.now() - mine.at > 20 * 60 * 1000) extForget(EXT_OP_KEY);
+    if (await loadExtensions()) extSyncOperation();
+    if (extRunning() || extStore(EXT_OP_KEY)) extWatch();
+  }, 2000);
+}
+
+function extSyncOperation() {
+  const mine = extStore(EXT_OP_KEY), op = extData && extData.operation;
+  if (!mine) return;
+  if (!op || op.op !== mine.op || op.id !== mine.id || op.started !== mine.started) {
+    extForget(EXT_OP_KEY);          // результата уже не будет (запись истекла) — не ждать зря
+    return;
+  }
+  if (op.phase === 'running') return;
+  extForget(EXT_OP_KEY);
+  if (op.phase === 'done') {
+    extStore(EXT_RESULT_KEY, {op: op.op, title: mine.title});
+    location.reload();              // у расширения свои скрипт и стили — нужна свежая страница
+  }
+}
+
+function extShowResult() {
+  const done = extStore(EXT_RESULT_KEY);
+  if (!done) return;
+  extForget(EXT_RESULT_KEY);
+  flash(done.op === 'install'
+    ? 'Расширение «' + done.title + '» установлено'
+    : 'Расширение «' + done.title + '» удалено', true);
+}
+
+async function extStart(op, id, title, action) {
+  extBusy = true;
+  renderExtensions(extData || {installed: [], available: []});
+  try {
+    const d = await jpost('/api/extensions/' + encodeURIComponent(id) + '/' + op, null);
+    extStore(EXT_OP_KEY, {op, id, title, started: d.started_at, at: Date.now()});
+    flash((op === 'install' ? 'Устанавливаю расширение «' : 'Удаляю расширение «')
+          + title + '»…', true, 6000);
+    extWatch();
+  } catch (e) {
+    flash(e.message, false);
+  } finally {
+    extBusy = false;
+    await loadExtensions();
+    // список перерисован — вернуть фокус на ту же кнопку (неудачная операция)
+    const btn = $('extInfo').querySelector('[data-action="' + action + '"][data-arg="' + id + '"]');
+    if (btn && !btn.disabled) btn.focus();
+  }
+}
+
+async function extInstall(id) {
+  const entry = ((extData && extData.available) || []).find((e) => e.id === id);
+  const title = (entry && entry.title) || id;
+  const lines = [];
+  if (entry && entry.summary) lines.push(entry.summary);
+  if (entry && entry.requires) lines.push('Требуется: ' + entry.requires + '.');
+  lines.push('Установщик скачает подписанный набор расширения и перезапустит панель.');
+  if (!(await askConfirm('Установить расширение «' + title + '»?\n' + lines.join('\n'),
+                         {ok: 'Установить'}))) return;
+  await extStart('install', id, title, 'extInstall');
+}
+
+async function extRemove(id) {
+  const title = extTitle(id);
+  if (!(await askConfirm('Удалить расширение «' + title + '»?\n'
+                         + 'Его функции исчезнут из панели. Установщик снимет файлы расширения '
+                         + 'и перезапустит панель.', {ok: 'Удалить', danger: true}))) return;
+  await extStart('remove', id, title, 'extRemove');
+}
+
 function ruError(msg, status) {
-  if (msg && ERROR_RU[msg]) return ERROR_RU[msg];
+  if (typeof msg === 'string' && Object.prototype.hasOwnProperty.call(ERROR_RU, msg))
+    return ERROR_RU[msg];
   const rollbackPrefix = 'preset rename failed; changes rolled back:';
   const incompletePrefix = 'preset rename failed; rollback incomplete:';
-  // отказ роутера: за префиксом — техническая строка от ndm
-  const refusedPrefix = 'keenetic rci refused: ';
-  const unsavedPrefix = 'keenetic config not saved: ';
-  if (typeof msg === 'string' && msg.startsWith(refusedPrefix)) {
-    const detail = msg.slice(refusedPrefix.length).trim();
-    return detail === 'router accepted the command but the device did not change'
-      ? 'Роутер принял команду, но состояние устройства не изменилось.'
-      : 'Роутер отклонил команду. ' + detail;
-  }
-  if (typeof msg === 'string' && msg.startsWith(unsavedPrefix))
-    return 'Политика изменена, но конфигурация роутера не сохранилась — после его '
-      + 'перезагрузки вернётся прежняя. ' + msg.slice(unsavedPrefix.length).trim();
   if (typeof msg === 'string' && msg.startsWith(rollbackPrefix))
     return 'Не удалось применить изменения. Файлы и активный пресет восстановлены. '
       + msg.slice(rollbackPrefix.length).trim();
@@ -94,6 +401,17 @@ function ruError(msg, status) {
   if (typeof msg === 'string' && /^preset .+ not found$/.test(msg))
     return 'Пресет не найден — обновите список.';
   // имена в этих ответах — имена пресетов (NAME_RE), кавычки — repr Python
+  if (typeof msg === 'string' && msg.startsWith('extension operation already in progress'))
+    return 'С расширением уже идёт операция — дождитесь её конца.';
+  // установщик расширения — тот же, что для обновления панели: его сбои при
+  // запуске (до появления лога) объясняем здесь
+  if (typeof msg === 'string' && msg.startsWith('cannot download install.sh'))
+    return 'Не удалось скачать установщик текущего релиза — проверьте доступ к GitHub. ('
+      + msg.slice('cannot download install.sh'.length).trim() + ')';
+  if (typeof msg === 'string' && msg.startsWith('cannot prepare installer'))
+    return 'Не удалось подготовить установщик: ' + msg.slice('cannot prepare installer'.length).trim();
+  if (typeof msg === 'string' && msg.startsWith('cannot spawn installer'))
+    return 'Не удалось запустить установщик: ' + msg.slice('cannot spawn installer'.length).trim();
   if (typeof msg === 'string' && /^preset '.+' already exists$/.test(msg))
     return 'Пресет с таким именем уже есть.';
   if (typeof msg === 'string' && /^name '.+' is reserved$/.test(msg))
@@ -101,7 +419,8 @@ function ruError(msg, status) {
   if (status === 401) return 'Неверный пароль. Войдите заново.';
   if (status === 403) return 'Доступ запрещён.';
   if (status === 429) return 'Слишком много запросов. Попробуйте позже.';
-  return msg || ('HTTP ' + status);
+  // расширения — последними: переводится только то, что ядро само не распознало
+  return extErrorText(msg) || msg || ('HTTP ' + status);
 }
 
 // fetch() бросает «Failed to fetch»/«Load failed» без HTTP-статуса — это
@@ -445,7 +764,10 @@ async function refreshAll() {
     await loadFailover();
     loadSpark();
     loadLog();   // оставшиеся сами гасят свои сетевые ошибки
-    loadClients();
+    // Реестр и итог запущенной операции: только при успешном чтении — сбой
+    // сети не должен сбрасывать памятку операции по устаревшему extData.
+    loadExtensions().then((ok) => { if (ok) extSyncOperation(); });
+    extEmit('refresh');   // расширения перечитывают своё
   } catch (e) { flash(e.message, false); }
 }
 
@@ -471,7 +793,6 @@ let lastStatusNoteHtml = ''; // заметка «Остановлен» — то
 let svcKey = '';
 let svcBusy = false; // идёт POST /api/service — не перерисовывать кнопки включёнными
 let e2eBusy = false; // идёт POST /api/e2e
-let sshBusy = false; // идёт POST /api/ssh/restart
 
 // 502/503/504 — прокси/шлюз не достучался до панели: для пользователя это
 // такой же обрыв, как Failed to fetch. 401/500 — «панель ответила», баннер не
@@ -508,10 +829,10 @@ function setOffline(on) {
     // offline уже true: предикат в renderServiceButtons выключит кнопки и
     // заодно уведёт фокус с кнопки, которую сейчас скроет.
     renderServiceButtons(lastStatus || {}, true);
-    renderSsh(lastStatus || {});
     syncBannerHeight();
   }
-  renderClients(clientsData);   // кнопка «Устройства…» и чекбоксы — по offline
+  extEmit('offline', on);   // расширения сами выключают свои контролы
+  if (extData) renderExtensions(extData);   // менеджер расширений — по offline/online
   renderNavFlags();
 }
 
@@ -523,7 +844,6 @@ function noteOk() {
   // force только при восстановлении: ключ состояния мог не измениться, а
   // кнопки были выключены offline'ом.
   if (wasOffline) renderServiceButtons(lastStatus || {}, true);
-  if (wasOffline) renderSsh(lastStatus || {});
   if (wasOffline) flash('Связь с панелью восстановлена', true);
   return wasOffline;
 }
@@ -611,32 +931,6 @@ function renderServiceButtons(st, force) {
 
   const why = init ? '' : 'init-скрипт не найден';
   for (const b of [$('btnStart'), $('btnStop'), $('btnRestart')]) b.title = why;
-}
-
-// SSH-сервер роутера: кнопка «Перезапустить SSH» активна, только если панель
-// нашла init-скрипт (status.ssh). Действие штатное, но рвёт SSH-сессии —
-// поэтому ghost + confirm, без danger-окраски.
-function renderSsh(st) {
-  const sh = (st && st.ssh) || null;
-  const btn = $('btnSshRestart');
-  if (!btn) return;
-  const available = !!(sh && sh.available);
-  const path = (sh && sh.init_script) || '';
-  btn.disabled = !available || sshBusy || offline;
-  const name = path.split('/').pop() || path;
-  $('sshInfo').textContent = available
-    ? 'SSH: ' + name
-    : 'SSH: init-скрипт не найден';
-  $('sshInfo').title = available
-    ? 'SSH-сервер роутера, init-скрипт: ' + path
-    : (path
-       ? 'init-скрипт не найден: ' + path
-         + ' — задайте NAIVEPANEL_SSH_INIT в panel.conf'
-       : 'init-скрипт SSH не найден — задайте путь в panel.conf (NAIVEPANEL_SSH_INIT)');
-  btn.title = available
-    ? 'Перезапустить SSH-сервер роутера (' + path
-      + '). Текущие SSH-сессии, включая туннель к панели, оборвутся'
-    : 'init-скрипт SSH не найден — задайте NAIVEPANEL_SSH_INIT в panel.conf';
 }
 
 // --- Локальный вход: общий listen для всех пресетов --------------------------
@@ -1056,188 +1350,6 @@ function dropMissingListeners() {
   $('btnListenerDropMissing').hidden = true;
 }
 
-// --- Клиенты роутера: кто ходит через XKeen -----------------------------------
-// XKeen перехватывает трафик по метке политики доступа Keenetic, поэтому
-// переключатель — это policy устройства в роутере (panel/keenetic.py, через RCI).
-// Ядро XKeen не перезапускается, но соединения устройства рвутся — отсюда
-// подтверждение в обе стороны. Снимок стоит трёх запросов к роутеру: в 3-секундный
-// опрос не входит, читается при загрузке, открытии диалога и после переключения.
-// Состояние (clientsData, clientsBusy, …) объявлено сверху: setOffline обращается
-// к нему раньше по тексту, а `let` в TDZ бросил бы ReferenceError.
-
-// «5 устройств, 1 устройство, 2 устройства»: forms — [5, 1, 2]
-function plural(n, forms) {
-  const n10 = n % 10, n100 = n % 100;
-  const i = (n10 === 1 && n100 !== 11) ? 1
-    : (n10 >= 2 && n10 <= 4 && (n100 < 12 || n100 > 14)) ? 2 : 0;
-  return forms[i];
-}
-
-function clientsInfoText(d) {
-  if (!d || !d.available) return '';
-  if (d.state === 'error')
-    return d.error === 'auth' ? 'XKeen: API роутера требует токен доступа'
-                              : 'XKeen: API роутера не отвечает';
-  if (d.state === 'no_policy') return 'XKeen проксирует всех устройств — политики доступа в роутере нет';
-  const total = (d.counts && d.counts.total) || 0;
-  return 'в сети: ' + total + ' ' + plural(total, ['устройств', 'устройство', 'устройства'])
-    + ' · через XKeen: ' + ((d.counts && d.counts.in_xkeen) || 0);
-}
-
-function clientsInfoTitle(d) {
-  if (d.state === 'ok')
-    return 'Устройства в политике доступа XKeen ходят в интернет через прокси, остальные — напрямую'
-      + (d.core && d.core.running ? '' : '. Ядро XKeen не запущено: трафик политики идёт напрямую');
-  if (d.state === 'no_policy') return 'XKeen перехватывает трафик по метке политики доступа Keenetic';
-  if (d.state !== 'error') return '';
-  return d.error === 'auth'
-    ? 'Задайте NAIVEPANEL_KEENETIC_TOKEN в panel.conf и перезапустите панель'
-    : 'Панель читает устройства через локальный API роутера (RCI)';
-}
-
-function clientsStateText(d) {
-  if (!d || !d.available) return '';
-  if (d.state === 'error') {
-    return d.error === 'auth'
-      ? 'API роутера требует токен доступа. Задайте NAIVEPANEL_KEENETIC_TOKEN в panel.conf и перезапустите панель. Токен создаётся в веб-интерфейсе Keenetic: «Управление» → «Пользователи и доступ» → «Токены доступа».'
-      : 'API роутера не отвечает. Панель управляет устройствами через локальный API роутера (RCI): проверьте, что панель установлена на Keenetic, и нажмите «Обновить».';
-  }
-  if (d.state === 'no_policy')
-    return 'В роутере нет политики доступа с именем «xkeen»: XKeen сейчас проксирует всех клиентов, переключать нечего.';
-  return 'Отметьте устройства, которые должны ходить в интернет через XKeen. '
-    + 'Переключение перезапускает соединения устройства.';
-}
-
-function clientByMac(mac) {
-  return ((clientsData || {}).devices || []).find(x => x.mac === mac) || null;
-}
-
-function clientLocked(d) { return clientsBusy || offline || !d.registered; }
-
-// Состояние — текстом (не только цветом): акцент — в политике, нейтраль —
-// вне её, красный — доступа нет.
-function clientBadges(d) {
-  const out = [];
-  if (!d.registered) out.push(['не зарегистрировано', 'badge listen']);
-  else if (!d.access) out.push(['без доступа', 'badge check fail']);
-  if (d.in_xkeen) out.push(['через XKeen', 'badge']);
-  else if (d.policy) out.push([d.policy_desc || d.policy, 'badge listen']);
-  else out.push(['напрямую', 'badge listen']);
-  if (d.schedule) out.push(['расписание', 'badge check busy']);
-  return out.map(([text, cls]) => '<span class="' + cls + '">' + escapeHtml(text) + '</span>').join('');
-}
-
-// Строка — label.chk: тап по всей строке переключает, □ не касается текста.
-function renderClientRow(d) {
-  const name = escapeHtml(d.name);
-  const meta = escapeHtml([d.ip, d.active ? 'онлайн' : 'офлайн'].filter(Boolean).join(' · '));
-  return '<li><label class="chk client-row' + (d.active ? '' : ' offline') + '">'
-    + '<span class="client-text"><span class="client-name" title="' + name + '">' + name + '</span>'
-    + '<span class="client-meta">' + meta + '</span></span>'
-    + '<span class="client-badges">' + clientBadges(d) + '</span>'
-    + '<input type="checkbox" data-client="' + escapeHtml(d.mac) + '"' + (d.in_xkeen ? ' checked' : '')
-    + (clientLocked(d) ? ' disabled' : '')
-    + ' aria-label="' + name + ' — через XKeen"'
-    + (d.registered ? '' : ' title="Политику можно назначить только зарегистрированному устройству"')
-    + '></label></li>';
-}
-
-function renderClientList() {
-  const dlg = $('clientsDlg');
-  if (!dlg || !dlg.open) return;
-  const d = clientsData || {};
-  const ready = !!(d.available && d.state === 'ok');
-  const warn = ready && !(d.core && d.core.running);
-  // ядро не запущено — devices политики идут напрямую: предупреждение отдельной
-  // строкой, подсказка под ним остаётся нейтральной
-  $('clientsWarn').textContent = warn ? 'Ядро XKeen не запущено: устройства в политике идут напрямую, минуя прокси.' : '';
-  $('clientsWarn').hidden = !warn;
-  $('clientsState').textContent = clientsStateText(d);
-  $('btnClientsReload').disabled = clientsBusy || offline;
-  const devices = ready ? (d.devices || []) : [];
-  const key = JSON.stringify([ready, clientsBusy, offline, devices]);
-  if (key === lastClientsKey) return;   // те же данные: не трогать DOM и фокус
-  lastClientsKey = key;
-  const list = $('clientList');
-  list.hidden = !ready;
-  list.setAttribute('aria-busy', clientsBusy ? 'true' : 'false');
-  list.innerHTML = '<li class="client-head" aria-hidden="true"><span>Устройство</span>'
-    + '<span>через XKeen</span></li>'
-    + (devices.map(renderClientRow).join('') || '<li class="empty">Устройства не найдены</li>');
-}
-
-function renderClients(d) {
-  clientsData = d || null;
-  const sec = $('clientsSection');
-  if (!sec) return;
-  const data = clientsData;
-  const on = !!(data && data.available);
-  sec.hidden = !on;
-  if (!on) return;
-  const text = clientsInfoText(data);
-  if (text !== lastClientsInfo) {
-    $('clientsInfo').textContent = text;
-    lastClientsInfo = text;
-  }
-  $('clientsInfo').title = clientsInfoTitle(data);
-  // политики в роутере нет — открывать нечего; ошибка, наоборот, объясняется в диалоге
-  $('btnClients').hidden = data.state === 'no_policy';
-  $('btnClients').disabled = clientsBusy || offline;
-  renderClientList();
-}
-
-async function loadClients() {
-  try { renderClients(await jget('/api/clients')); }
-  catch (e) { /* раздел необязательный: ошибка роутера приходит внутри ответа,
-                 обрыв связи покажет опрос статуса */ }
-}
-
-async function openClients() {
-  if (clientsBusy || clientsOpening || offline || $('clientsDlg').open) return;
-  // Кнопку-триггер не выключаем на время загрузки: disabled снимает с неё
-  // фокус, и закрытый диалог вернул бы его в body, а не на «Устройства…».
-  clientsOpening = true;
-  try { await loadClients(); }
-  finally { clientsOpening = false; }
-  if (!clientsData || !clientsData.available) return;
-  lastClientsKey = '';
-  $('clientsMsg').textContent = '';
-  $('clientsDlg').showModal();
-  renderClientList();
-  $('clientsTitle').focus({preventScroll: true});
-}
-
-async function clientToggle(input) {
-  const mac = input.dataset.client;
-  const d = clientByMac(mac);
-  const want = input.checked;
-  if (!d || clientsBusy) { input.checked = !want; return; }
-  const name = d.name || d.ip || mac;
-  const ok = await askConfirm(want
-    ? 'Устройство «' + name + '» будет ходить в интернет через XKeen.\nЕго текущие соединения будут перезапущены.'
-    : 'Устройство «' + name + '» будет ходить в интернет напрямую, минуя XKeen.\nЕго текущие соединения будут перезапущены.',
-    {ok: want ? 'Включить' : 'Выключить'});
-  if (!ok) { input.checked = !want; return; }
-  clientsBusy = true;
-  $('clientsMsg').textContent = '';
-  renderClientList();
-  let msg = '', okResult = true;
-  try {
-    await jput('/api/clients/' + encodeURIComponent(mac), {enabled: want});
-    msg = 'Устройство «' + name + '» ' + (want ? 'ходит через XKeen' : 'ходит напрямую');
-  } catch (e) {
-    msg = e.message;
-    okResult = false;
-  }
-  clientsBusy = false;
-  await loadClients();   // чекбоксы — по фактическому состоянию роутера
-  // тосты под модальным диалогом затемнены — результат дублируем строкой в нём
-  $('clientsMsg').textContent = msg;
-  flash(msg, okResult);
-  const again = $('clientList').querySelector('[data-client="' + mac + '"]');
-  if (again && !again.disabled) again.focus({preventScroll: true});
-}
-
 // Бейдж раздела: короткая подпись видна на десктопе (sidebar всего 216px),
 // полная уходит в title и .sr-only — она и есть добавка к доступному имени
 // ссылки (на телефоне видна только точка). null — снять бейдж.
@@ -1289,7 +1401,6 @@ function stoppedNote(st) {
 function renderStatus(st) {
   lastStatus = st;
   renderServiceButtons(st);
-  renderSsh(st);
   renderListeners(st);
   renderListenerBanner(st);
   // смена активного пресета (в т.ч. автофейловером) отражается в списке пресетов
@@ -2993,33 +3104,6 @@ async function svc(action) {
   }
 }
 
-async function sshRestart() {
-  if (sshBusy) return;
-  if (!(await askConfirm(
-      'Перезапустить SSH-сервер роутера?\n'
-      + 'Текущие SSH-сессии оборвутся. Если панель открыта через SSH-туннель, '
-      + 'связь с ней пропадёт — туннель нужно будет поднять заново.',
-      {ok: 'Перезапустить'}))) return;
-  sshBusy = true;
-  renderSsh(lastStatus || {});
-  try {
-    const d = await jpost('/api/ssh/restart', null);
-    const failed = typeof d.rc === 'number' && d.rc !== 0;
-    flash('SSH-сервер ' + (failed
-      ? 'НЕ перезапустился: ' + (d.stderr || d.stdout || ('rc=' + d.rc))
-      : 'перезапущен'), !failed);
-  } catch (e) {
-    // Через SSH-туннель ответ может не дойти: dropbear уже перезапущен, а
-    // соединение оборвано — это не ошибка панели и не «нет связи» насовсем.
-    if (!e.httpStatus) {
-      flash('Связь оборвалась — вероятно, SSH уже перезапускается. '
-            + 'Проверьте подключение к роутеру.', false, 12000);
-    } else flash(e.message, false);
-  } finally {
-    sshBusy = false;
-    renderSsh(lastStatus || {});
-  }
-}
 
 async function panelRestart() {
   if (!(await askConfirm('Перезапустить саму панель? Страница перезагрузится, когда сервер поднимется.', {ok:'Перезапустить'}))) return;
@@ -3727,7 +3811,8 @@ const ACTIONS = {
   foUp: (arg) => foMove(arg, -1),
   foDown: (arg) => foMove(arg, 1),
   panelRestart: () => panelRestart(),
-  sshRestart: () => sshRestart(),
+  extInstall: (arg) => extInstall(arg),
+  extRemove: (arg) => extRemove(arg),
   rtFix: () => runtimeRepair(),
   rtRecheck: () => runtimeRecheck(),
   // одна кнопка на поток: есть обновление → применить, нет → перепроверить
@@ -3749,9 +3834,6 @@ const ACTIONS = {
   listenerDropMissing: () => dropMissingListeners(),
   listenerBannerSetup: () => openListenerDialog(),
   listenerBannerAck: () => ackListenerNotice(),
-  clientsOpen: () => openClients(),
-  clientsClose: () => $('clientsDlg').close(),
-  clientsReload: () => { $('clientsMsg').textContent = ''; loadClients(); },
   dupClose: () => $('dupDlg').close(),
   logout: () => doLogout(),
   tgTest: () => testTelegram(),
@@ -3795,9 +3877,6 @@ $('listenerForm').addEventListener('submit', (e) => {
 $('listenerDlg').addEventListener('cancel', (e) => {
   e.preventDefault();
   $('listenerDlg').close();
-});
-$('clientsDlg').addEventListener('change', (e) => {
-  if (e.target.matches('[data-client]')) clientToggle(e.target);
 });
 $('listenerDlg').addEventListener('change', (e) => {
   if (e.target.id === 'listenerShowWan') {
@@ -3867,19 +3946,27 @@ function skipCloseOnTab(title, first) {
 }
 skipCloseOnTab($('editorTitle'), () => $('btnListenerEdit'));
 skipCloseOnTab($('listenerTitle'), () => $('listenerDlg').querySelector('[data-listener-pick]'));
-skipCloseOnTab($('clientsTitle'), () => $('clientList').querySelector('[data-client]:not(:disabled)')
-  || $('btnClientsReload'));
 
-setupChainDnD();
-renderLogSrc();
-refreshAll();
-// Тихий авто-check после первичной загрузки: если есть обновление — бейдж,
-// нет или сеть недоступна — тихая строка в секции «Панель», без тостов.
-setTimeout(() => checkUpdate(false), 1500);
-// Бинарник naive проверяем следом — тем же паттерном, без тостов
-setTimeout(() => checkNaive(false), 2500);
-// Сводка бэкапов для строки «откат: …» — тоже тихо
-setTimeout(() => loadRollback(), 3500);
-setTimeout(loadNotify, 1000);
-setTimeout(loadSysSettings, 1000);
-syncRoute();
+// Старт — после всех скриптов страницы: скрипты расширений (static/ext_<id>.js)
+// шаблон ставит после app.js, и каждый регистрируется в NaivePanel.ext() при
+// исполнении. DOMContentLoaded приходит, когда они выполнились, — тогда ядро
+// берётся за опрос и вызывает уже зарегистрированные хуки расширений.
+function boot() {
+  setupChainDnD();
+  renderLogSrc();
+  refreshAll();
+  // Тихий авто-check после первичной загрузки: если есть обновление — бейдж,
+  // нет или сеть недоступна — тихая строка в секции «Панель», без тостов.
+  setTimeout(() => checkUpdate(false), 1500);
+  // Бинарник naive проверяем следом — тем же паттерном, без тостов
+  setTimeout(() => checkNaive(false), 2500);
+  // Сводка бэкапов для строки «откат: …» — тоже тихо
+  setTimeout(() => loadRollback(), 3500);
+  setTimeout(loadNotify, 1000);
+  setTimeout(loadSysSettings, 1000);
+  extShowResult();
+  if (extStore(EXT_OP_KEY)) extWatch();   // страницу перезагрузили, а операция ещё идёт
+  syncRoute();
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot, {once:true});
+else boot();

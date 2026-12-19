@@ -19,7 +19,8 @@ Usage:
       --data SHA256SUMS [--out SHA256SUMS.minisig]
   python3 tools/release_sign.py verify --data SHA256SUMS \
       --sig SHA256SUMS.minisig --keyid <hex> --pubkey <hex>
-  python3 tools/release_sign.py verify-repo          # ключ из install.sh
+  python3 tools/release_sign.py verify-repo          # ключ из install.sh;
+      # проверяет SHA256SUMS и каждый ext/<id>/SHA256SUMS
 """
 from __future__ import annotations
 
@@ -270,7 +271,8 @@ def main(argv: list[str] | None = None) -> int:
     vf.add_argument("--pubkey", required=True)
 
     vr = sub.add_parser("verify-repo",
-                        help="проверить SHA256SUMS.minisig ключом из install.sh")
+                        help="проверить подписи SHA256SUMS и ext/*/SHA256SUMS "
+                             "ключом из install.sh")
     vr.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
 
     args = ap.parse_args(argv)
@@ -286,11 +288,19 @@ def main(argv: list[str] | None = None) -> int:
         print("OK" if ok else "FAIL")
         return 0 if ok else 1
     elif args.cmd == "verify-repo":
+        # ядро и каждый подписанный набор расширений (ext/<id>/SHA256SUMS) —
+        # всё тем же ключом из install.sh; одна строка на набор, exit 1 если хоть
+        # одна подпись не сошлась
         key_id, pub = key_from_install_sh(args.root / "install.sh")
-        ok = verify(args.root / "SHA256SUMS",
-                    args.root / "SHA256SUMS.minisig", key_id, pub)
-        print("OK" if ok else "FAIL")
-        return 0 if ok else 1
+        sums = [args.root / "SHA256SUMS"]
+        sums += sorted((args.root / "ext").glob("*/SHA256SUMS"))
+        failed = 0
+        for data in sums:
+            sig = data.with_name("SHA256SUMS.minisig")
+            ok = sig.is_file() and verify(data, sig, key_id, pub)
+            failed += not ok
+            print(f"{'OK' if ok else 'FAIL'}  {data.relative_to(args.root)}")
+        return 1 if failed else 0
     return 0
 
 

@@ -42,13 +42,17 @@ HTML page — no CDN, no build step. MIT-licensed.
   со ссылкой в «Пресеты». «Остановлен» называет причину, когда панель её
   знает (watchdog), и даёт «Открыть журнал»; имя активного пресета — ссылка в
   редактор, сбой проверки прокси — тоже ссылка на журнал.
-- **Устройства сети и XKeen (Keenetic).** Если на роутере установлен XKeen, на
-  «Обзоре» появляется строка «в сети: 22 устройства · через XKeen: 12» с
-  кнопкой «Устройства…». Диалог перечисляет устройства роутера с чекбоксом
-  «через XKeen»: переключение меняет политику доступа Keenetic через локальный
-  API роутера (RCI); ядро XKeen и NaiveProxy не перезапускаются, соединения
-  устройства — рвутся, поэтому действие подтверждается. Без XKeen блока нет
-  (см. «Устройства сети и политика XKeen»).
+- **Устройства сети и XKeen (Keenetic) — расширение `clients`.** Ядро панели
+  управляет только NaiveProxy и самой панелью; всё, что меняет роутер или другое
+  ПО, живёт в расширениях и ставится отдельно (`install.sh --ext clients`
+  или кнопкой «Установить» в «Системе», см. «Расширения»). Если расширение
+  стоит и на роутере есть XKeen, на «Обзоре»
+  появляется строка «в сети: 22 устройства · через XKeen: 12» с кнопкой
+  «Устройства…». Диалог перечисляет устройства роутера с чекбоксом «через XKeen»:
+  переключение меняет политику доступа Keenetic через локальный API роутера
+  (RCI); ядро XKeen и NaiveProxy не перезапускаются, соединения устройства —
+  рвутся, поэтому действие подтверждается (см. «Устройства сети и политика
+  XKeen»).
 - **Пресеты, фейловер и общий listen — один экран.** Строка в два уровня: имя
   и независимый бейдж `активен сейчас`, ниже — `host:port` (и username) без
   пароля, бейдж роли в цепочке `осн.`/`№N`. Listen общий для всех пресетов и
@@ -213,10 +217,16 @@ HTML page — no CDN, no build step. MIT-licensed.
   секреты уведомлений) в UI не выводятся.
 - Смена пароля администратора из UI (v0.16): текущий пароль + новый, запись
   `admin.pass` атомарно — без SSH и `htpasswd`.
-- Перезапуск SSH-сервера роутера из «Системы» одной кнопкой: dropbear из
-  Entware (`/opt/etc/init.d/S51dropbear restart`) или найденный dropbear/
-  OpenSSH-скрипт; путь переопределяется в `panel.conf`. Остановить SSH
-  из UI нельзя намеренно — это потеря удалённого доступа.
+- Установка и удаление расширений из панели — «Система → Расширения»: блок
+  показывает, что стоит и как загрузилось, и предлагает расширения этого
+  релиза (каталог `ext/catalog.json` подписан вместе с ядром). «Установить» и
+  «Удалить» запускают тот же подписанный установщик, что и self-update, после
+  подтверждения; панель перезапускается, страница перезагружается сама.
+- Перезапуск SSH-сервера роутера — расширение `ssh` (ставится из «Системы»
+  или `install.sh --ext ssh`): карточка «Роутер / SSH» выполняет тот же
+  `<init-скрипт> restart`, что консоль роутера, — dropbear из Entware или
+  найденный dropbear/OpenSSH-скрипт; путь задаётся в `panel.conf`. Остановить
+  SSH из UI нельзя намеренно — это потеря удалённого доступа.
 - Адаптивная раскладка: на ≥1024px — sidebar и широкие карточки, на
   ≤1023px — sticky-навигация, на телефоне — одна колонка. Горизонтального
   скролла страницы нет, длинные имена/хосты сжимаются, тап-цели ≥44px.
@@ -264,9 +274,13 @@ HTML page — no CDN, no build step. MIT-licensed.
 | `POST` | `/api/presets/<name>/e2e` | полный E2E одного пресета через временный naive без активации/рестарта: `{ok, ms, exit_ip}` или `{ok:false, error}`, `400`/`404`/`429`, `no-store`; одновременно одна проба (общий лок с фейловером) |
 | `GET`/`PUT`/`DELETE` | `/api/failover` | цепочка автофейловера: `PUT {"enabled":true,"chain":["home","backup"],"auto_return":true}` — имена валидируются, цепочка проверяется и при `enabled:false`, а без `chain` при `enabled:false` сохраняется текущая; `enabled` — строго JSON-булево (`"true"` → 400); при выключенном мониторе (`NAIVEPANEL_FAILOVER=0`) `PUT` меняет только `chain`, сохраняя `enabled`/`auto_return` из `failover.json` (пустая цепочка сбрасывает оба в `false`), а ответ отдаёт `monitor:false`, `enabled:false`; `DELETE` остаётся для совместимости API; ответ — конфиг + состояние монитора (`monitor`, `chain_max`, `fails`, `switches`, `returns`, `return_watch`, `last_ok`, …) |
 | `POST` | `/api/service/{start,stop,restart}` | управление через S99naiveproxy |
-| `POST` | `/api/ssh/restart` | перезапустить SSH-сервер роутера его init-скриптом (dropbear из Entware, путь ищется автоматически или задаётся `NAIVEPANEL_SSH_INIT`): `{rc, stdout, stderr, init_script}`; `503` — init-скрипт не найден; текущие SSH-сессии оборвутся |
-| `GET` | `/api/clients` | устройства роутера и их политика XKeen: `{available, state, error, policy, core, counts, devices}`; `state` — `off` (XKeen не установлен, остальное пусто), `ok`, `no_policy` (политики доступа XKeen в роутере нет — проксируются все), `error` с `error: unreachable|auth` (RCI не отвечает / требует токен); `devices[]` — `{mac, name, ip, active, registered, access, schedule, policy, policy_desc, in_xkeen, conform}`; снимок кэшируется на 2с, `no-store`; в `/api/status` не входит — RCI не опрашивается каждые 3с |
-| `PUT` | `/api/clients/<mac>` | `{"enabled":true\|false}` — включить/выключить политику XKeen для устройства: меняется только `policy` хоста (плюс возвращается прежний `conform`, который роутер снимает сам), каждая запись подтверждается чтением, затем явный `system configuration save`; ответ `{enabled, device, saved}`; `400` — неверный MAC или флаг, `404` — устройство не найдено, `409` — не зарегистрировано / нет политики / XKeen не установлен / нужен токен, `502` — RCI недоступен, отклонил команду или не сохранил конфигурацию (`keenetic config not saved: …`); audit `clients.policy` |
+| `GET` | `/api/extensions` | реестр для блока «Расширения»: `{installed, available, catalog_error, operation}`. `installed` — `[{id, title, version, state, error}]`, `state` — `ok` (роуты подключены, скрипт отдан странице), `error` (не загрузилось: ошибка импорта или `register()`), `incompatible` (другая версия контракта, `api`); `available` — расширения каталога этого релиза, которых ещё нет: `[{id, title, summary, requires}]`; `catalog_error` — причина, если `ext-catalog.json` не читается (тогда `available` пуст); `operation` — идущая или только что закончившаяся установка/удаление из UI: `{phase: running\|done\|failed, op: install\|remove, id, started, finished, exit_code, error, stale, log_tail}` либо `null`; `no-store` |
+| `POST` | `/api/extensions/<id>/install` | поставить расширение из каталога этого релиза — установщиком своего тега (`install.sh --yes --from-update --ref vX.Y.Z --ext <id>`): тот же, что у self-update, скачивает подписанный набор, сверяет подпись тем же ключом, ставит файлы и перезапускает панель; `202 {started, op, id, target, started_at, pid, log}`; `404` — нет в каталоге, `409` — уже стоит / с расширением уже идёт операция / идёт обновление панели / dev-сборка без тега, `502` — не скачался `install.sh`; audit `extension.install` |
+| `POST` | `/api/extensions/<id>/remove` | удалить расширение тем же установщиком (`--remove-ext <id>`): файлы снимаются, панель перезапускается; `404` — не установлено, остальные коды как у install; audit `extension.remove` |
+| `GET` | `/api/ext/clients` *(расширение `clients`)* | устройства роутера и их политика XKeen: `{available, state, error, policy, core, counts, devices}`; `state` — `off` (XKeen не установлен, остальное пусто), `ok`, `no_policy` (политики доступа XKeen в роутере нет — проксируются все), `error` с `error: unreachable|auth` (RCI не отвечает / требует токен); `devices[]` — `{mac, name, ip, active, registered, access, schedule, policy, policy_desc, in_xkeen, conform}`; снимок кэшируется на 2с, `no-store`; в `/api/status` не входит — RCI не опрашивается каждые 3с |
+| `PUT` | `/api/ext/clients/<mac>` *(расширение `clients`)* | `{"enabled":true\|false}` — включить/выключить политику XKeen для устройства: меняется только `policy` хоста (плюс возвращается прежний `conform`, который роутер снимает сам), каждая запись подтверждается чтением, затем явный `system configuration save`; ответ `{enabled, device, saved}`; `400` — неверный MAC или флаг, `404` — устройство не найдено, `409` — не зарегистрировано / нет политики / XKeen не установлен / нужен токен, `502` — RCI недоступен, отклонил команду или не сохранил конфигурацию (`keenetic config not saved: …`); audit `clients.policy` |
+| `GET` | `/api/ext/ssh` *(расширение `ssh`)* | `{available, init_script}` — найден ли init-скрипт SSH-сервера роутера и какой; `no-store` |
+| `POST` | `/api/ext/ssh/restart` *(расширение `ssh`)* | выполнить `<init-скрипт> restart`: `{rc, stdout, stderr, init_script}`; `503` — init-скрипт не найден (подсказка в описании), `504` — не уложился в 30 с; текущие SSH-сессии оборвутся; audit `ssh.restart` |
 | `POST` | `/api/panel/restart` | перезапуск самой панели (после обновления файлов); `409`, если свежий интерпретатор её не поднимет (сломанный рантайм) — перед spawn синхронная проверка, после починки по SSH клик сразу проходит |
 | `GET` | `/api/update/check?force=1` | сверить версию с последним релизом GitHub (`{current, latest, available, notes, url}`; кэш 6ч, `force` обходит; сеть недоступна → 200 с `error`) |
 | `POST` | `/api/update/apply` | запустить self-update: spawn отсоединённого `install.sh --yes --from-update --ref <тег>`; `202 {started:true, attempt_started, pid, target, current, log}`, повторный запуск при живой попытке → `409`; перед заменой файлов установщик проверяет зависимости свежим интерпретатором и чинит их (см. «Сломанный рантайм») |
@@ -329,6 +343,8 @@ curl -fsSL https://raw.githubusercontent.com/keenetic-tools/naivepanel/v0.41.0/i
 | `--bind HOST:PORT` | пишет `NAIVEPANEL_BIND` в `/opt/etc/naive/panel/panel.conf` |
 | `--hosts LIST` | пишет `NAIVEPANEL_HOSTS` в `panel.conf` |
 | `--ref TAG` | устанавливает конкретный тег (по умолчанию `v0.41.0`) |
+| `--ext LIST` | поставить/обновить расширения (id через запятую; в релизе — `clients` и `ssh`); у каждого свой подписанный набор `ext/<id>/SHA256SUMS`. То же делает панель из «Система → Расширения» |
+| `--remove-ext LIST` | удалить расширения (id через запятую) |
 | `--naive-target TGT` | openwrt-таргет бинарника naive, поверх авто-детекта |
 | `--naive-ref TAG` | конкретный тег klzgrad/naiveproxy вместо последнего |
 | `--naive-force` | переустановить бинарник naive, даже если он уже есть |
@@ -338,8 +354,9 @@ curl -fsSL https://raw.githubusercontent.com/keenetic-tools/naivepanel/v0.41.0/i
 | `--uninstall` | остановить сервисы и удалить файлы |
 | `--purge` | вместе с `--uninstall` — снести и конфиги (`admin.pass`, `conf.d`) |
 
-Установщик идемпотентен: повторный запуск = обновление. Файлы панели
-обновляются, а `admin.pass` и пресеты в `conf.d/` остаются нетронутыми.
+Установщик идемпотентен: повторный запуск = обновление. Файлы ядра панели
+обновляются, а `admin.pass`, пресеты в `conf.d/` и установленные расширения
+остаются нетронутыми (расширения обновляет только `--ext` и self-update).
 
 Каталоги продукта (начиная с v0.2.0): `/opt/etc/naive/panel` — код панели и
 `admin.pass`, `/opt/etc/naive/proxy` — пресеты (`conf.d/`), активный
@@ -604,9 +621,15 @@ NAIVEPANEL_HOSTS="192.168.1.1:8089,router.local:8089"
 #NAIVEPANEL_TG_CHAT=""
 #NAIVEPANEL_NOTIFY_URL=""
 # XKeen: токен доступа к API роутера (RCI) для диалога «Устройства…» на «Обзоре».
-# Нужен, только если прошивка требует токен, а в xkeen.json его нет (оттуда панель
-# берёт токен сама). Создаётся в веб-интерфейсе Keenetic. Секрет — только здесь.
+# Читает расширение clients (install.sh --ext clients). Нужен, только если прошивка
+# требует токен, а в xkeen.json его нет (оттуда расширение берёт токен сам).
+# Создаётся в веб-интерфейсе Keenetic. Секрет — только здесь.
 #NAIVEPANEL_KEENETIC_TOKEN=""
+# SSH: init-скрипт SSH-сервера роутера (dropbear из Entware). Читает расширение ssh
+# (install.sh --ext ssh) — карточка «Роутер / SSH» в «Системе». Оставьте закомментированным,
+# чтобы расширение само нашло скрипт: S51dropbear, S50dropbear, S51sshd,
+# /etc/init.d/dropbear, /etc/init.d/ssh.
+#NAIVEPANEL_SSH_INIT=""
 ```
 
 Приоритет: **env > panel.conf > встроенный дефолт** — переменные окружения
@@ -931,7 +954,63 @@ allowlist (`NAIVEPANEL_HOSTS`) и fail-closed для LAN-bind без парол�
 прокси», Windows — «Использовать сценарий автоматической настройки», Android
 — приложения с поддержкой PAC или частный DNS+ручной прокси в Wi-Fi-настройках.
 
+### Расширения
+
+Ядро панели управляет только NaiveProxy и самой панелью. Всё, что меняет
+роутер или другое ПО, — расширения: они не входят в подпись ядра, ставятся
+отдельно и перечислены в «Системе» в блоке «Расширения». В релизе два:
+
+| id | Что делает | Требует |
+|----|------------|---------|
+| `clients` | «Устройства…» на «Обзоре»: кто из клиентов роутера ходит через XKeen | Keenetic с XKeen; без XKeen блок скрыт |
+| `ssh` | «Роутер / SSH» в «Системе»: перезапуск SSH-сервера роутера его init-скриптом | ничего; init-скрипт ищется сам или задаётся в `panel.conf` |
+
+**Из панели.** «Система → Расширения»: установленные — с версией и кнопкой
+«Удалить», ниже — доступные в этом релизе с описанием и кнопкой «Установить»
+(ставится только то, что перечислено в каталоге релиза `ext/catalog.json` —
+он подписан вместе с ядром). Обе кнопки идут после подтверждения: панель
+скачивает установщик своего тега и запускает его так же, как self-update, —
+он сверяет подпись набора расширения тем же ключом и в конце перезапускает
+панель. Страница перезагружается сама и показывает итог; при неудаче в блоке
+остаётся причина и хвост журнала установщика. На LAN-bind без пароля кнопки
+не работают — установщик исполняется от root.
+
+**Из консоли.**
+
+```bash
+URL=https://raw.githubusercontent.com/keenetic-tools/naivepanel/v0.41.0/install.sh
+# поставить или обновить расширение (вместе с ядром)
+curl -fsSL "$URL" | sh -s -- --ext clients,ssh
+# убрать расширение
+curl -fsSL "$URL" | sh -s -- --remove-ext ssh
+```
+
+- Расширение — плоские файлы в пакете панели: `panel/ext_<id>.py`,
+  `panel/static/ext_<id>.js`, `panel/static/ext_<id>.css`. Бэкап и откат видят
+  их вместе с ядром; обычная установка и обновление панели их не трогают.
+- У каждого расширения свой подписанный набор `ext/<id>/SHA256SUMS` — тем же
+  ключом, что и ядро, и тем же встроенным верификатором. Всё скачивается и
+  проверяется **до** подмены каких-либо файлов: битая подпись расширения не
+  оставляет полупоставленную панель.
+- Self-update передаёт установщику список установленных расширений — они
+  обновляются тем же тегом, что и ядро. Если в теге расширения нет (откат на
+  старый релиз), панель обновляется, файлы расширения остаются. Сбой сети при
+  этом — отказ до подмены файлов, как и для ядра.
+- Сломанное расширение не роняет панель: в «Системе» оно показано с состоянием
+  «не загружено» и причиной (наведите на строку), его роуты и скрипт не
+  подключаются.
+- Настройки расширений читаются из того же `panel.conf` (env перекрывает);
+  какие ключи нужны расширению, оно объявляет само.
+- Открытого API для сторонних плагинов нет: расширение — это код от root внутри
+  процесса панели, поэтому ставятся только подписанные тем же ключом пакеты
+  этого репозитория. Контракт для своего расширения —
+  [docs/EXTENSIONS.md](docs/EXTENSIONS.md).
+
 ### Устройства сети и политика XKeen
+
+Функция — расширение `clients` (`install.sh --ext clients`): код в
+`panel/ext_clients.py`, `panel/static/ext_clients.js` и `.css`, API —
+`/api/ext/clients`. Ниже — как она устроена.
 
 XKeen не хранит список клиентов: он перехватывает трафик по метке **политики
 доступа** Keenetic (description `xkeen` либо `.xkeen.policy_name` в
@@ -941,7 +1020,7 @@ XKeen не хранит список клиентов: он перехватыв
 «Политики доступа» в веб-интерфейсе Keenetic. Ни XKeen, ни NaiveProxy при этом
 не перезапускаются.
 
-- Блок появляется на «Обзоре», только если установлен XKeen
+- Блок появляется на «Обзоре», только если стоит расширение `clients` и установлен XKeen
   (`/opt/sbin/xkeen`): строка «в сети: N устройств · через XKeen: M» и кнопка
   «Устройства…». Шестого раздела в навигации нет — лента под телефон
   рассчитана ровно на пять.
@@ -980,7 +1059,8 @@ XKeen не хранит список клиентов: он перехватыв
 
 Проверено на Keenetic Ultra (KN-1811, KeeneticOS 5.02.C.2.0-1). Не проверялось
 на настоящем роутере: ответ с отказом (`status: error`), требование токена и
-остановленное ядро — эти ветки покрыты заглушкой `tests/fake_rci.py`.
+остановленное ядро — эти ветки покрыты заглушкой `tests/fake_rci.py`. После
+перехода в расширение сам модуль на настоящем роутере ещё не запускался.
 
 ### Установка бинарника naive
 
@@ -1078,12 +1158,14 @@ cookie `np_session` с новым отпечатком, перезагрузка
 
 ### Перезапуск SSH-сервера из UI
 
-«Система → SSH → Перезапустить SSH» выполняет тот же
+Это функция расширения `ssh`: поставьте его в «Система → Расширения» или
+`install.sh --ext ssh` — в «Системе» появится карточка «Роутер / SSH» (в ядре
+этой кнопки нет). «Перезапустить SSH» выполняет тот же
 `<init-скрипт> restart`, что и команда в консоли роутера. По умолчанию это
-dropbear из Entware — `/opt/etc/init.d/S51dropbear`; панель ищет его сама,
-затем `S50dropbear`, `S51sshd` (OpenSSH), `/etc/init.d/dropbear` (OpenWrt) и
-`/etc/init.d/ssh`. Если скрипт лежит в другом месте, путь задаётся в
-`/opt/etc/naive/panel/panel.conf`:
+dropbear из Entware — `/opt/etc/init.d/S51dropbear`; расширение ищет его
+само, затем `S50dropbear`, `S51sshd` (OpenSSH), `/etc/init.d/dropbear`
+(OpenWrt) и `/etc/init.d/ssh`. Если скрипт лежит в другом месте, путь
+задаётся в `/opt/etc/naive/panel/panel.conf`:
 
 ```ini
 NAIVEPANEL_SSH_INIT="/opt/etc/init.d/S51dropbear"
@@ -1215,6 +1297,16 @@ upstream-поля, не listen.
   (`tools/release_sign.py`): компрометация репозитория больше не позволяет
   подменить файлы и суммы молча. Отсутствие/битая подпись — отказ установки
   и self-update. См. «Разработка» — как подписать релиз.
+- **Расширения подписаны тем же ключом:** каждое ставится своим набором
+  `ext/<id>/SHA256SUMS` + `.minisig`, `install.sh --ext` проверяет подпись тем же
+  встроенным верификатором и принимает файлы только в пространстве имён
+  расширения (`panel/ext_<id>.py`, `panel/ext_<id>_*.py`,
+  `panel/static/ext_<id>.*`). Роуты расширения
+  живут только под `/api/ext/<id>/…` и получают те же auth, CSRF и заголовки,
+  что ядро; сломанное расширение панели не мешает. Установка из UI идёт тем
+  же установщиком (тот же гейт, что self-update) и предлагает только то, что
+  перечислено в каталоге релиза `ext/catalog.json` — он подписан вместе с
+  ядром.
 - **Дорогие операции ограничены** (с v0.18.0): probe/E2E/update-check — не
   больше 4 одновременно, сверх — немедленный `429` без ожидания (залп не
   исчерпывает worker-потоки waitress); параллельные update-check
@@ -1297,6 +1389,8 @@ upstream-поля, не listen.
 - ❌ HTTPS termination — решается внешним reverse proxy (см. выше)
 - ❌ графики мониторинга (uptime-строка, TCP-probe upstream и E2E-проверка — есть)
 - ❌ управление upstream-серверами — панель управляет клиентом, не сервером
+- ❌ открытый API сторонних плагинов — расширение это код от root внутри панели;
+  ставятся только подписанные тем же ключом пакеты (см. «Расширения»)
 
 ## Структура
 
@@ -1305,13 +1399,20 @@ naiveproxy-panel/
 ├── naivepanel.py            # Flask backend
 ├── templates/
 │   └── index.html           # UI (vanilla HTML + JS, без CDN)
-├── install.sh               # установщик для Entware (curl | sh, checksums)
+├── install.sh               # установщик для Entware (curl | sh, checksums, --ext)
+├── panel/                   # пакет ядра: config, security, presets, monitor, …
+│   ├── extensions.py        # загрузчик расширений (контракт api 1)
+│   ├── ext_<id>.py          # расширения (clients, ssh) — ставятся отдельно: из UI или --ext <id>
+│   └── static/ext_<id>.*    # их JS и CSS
+├── ext/catalog.json         # каталог расширений релиза (для установки из UI)
+├── ext/<id>/SHA256SUMS      # подписанный набор расширения (+ .minisig)
 ├── S99naiveproxy            # init: бинарник naive
 ├── S99naivepanel            # init: Flask-приложение
 ├── tests/test_naivepanel.py # pytest: API-семантика без сети
 ├── ruff.toml                # конфиг линтера (CI)
 ├── docker-e2e.sh            # E2E: install.sh в Docker с настоящим Entware
 ├── docs/ROADMAP.md          # анализ пробелов, планы, приоритеты
+├── docs/EXTENSIONS.md       # контракт расширений: файлы, EXT, ctx, NaivePanel.ext()
 ├── SHA256SUMS               # контрольные суммы файлов релиза
 └── README.md                # этот файл
 ```
@@ -1325,7 +1426,7 @@ naiveproxy-panel/
 ./.venv/bin/ruff check .
 ./.venv/bin/bandit -q -ll -r naivepanel.py panel
 sh -n install.sh S99naiveproxy S99naivepanel docker-e2e.sh
-node --check panel/static/app.js
+for f in panel/static/*.js; do node --check "$f"; done
 shasum -a 256 -c SHA256SUMS
 git diff --check
 ```
@@ -1342,6 +1443,13 @@ E2E на настоящем Entware (нужен Docker):
 панели, CSRF, write-only пароли, маскировка и `no-store` списка, апгрейд-миграции.
 Для self-update создаётся следующий тестовый тег: первая попытка обязана завершиться
 `failed` с `exit_code=3`, ручной retry — пройти подписанную установку и перезапуск.
+Расширения — отдельным сценарием: ядро ставится без них и с каталогом релиза,
+установка `--ext clients` со своим подписанным набором, отказ для
+несуществующего id, удаление `--remove-ext` (и отказ, когда один id в `--ext` и
+`--remove-ext`), установка и удаление `ssh` через API панели (установщик своего
+тега, реальный перезапуск панели, карточка «Роутер / SSH» перезапускает заданный
+init-скрипт), выживание при обычном апгрейде и обновление вместе с панелью при
+self-update.
 Отдельно проверяется распознавание чужого zombie через procfs. Оба served-релиза
 получают временные суммы и одноразовую подпись только внутри временного каталога;
 `SHA256SUMS`, `SHA256SUMS.minisig` и настоящий ключ репозитория не используются
@@ -1358,15 +1466,24 @@ E2E на настоящем Entware (нужен Docker):
 `signing-key`) — не в файле и не в репозитории. Доставание и подпись:
 
 ```bash
+# ядро — всё, кроме файлов расширений (ext_*), плюс каталог расширений релиза;
+# файлы расширений — в свой набор (по одному на расширение)
 { shasum -a 256 S99naivepanel S99naiveproxy naivepanel.py templates/index.html
-  shasum -a 256 panel/*.py panel/static/app.js panel/static/styles.css; } > SHA256SUMS
+  for f in panel/*.py; do case "${f##*/}" in ext_*) ;; *) shasum -a 256 "$f" ;; esac; done
+  shasum -a 256 panel/static/app.js panel/static/styles.css ext/catalog.json; } > SHA256SUMS
+shasum -a 256 panel/ext_clients.py panel/static/ext_clients.js \
+  panel/static/ext_clients.css > ext/clients/SHA256SUMS
+shasum -a 256 panel/ext_ssh.py panel/static/ext_ssh.js \
+  panel/static/ext_ssh.css > ext/ssh/SHA256SUMS
 # ключ из связки ключей во временный файл (600), подпись, удаление файла
 sec=$(mktemp /tmp/npsec.XXXXXX) && chmod 600 "$sec"
 security find-generic-password -w -s "naivepanel-release" -a "signing-key" \
   | xxd -r -p > "$sec" && printf '\n' >> "$sec"   # связка съедает конечный \n
 python3 tools/release_sign.py sign --secret "$sec" --data SHA256SUMS
+for sums in ext/*/SHA256SUMS; do
+  python3 tools/release_sign.py sign --secret "$sec" --data "$sums"; done
 rm -f "$sec"
-python3 tools/release_sign.py verify-repo   # контрольная проверка
+python3 tools/release_sign.py verify-repo   # контрольная проверка (ядро и расширения)
 ```
 
 Первичная генерация (только если ключ ещё не создан):

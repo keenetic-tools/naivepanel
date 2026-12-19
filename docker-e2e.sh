@@ -59,6 +59,17 @@ cp "$REPO_DIR/templates/index.html" "$WWW/templates/"
 cp "$REPO_DIR"/panel/*.py "$WWW/panel/"
 mkdir -p "$WWW/panel/static"
 cp "$REPO_DIR"/panel/static/app.js "$REPO_DIR"/panel/static/styles.css "$WWW/panel/static/"
+cp "$REPO_DIR"/panel/static/ext_*.* "$WWW/panel/static/"
+# Расширения — отдельные подписанные наборы: ext/<id>/SHA256SUMS (+ подпись
+# ниже, тем же одноразовым ключом). Файлы расширений лежат в пакете, но ядро их
+# не качает: только install.sh --ext.
+cp "$REPO_DIR/ext/catalog.json" "$WWW/ext/catalog.json"
+for ext_dir in "$REPO_DIR"/ext/*/; do
+    [ -d "$ext_dir" ] || continue
+    ext_id=$(basename "$ext_dir")
+    mkdir -p "$WWW/ext/$ext_id"
+    cp "$ext_dir"SHA256SUMS "$WWW/ext/$ext_id/"
+done
 
 # Оба served-релиза подписываются одноразовым ключом: рабочая копия уже может
 # отличаться от последней опубликованной подписи. Файлы репозитория не меняем.
@@ -103,10 +114,29 @@ fi
         digest = hashlib.sha256((root / name).read_bytes()).hexdigest()
         lines.append(f"{digest}  {name}")
     sums.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    # суммы расширений пересчитываются тем же способом; в следующем релизе
+    # скрипт расширения чуть иной — по этой метке E2E проверит, что self-update
+    # обновил расширение вместе с панелью
+    for ext_sums in sorted(root.glob("ext/*/SHA256SUMS")):
+        if root == next_release:
+            js = root / "panel/static/ext_clients.js"
+            js.write_text(js.read_text(encoding="utf-8") + "\n// e2e: next release\n",
+                          encoding="utf-8")
+        lines = []
+        for line in ext_sums.read_text(encoding="utf-8").splitlines():
+            name = line.split(maxsplit=1)[1]
+            digest = hashlib.sha256((root / name).read_bytes()).hexdigest()
+            lines.append(f"{digest}  {name}")
+        ext_sums.write_text("\n".join(lines) + "\n", encoding="utf-8")
 PY
 for release in "$WWW" "$NEXT_WWW"; do
     python3 "$REPO_DIR/tools/release_sign.py" sign --secret "$WORK/release.sec" \
         --data "$release/SHA256SUMS" >/dev/null
+    for ext_sums in "$release"/ext/*/SHA256SUMS; do
+        [ -f "$ext_sums" ] || continue
+        python3 "$REPO_DIR/tools/release_sign.py" sign --secret "$WORK/release.sec" \
+            --data "$ext_sums" >/dev/null
+    done
 done
 
 API="$WORK/www/api/repos/keenetic-tools/naivepanel"
@@ -132,9 +162,22 @@ openssl x509 -req -in "$CERTS/srv.csr" -CA "$CERTS/ca.crt" -CAkey "$CERTS/ca-key
     -CAcreateserial -out "$CERTS/srv.crt" -days 3 -extfile "$CERTS/srv-ext.cnf" 2>/dev/null
 
 cat > "$WORK/server.py" <<'PY'
-import http.server, ssl, os
+import http.server, os, socket, ssl
 os.chdir("/www")
-httpd = http.server.HTTPServer(("127.0.0.1", 443), http.server.SimpleHTTPRequestHandler)
+
+class Handler(http.server.SimpleHTTPRequestHandler):
+    def do_GET(self):
+        # имитация обрыва соединения: установщик должен отличить его от 404
+        if "/ext/neterr/" in self.path:
+            self.close_connection = True
+            self.connection.shutdown(socket.SHUT_RDWR)
+            return
+        super().do_GET()
+
+    def log_message(self, *args):
+        pass
+
+httpd = http.server.HTTPServer(("127.0.0.1", 443), Handler)
 ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 ctx.load_cert_chain("/certs/srv.crt", "/certs/srv-key.pem")
 httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)
@@ -272,6 +315,240 @@ echo "global listeners: OK"
 # сервер: waitress, если установился, иначе Werkzeug — оба допустимы
 echo "server: \$(curl -sI http://127.0.0.1:8089/api/status | tr -d '\r' | sed -n 's/^[Ss]erver: //p')"
 
+echo "==> extensions: the core ships without them; the release catalog lists them"
+# Ядро ставится без расширений: файлов нет, в реестре пусто. Блок «Расширения»
+# в шаблоне скрыт — список рисует app.js по /api/extensions (в браузере).
+[ ! -e /opt/etc/naive/panel/panel/ext_clients.py ] \
+  || { echo "FAIL: extension files were installed with the core"; exit 1; }
+[ ! -e /opt/etc/naive/panel/panel/ext_ssh.py ] \
+  || { echo "FAIL: the ssh extension was installed with the core"; exit 1; }
+[ -f /opt/etc/naive/panel/ext-catalog.json ] \
+  || { echo "FAIL: ext-catalog.json is not installed with the core"; exit 1; }
+ext_wait() {  # \$1=ожидалось «id:state,…» из installed (пусто — расширений нет), \$2=текст отказа
+  ext_w=0
+  for i in \$(seq 1 30); do
+    if curl -fsS --connect-timeout 2 --max-time 3 http://127.0.0.1:8089/api/extensions \
+        >/tmp/ext-list.json 2>/dev/null \
+       && [ "\$(python3 -c 'import json; d = json.load(open("/tmp/ext-list.json", encoding="utf-8")); print(",".join(e["id"] + ":" + e["state"] for e in d["installed"]))')" = "\$1" ]; then
+      ext_w=1
+      break
+    fi
+    sleep 1
+  done
+  [ "\$ext_w" = "1" ] || { echo "FAIL: \$2"; cat /tmp/ext-list.json 2>/dev/null; echo; tail -n 40 /opt/var/log/naivepanel.log; exit 1; }
+}
+ext_wait "" "extensions are listed before any install"
+python3 - <<'PY'
+import json
+d = json.load(open("/tmp/ext-list.json", encoding="utf-8"))
+assert d["installed"] == [] and d["operation"] is None, d
+assert d["catalog_error"] is None, d
+# каталог этого релиза: оба расширения — с названием и описанием для карточки
+assert [e["id"] for e in d["available"]] == ["clients", "ssh"], d
+assert all(e["title"] and e["summary"] for e in d["available"]), d
+PY
+echo "extensions before install: \$(cat /tmp/ext-list.json)"
+curl -s http://127.0.0.1:8089/ | grep -q '<div id="extBlock" hidden>' \
+  || { echo "FAIL: «Расширения» block is not hidden by the template"; exit 1; }
+# несуществующее расширение — отказ до подмены каких-либо файлов
+if curl -fsSL https://raw.githubusercontent.com/keenetic-tools/naivepanel/$REF/install.sh \
+     | sh -s -- --yes --skip-naive --ext nosuch >/tmp/ext-missing.log 2>&1; then
+  echo "FAIL: unknown extension accepted"; cat /tmp/ext-missing.log; exit 1
+fi
+grep -q "extension 'nosuch' not found" /tmp/ext-missing.log \
+  && echo "unknown extension refused: OK" \
+  || { echo "FAIL: unexpected failure for unknown extension"; cat /tmp/ext-missing.log; exit 1; }
+curl -fsSL https://raw.githubusercontent.com/keenetic-tools/naivepanel/$REF/install.sh \
+  | sh -s -- --yes --skip-naive --ext clients >/tmp/ext-install.log 2>&1 \
+  || { echo "FAIL: install.sh --ext clients"; cat /tmp/ext-install.log; exit 1; }
+grep -q '^==> ext clients: signature verified' /tmp/ext-install.log \
+  && grep -q '^==> ext clients: installed' /tmp/ext-install.log \
+  || { echo "FAIL: no extension lines in the installer log"; cat /tmp/ext-install.log; exit 1; }
+for f in panel/ext_clients.py panel/static/ext_clients.js panel/static/ext_clients.css; do
+  [ -f "/opt/etc/naive/panel/\$f" ] || { echo "FAIL: \$f not installed"; exit 1; }
+done
+ext_wait "clients:ok" "panel did not come back after --ext"
+python3 - <<'PY'
+import json
+d = json.load(open("/tmp/ext-list.json", encoding="utf-8"))
+assert d["installed"] == [{"id": "clients", "title": "Устройства и XKeen", "version": "1.0.0",
+                           "state": "ok", "error": None}], d
+assert [e["id"] for e in d["available"]] == ["ssh"], d    # поставленное больше не предлагается
+PY
+echo "extensions after --ext clients: \$(cat /tmp/ext-list.json)"
+page=\$(curl -s http://127.0.0.1:8089/)
+echo "\$page" | grep -q 'src="/static/ext_clients.js?v=' \
+  || { echo "FAIL: page does not load the extension script"; exit 1; }
+echo "\$page" | grep -q 'href="/static/ext_clients.css?v=' \
+  || { echo "FAIL: page does not load the extension styles"; exit 1; }
+# XKeen в контейнере нет — расширение честно говорит, что переключать нечего
+curl -s http://127.0.0.1:8089/api/ext/clients > /tmp/ext-clients.json
+python3 -c 'import json; d = json.load(open("/tmp/ext-clients.json")); assert d == {"available": False, "state": "off", "error": None, "policy": None, "core": {"running": False}, "counts": {"total": 0, "online": 0, "in_xkeen": 0}, "devices": []}, d'
+# роуты расширения — под теми же CSRF, что и ядро
+code=\$(curl -s -o /dev/null -w '%{http_code}' -X PUT -H 'Content-Type: application/json' \
+  -d '{"enabled": true}' http://127.0.0.1:8089/api/ext/clients/aa:bb:cc:dd:ee:ff)
+[ "\$code" = "403" ] || { echo "FAIL: extension route answered \$code without CSRF (expect 403)"; exit 1; }
+code=\$(curl -s -o /dev/null -w '%{http_code}' \$H -X PUT -H 'Content-Type: application/json' \
+  -d '{"enabled": true}' http://127.0.0.1:8089/api/ext/clients/aa:bb:cc:dd:ee:ff)
+[ "\$code" = "409" ] || { echo "FAIL: extension route answered \$code (expect 409: xkeen not installed)"; exit 1; }
+echo "extensions installed from a signed set, wired into the page: OK"
+
+echo "==> extensions: --remove-ext clients"
+# один id в --ext и --remove-ext — противоречивая команда: отказ до подмены файлов
+if curl -fsSL https://raw.githubusercontent.com/keenetic-tools/naivepanel/$REF/install.sh \
+     | sh -s -- --yes --skip-naive --ext clients --remove-ext clients >/tmp/ext-both.log 2>&1; then
+  echo "FAIL: the same id accepted in --ext and --remove-ext"; cat /tmp/ext-both.log; exit 1
+fi
+grep -q "is in both --ext and --remove-ext" /tmp/ext-both.log \
+  && echo "contradictory --ext/--remove-ext refused: OK" \
+  || { echo "FAIL: unexpected failure for contradictory flags"; cat /tmp/ext-both.log; exit 1; }
+[ -f /opt/etc/naive/panel/panel/ext_clients.py ] \
+  || { echo "FAIL: the refused command removed the installed extension"; exit 1; }
+curl -fsSL https://raw.githubusercontent.com/keenetic-tools/naivepanel/$REF/install.sh \
+  | sh -s -- --yes --skip-naive --remove-ext clients >/tmp/ext-remove.log 2>&1 \
+  || { echo "FAIL: install.sh --remove-ext clients"; cat /tmp/ext-remove.log; exit 1; }
+grep -q '^==> ext clients: removed' /tmp/ext-remove.log \
+  || { echo "FAIL: no removal line in the installer log"; cat /tmp/ext-remove.log; exit 1; }
+for f in panel/ext_clients.py panel/static/ext_clients.js panel/static/ext_clients.css; do
+  [ ! -e "/opt/etc/naive/panel/\$f" ] || { echo "FAIL: \$f survived --remove-ext"; exit 1; }
+done
+[ -f /opt/etc/naive/panel/panel/extensions.py ] \
+  || { echo "FAIL: a core file is lost after --remove-ext"; exit 1; }
+ext_wait "" "panel did not come back without the extension"
+curl -s http://127.0.0.1:8089/ | grep -q '<div id="extBlock" hidden>' \
+  || { echo "FAIL: «Расширения» block is shown with no extensions left"; exit 1; }
+code=\$(curl -s -o /dev/null -w '%{http_code}' \$H http://127.0.0.1:8089/api/ext/clients)
+[ "\$code" = "404" ] || { echo "FAIL: removed extension still answers (HTTP \$code, expect 404)"; exit 1; }
+echo "extension removed, core intact, its routes gone: OK"
+# и обратно: дальнейшие сценарии (апгрейд, self-update) ждут расширение установленным
+curl -fsSL https://raw.githubusercontent.com/keenetic-tools/naivepanel/$REF/install.sh \
+  | sh -s -- --yes --skip-naive --ext clients >/tmp/ext-reinstall.log 2>&1 \
+  || { echo "FAIL: install.sh --ext clients (reinstall)"; cat /tmp/ext-reinstall.log; exit 1; }
+ext_wait "clients:ok" "extension did not come back after the reinstall"
+echo "extension reinstalled: OK"
+
+echo "==> extensions: a network error is not a missing extension"
+# Сервер обрывает соединение на пути расширения neterr: это не 404. Установщик
+# обязан отказаться до подмены файлов и назвать настоящую причину — иначе
+# self-update обновил бы ядро, оставил бы расширение старым, а в логе было бы
+# «расширения нет в релизе».
+if curl -fsSL https://raw.githubusercontent.com/keenetic-tools/naivepanel/$REF/install.sh \
+     | sh -s -- --yes --skip-naive --from-update --ext neterr >/tmp/ext-neterr.log 2>&1; then
+  echo "FAIL: a network error while fetching an extension set was accepted"; cat /tmp/ext-neterr.log; exit 1
+fi
+if grep -q "cannot download ext/neterr/SHA256SUMS" /tmp/ext-neterr.log \
+   && ! grep -q "not found in" /tmp/ext-neterr.log; then
+  echo "network error is not mistaken for a missing extension: OK"
+else
+  echo "FAIL: unexpected outcome for a network error"; cat /tmp/ext-neterr.log; exit 1
+fi
+grep "cannot download ext/neterr/SHA256SUMS" /tmp/ext-neterr.log | head -n 1
+[ -f /opt/etc/naive/panel/panel/ext_clients.py ] \
+  || { echo "FAIL: the refused command touched the installed extension"; exit 1; }
+ext_wait "clients:ok" "panel did not answer after the refused installer run"
+echo "installed files untouched after the network error: OK"
+
+echo "==> extensions: install and remove from the panel UI"
+# То же, что кнопка «Установить» в «Системе»: панель скачивает установщик своего
+# тега и запускает его с --ext (значения — через окружение: busybox Keenetic не
+# передаёт позиционные аргументы после sh -c). Установщик перезапускает панель;
+# операцию закрывает уже перезапущенный процесс — по файлам на диске.
+code=\$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8089/api/extensions/ssh/install)
+[ "\$code" = "403" ] || { echo "FAIL: UI install answered \$code without CSRF (expect 403)"; exit 1; }
+code=\$(curl -s -o /dev/null -w '%{http_code}' \$H -X POST http://127.0.0.1:8089/api/extensions/nosuch/install)
+[ "\$code" = "404" ] || { echo "FAIL: an extension outside the catalog answered \$code (expect 404)"; exit 1; }
+code=\$(curl -s -o /dev/null -w '%{http_code}' \$H -X POST http://127.0.0.1:8089/api/extensions/clients/install)
+[ "\$code" = "409" ] || { echo "FAIL: an installed extension answered \$code (expect 409)"; exit 1; }
+code=\$(curl -s -o /tmp/ext-ui.json -w '%{http_code}' \$H -X POST http://127.0.0.1:8089/api/extensions/ssh/install)
+[ "\$code" = "202" ] || { echo "FAIL: UI install answered \$code (expect 202): \$(cat /tmp/ext-ui.json)"; exit 1; }
+python3 - <<'PY'
+import json
+d = json.load(open("/tmp/ext-ui.json", encoding="utf-8"))
+assert d["started"] is True and (d["op"], d["id"]) == ("install", "ssh"), d
+assert d["target"] == "$REF" and d["pid"] > 0, d
+PY
+ext_wait "clients:ok,ssh:ok" "panel did not come back after the UI install"
+python3 - <<'PY'
+import json
+d = json.load(open("/tmp/ext-list.json", encoding="utf-8"))
+by_id = {e["id"]: e for e in d["installed"]}
+assert by_id["ssh"] == {"id": "ssh", "title": "SSH роутера", "version": "1.0.0",
+                        "state": "ok", "error": None}, d
+# операцию закрыл уже перезапущенный процесс панели — по файлам на диске
+assert d["operation"]["phase"] == "done", d
+assert (d["operation"]["op"], d["operation"]["id"]) == ("install", "ssh"), d
+assert d["available"] == [], d
+events = [json.loads(l) for l in open("/opt/etc/naive/panel/audit.jsonl", encoding="utf-8") if l.strip()]
+assert [e for e in events if e["event"] == "extension.install" and e["id"] == "ssh"], events[-5:]
+PY
+for f in panel/ext_ssh.py panel/static/ext_ssh.js panel/static/ext_ssh.css; do
+  [ -f "/opt/etc/naive/panel/\$f" ] || { echo "FAIL: \$f not installed from the UI"; exit 1; }
+done
+grep -q "== ext install ssh @ $REF, spawn" /opt/var/log/naivepanel-update.log \
+  || { echo "FAIL: no UI-install line in the installer log"; exit 1; }
+grep -q '^==> ext ssh: signature verified' /opt/var/log/naivepanel-update.log \
+  && grep -q '^==> ext ssh: installed' /opt/var/log/naivepanel-update.log \
+  && grep -q 'installer exit code: 0' /opt/var/log/naivepanel-update.log \
+  || { echo "FAIL: UI-install installer log"; tail -n 30 /opt/var/log/naivepanel-update.log; exit 1; }
+echo "extension installed from the UI: \$(cat /tmp/ext-list.json)"
+# SSH-сервера в контейнере нет: расширение честно говорит, что init-скрипта нет
+curl -s http://127.0.0.1:8089/api/ext/ssh > /tmp/ext-ssh.json
+python3 -c 'import json; d = json.load(open("/tmp/ext-ssh.json")); assert d == {"available": False, "init_script": None}, d'
+code=\$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8089/api/ext/ssh/restart)
+[ "\$code" = "403" ] || { echo "FAIL: ssh restart answered \$code without CSRF (expect 403)"; exit 1; }
+code=\$(curl -s -o /dev/null -w '%{http_code}' \$H -X POST http://127.0.0.1:8089/api/ext/ssh/restart)
+[ "\$code" = "503" ] || { echo "FAIL: ssh restart answered \$code (expect 503: no init script)"; exit 1; }
+page=\$(curl -s http://127.0.0.1:8089/)
+echo "\$page" | grep -q 'src="/static/ext_ssh.js?v=' \
+  || { echo "FAIL: page does not load the ssh extension script"; exit 1; }
+echo "\$page" | grep -q 'href="/static/ext_ssh.css?v=' \
+  || { echo "FAIL: page does not load the ssh extension styles"; exit 1; }
+# явный путь из panel.conf (ключ читает расширение): стаб вместо init-скрипта
+printf '#!/bin/sh\necho "\$1" >> /tmp/ssh-init-calls\n' > /tmp/ssh-init-stub
+chmod 755 /tmp/ssh-init-stub
+printf '\nNAIVEPANEL_SSH_INIT="/tmp/ssh-init-stub"\n' >> /opt/etc/naive/panel/panel.conf
+/opt/etc/init.d/S99naivepanel restart >/tmp/ext-ssh-restart.log 2>&1
+ext_wait "clients:ok,ssh:ok" "panel did not come back after its restart"
+curl -s http://127.0.0.1:8089/api/ext/ssh > /tmp/ext-ssh.json
+python3 -c 'import json; d = json.load(open("/tmp/ext-ssh.json")); assert d == {"available": True, "init_script": "/tmp/ssh-init-stub"}, d'
+code=\$(curl -s -o /tmp/ext-ssh.json -w '%{http_code}' \$H -X POST http://127.0.0.1:8089/api/ext/ssh/restart)
+[ "\$code" = "200" ] || { echo "FAIL: ssh restart answered \$code (expect 200)"; cat /tmp/ext-ssh.json; exit 1; }
+python3 -c 'import json; d = json.load(open("/tmp/ext-ssh.json")); assert d == {"rc": 0, "stdout": "", "stderr": "", "init_script": "/tmp/ssh-init-stub"}, d'
+[ "\$(cat /tmp/ssh-init-calls)" = "restart" ] \
+  || { echo "FAIL: init script got: \$(cat /tmp/ssh-init-calls)"; exit 1; }
+echo "ssh extension answers and restarts the configured init script: OK"
+# удаление — тоже из UI: та же цепочка с --remove-ext
+code=\$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8089/api/extensions/ssh/remove)
+[ "\$code" = "403" ] || { echo "FAIL: UI removal answered \$code without CSRF (expect 403)"; exit 1; }
+code=\$(curl -s -o /dev/null -w '%{http_code}' \$H -X POST http://127.0.0.1:8089/api/extensions/nosuch/remove)
+[ "\$code" = "404" ] || { echo "FAIL: a missing extension answered \$code (expect 404)"; exit 1; }
+code=\$(curl -s -o /tmp/ext-ui.json -w '%{http_code}' \$H -X POST http://127.0.0.1:8089/api/extensions/ssh/remove)
+[ "\$code" = "202" ] || { echo "FAIL: UI removal answered \$code (expect 202): \$(cat /tmp/ext-ui.json)"; exit 1; }
+ext_wait "clients:ok" "panel did not come back after the UI removal"
+python3 - <<'PY'
+import json
+d = json.load(open("/tmp/ext-list.json", encoding="utf-8"))
+assert [e["id"] for e in d["installed"]] == ["clients"], d
+assert [e["id"] for e in d["available"]] == ["ssh"], d
+assert d["operation"]["phase"] == "done", d
+assert (d["operation"]["op"], d["operation"]["id"]) == ("remove", "ssh"), d
+events = [json.loads(l) for l in open("/opt/etc/naive/panel/audit.jsonl", encoding="utf-8") if l.strip()]
+assert [e for e in events if e["event"] == "extension.remove" and e["id"] == "ssh"], events[-5:]
+PY
+for f in panel/ext_ssh.py panel/static/ext_ssh.js panel/static/ext_ssh.css; do
+  [ ! -e "/opt/etc/naive/panel/\$f" ] || { echo "FAIL: \$f survived the UI removal"; exit 1; }
+done
+grep -q '^==> ext ssh: removed' /opt/var/log/naivepanel-update.log \
+  || { echo "FAIL: no removal line in the installer log"; tail -n 30 /opt/var/log/naivepanel-update.log; exit 1; }
+code=\$(curl -s -o /dev/null -w '%{http_code}' \$H http://127.0.0.1:8089/api/ext/ssh)
+[ "\$code" = "404" ] || { echo "FAIL: removed extension still answers (HTTP \$code, expect 404)"; exit 1; }
+if curl -s http://127.0.0.1:8089/ | grep -q 'ext_ssh'; then
+  echo "FAIL: page still loads the extension removed from the UI"; exit 1
+fi
+# ключ расширения больше никем не читается — убираем за собой
+sed -i '/^NAIVEPANEL_SSH_INIT=/d' /opt/etc/naive/panel/panel.conf
+echo "extensions: install and remove from the UI: OK"
+
 echo "==> SEC-04/05: panel.conf mode + stale-pid safety"
 # /usr/bin/stat — именно GNU-стат Debian: /opt/bin/stat ссылается на busybox
 # (фид 1.38), чей stat-апплет не умеет -c
@@ -404,6 +681,11 @@ case "\$code" in
   *) echo "FAIL: panel did not start on migrated bind (HTTP \${code:-none})"
      cat /opt/var/log/naivepanel.log; exit 1 ;;
 esac
+# установка панели без --ext расширения не трогает: файлы пережили апгрейд
+[ -f /opt/etc/naive/panel/panel/ext_clients.py ] \
+  && [ -f /opt/etc/naive/panel/panel/static/ext_clients.js ] \
+  && echo "extension survived a plain upgrade: OK" \
+  || { echo "FAIL: plain upgrade wiped the extension"; exit 1; }
 # а без пароля тот же флаг обязан валить установку (fail-closed)
 rm -f /opt/etc/naive/panel/admin.pass
 if curl -fsSL https://raw.githubusercontent.com/keenetic-tools/naivepanel/$REF/install.sh \
@@ -525,6 +807,15 @@ PY
 grep -q 'release signature verified' /opt/var/log/naivepanel-update.log \
   || { echo "FAIL: retry did not verify the release signature"; exit 1; }
 echo "self-update: signed retry succeeded (v0.41.1, state done)"
+# self-update передал установщику список расширений (install.sh --ext clients):
+# расширение обновилось тем же тегом — в его скрипте метка следующего релиза
+grep -q '==> ext clients: installed' /opt/var/log/naivepanel-update.log \
+  || { echo "FAIL: self-update did not hand the extension to the installer"; exit 1; }
+grep -q 'e2e: next release' /opt/etc/naive/panel/panel/static/ext_clients.js \
+  || { echo "FAIL: extension files were not updated by self-update"; exit 1; }
+curl -fsS "\$PANEL_URL/api/extensions" > /tmp/ext-after-update.json
+python3 -c 'import json; e = json.load(open("/tmp/ext-after-update.json")); assert [x["id"] for x in e["installed"]] == ["clients"] and e["installed"][0]["state"] == "ok" and [x["id"] for x in e["available"]] == ["ssh"], e'
+echo "self-update carried the extension: OK"
 
 echo "==> runtime gate: python deps broken under a running panel"
 # Имитируем то, что делает opkg upgrade со сменившимся minor Python: pip-пакеты

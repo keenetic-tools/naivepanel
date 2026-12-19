@@ -26,7 +26,7 @@ from flask import (Flask, Response, abort, g, jsonify, make_response,
 from werkzeug.exceptions import HTTPException
 
 from panel import config as cfg
-from panel import keenetic as kn
+from panel import extensions as ext
 from panel import listeners as lst
 from panel import monitor as mon
 from panel import presets as pres
@@ -49,8 +49,15 @@ app = Flask("naivepanel",
 # Конфиги крошечные — гигантский PUT иначе ронял бы память роутера
 app.config["MAX_CONTENT_LENGTH"] = 256 * 1024
 
-# Опечатки в panel.conf не должны молча теряться (NIVEPANEL_BIND и т.п.)
-for _k in sorted(set(cfg._CONF_SKIPPED)):
+# --- Расширения --------------------------------------------------------------
+# Здесь ядро заканчивается: всё, что меняет роутер или другое ПО, — расширения
+# panel/ext_<id>.py (docs/EXTENSIONS.md). Загружаются до первого запроса;
+# сломанное расширение остаётся в списке с state=error и не мешает панели.
+_EXTENSIONS = ext.load_all(app)
+
+# Опечатки в panel.conf не должны молча теряться (NIVEPANEL_BIND и т.п.).
+# Ключи, объявленные расширениями (EXT['conf']), — не опечатки.
+for _k in sorted(set(cfg._CONF_SKIPPED) - ext.claimed_conf()):
     app.logger.warning("panel.conf: ignoring unknown key %r", _k)
 
 
@@ -87,7 +94,7 @@ app.before_request(sec._require_auth)
 
 @app.after_request
 def _static_cache_headers(resp: Response) -> Response:
-    """Статика не меняется внутри версии — кэш на год, бusting через ?v=."""
+    """Статика не меняется внутри версии — кэш на год, сброс кэша через ?v=."""
     if request.path.startswith("/static/"):
         if resp.status_code == 200:
             resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
@@ -107,7 +114,7 @@ def index() -> Response:
     # no-cache: браузер обязан ревалидировать HTML — после self-restart
     # (location.reload) Safari/др. не должны отдать эвристически закэшированную
     # старую версию панели.
-    resp = make_response(render_template("index.html"))
+    resp = make_response(render_template("index.html", extensions=ext.ui_list()))
     resp.headers["Cache-Control"] = "no-cache"
     return resp
 
@@ -115,6 +122,21 @@ def index() -> Response:
 @app.route("/api/status")
 def api_status():
     return jsonify(mon._status())
+
+
+@app.route("/api/extensions")
+def api_extensions():
+    """Реестр расширений для блока «Расширения» в «Системе».
+
+    `installed` — то, что загрузчик нашёл в panel/ext_<id>.py: state=ok только
+    у тех, чьи роуты подключены и чей скрипт ядро отдал странице; остальные — с
+    причиной, чтобы неисправность была видна, а не молчала. `available` —
+    расширения из каталога этого релиза, которых ещё нет; `operation` —
+    установка или удаление из UI, если они идут или только что кончились.
+    """
+    resp = jsonify(ext.overview())
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
 
 
 @app.route("/proxy.pac")
@@ -623,41 +645,6 @@ def api_listeners_put():
     return jsonify(result)
 
 
-# --- Клиенты роутера: политика XKeen для устройств (panel/keenetic.py) ---------
-
-@app.route("/api/clients")
-def api_clients_get():
-    """Устройства роутера и их политика XKeen. RCI-ошибки не 5xx, а state=error:
-    раздел необязательный — «Обзор» не должен падать из-за XKeen."""
-    resp = jsonify(kn.api_snapshot())
-    resp.headers["Cache-Control"] = "no-store"
-    return resp
-
-
-@app.route("/api/clients/<mac>", methods=["PUT"])
-def api_clients_put(mac: str):
-    """Включить/выключить политику XKeen для устройства: {enabled: true|false}."""
-    data = request.get_json(silent=True)
-    enabled = data.get("enabled") if isinstance(data, dict) else None
-    if not isinstance(enabled, bool):
-        abort(400, description="enabled must be true or false")
-    try:
-        result = kn.set_policy(mac, enabled)
-    except KeyError:
-        abort(404, description="device not found")
-    except ValueError as exc:
-        abort(409 if str(exc) == "device is not registered" else 400,
-              description=str(exc))
-    except LookupError as exc:
-        abort(409, description=str(exc))
-    except kn.RciError as exc:
-        abort(409 if exc.kind == "auth" else 502, description=str(exc))
-    sec._audit("clients.policy", mac=mac.strip().lower(), enabled=result["enabled"])
-    resp = jsonify(result)
-    resp.headers["Cache-Control"] = "no-store"
-    return resp
-
-
 @app.route("/api/presets/ping", methods=["POST"])
 def api_presets_ping():
     if not mon._EXPENSIVE_SEM.acquire(blocking=False):
@@ -724,19 +711,6 @@ def api_service(action: str):
     with mon._SERVICE_LOCK:
         result = svc._service(action)
     sec._audit(f"service.{action}", rc=result.get("rc"))
-    return jsonify(result)
-
-
-@app.route("/api/ssh/restart", methods=["POST"])
-def api_ssh_restart():
-    """Перезапуск SSH-сервера роутера (dropbear из Entware по умолчанию).
-
-    Только restart: stop из браузера оставил бы роутер без удалённого доступа,
-    а start при загрузке делает init-скрипт. Результат — как у /api/service:
-    `{rc, stdout, stderr, init_script}`, сбой init виден по `rc != 0`.
-    """
-    result = svc._ssh_restart()
-    sec._audit("ssh.restart", rc=result.get("rc"))
     return jsonify(result)
 
 
@@ -1024,16 +998,13 @@ def _spawn_panel_installer(tag: str, repair: bool = False) -> dict[str, Any]:
     конкурентный запрос, который после re-check под локом получит честный 409.
     """
     kind = "repair" if repair else "self-update"
-    try:
-        installer = mon._http_get(f"{cfg.UPDATE_RAW_BASE}/{cfg.UPDATE_REPO}/{tag}/install.sh",
-                                  timeout=30.0)
-    except RuntimeError as exc:
-        abort(502, description=f"cannot download install.sh@{tag}: {exc}")
+    installer = _download_installer(tag)
     with upd._UPDATE_LAUNCH_LOCK:
         state = upd._update_state()
         if state.get("phase") == "running" and not state.get("stale"):
             abort(409, description=f"update to {state.get('target')} already in "
                                    f"progress — installer log: {cfg.UPDATE_LOG}")
+        _abort_if_ext_operation_running()
         try:
             cfg.PANEL_DIR.mkdir(parents=True, exist_ok=True)
             # бэкап заменяемых файлов — для отката из UI после неудачного апдейта.
@@ -1066,12 +1037,16 @@ def _spawn_panel_installer(tag: str, repair: bool = False) -> dict[str, Any]:
         # python/deps одним форком СВЕЖЕГО интерпретатора — работающая панель
         # не доказывает, что рестарт её поднимет (opkg upgrade мог сменить
         # Python); не поднимет — он умирает до подмены файлов.
+        # NP_EXT — установленные расширения через запятую: они выходят тем же
+        # тегом, что и панель, и обновляются вместе с ней (install.sh --ext).
         env = {**os.environ,
-               "NP_STAGE": str(stage), "NP_TAG": tag, "NP_LOG": str(cfg.UPDATE_LOG)}
+               "NP_STAGE": str(stage), "NP_TAG": tag, "NP_LOG": str(cfg.UPDATE_LOG),
+               "NP_EXT": ",".join(ext.installed_ids())}
         try:
             proc = subprocess.Popen(  # nosec B603
                 ["/bin/sh", "-c",
                  '/bin/sh "$NP_STAGE" --yes --from-update --ref "$NP_TAG" '
+                 '--ext "${NP_EXT:-}" '
                  '>>"$NP_LOG" 2>&1; '
                  'rc=$?; echo "installer exit code: $rc" >>"$NP_LOG"; exit "$rc"'],
                 env=env,
@@ -1097,6 +1072,124 @@ def _spawn_panel_installer(tag: str, repair: bool = False) -> dict[str, Any]:
     return {"started": True, "attempt_started": started,
             "target": tag, "current": cfg.APP_VERSION,
             "pid": proc.pid, "log": str(cfg.UPDATE_LOG)}
+
+
+def _abort_if_ext_operation_running() -> None:
+    """Операция с расширением идёт — второй установщик/откат не запускаем.
+
+    Вызывается под upd._UPDATE_LAUNCH_LOCK: гейт симметричен — ext-операция
+    проверяет update state, а update/repair/rollback — ext-op.state.
+    """
+    running = ext.op_state()
+    if running.get("phase") == "running" and not running.get("stale"):
+        abort(409, description="extension operation already in progress "
+                               f"({running.get('op')} {running.get('id')})")
+
+
+def _download_installer(tag: str) -> str:
+    """install.sh нужного тега — до лока: сеть не должна держать лок."""
+    try:
+        return mon._http_get(f"{cfg.UPDATE_RAW_BASE}/{cfg.UPDATE_REPO}/{tag}/install.sh",
+                             timeout=30.0)
+    except RuntimeError as exc:
+        abort(502, description=f"cannot download install.sh@{tag}: {exc}")
+
+
+def _spawn_ext_installer(op: str, ext_id: str) -> dict[str, Any]:
+    """Отсоединённо запустить установщик текущего релиза ради одного расширения.
+
+    Установка — `install.sh --yes --from-update --ref <свой тег> --ext <id>`,
+    удаление — `--remove-ext <id>`. Установщик тот же, что и для обновления
+    панели: скачивает набор расширения, сверяет его подпись тем же ключом и в
+    конце сам делает `S99naivepanel restart` — процесс панели умирает посреди
+    операции, поэтому ребёнок живёт в новой сессии (как /api/update/apply), а
+    результат закрывает уже перезапущенная панель (extensions.op_state). Оба
+    флага и id идут через окружение: busybox Keenetic не передаёт позиционные
+    аргументы после `sh -c`. До подмены файлов установщик проверяет зависимости
+    свежим интерпретатором и не перезапускает панель в сломанный рантайм.
+    """
+    tag = f"v{cfg.APP_VERSION}"
+    installer = _download_installer(tag)
+    with upd._UPDATE_LAUNCH_LOCK:
+        update = upd._update_state()
+        if update.get("phase") == "running" and not update.get("stale"):
+            abort(409, description=f"update to {update.get('target')} already in "
+                                   f"progress — installer log: {cfg.UPDATE_LOG}")
+        _abort_if_ext_operation_running()
+        try:
+            cfg.PANEL_DIR.mkdir(parents=True, exist_ok=True)
+            stage = cfg.PANEL_DIR / ".update-install.sh"
+            stage.write_text(installer, encoding="utf-8")
+            os.chmod(stage, 0o700)
+            cfg.UPDATE_LOG.parent.mkdir(parents=True, exist_ok=True)
+            cfg.UPDATE_LOG.write_text(
+                f"== ext {op} {ext_id} @ {tag}, spawn {time.strftime('%Y-%m-%d %H:%M:%S')}\n",
+                encoding="utf-8")
+        except OSError as exc:
+            abort(500, description=f"cannot prepare installer: {exc}")
+        env = {**os.environ, "NP_STAGE": str(stage), "NP_TAG": tag,
+               "NP_LOG": str(cfg.UPDATE_LOG), "NP_EXT_ID": ext_id,
+               "NP_EXT_FLAG": "--ext" if op == "install" else "--remove-ext"}
+        try:
+            proc = subprocess.Popen(  # nosec B603
+                ["/bin/sh", "-c",
+                 '/bin/sh "$NP_STAGE" --yes --from-update --ref "$NP_TAG" '
+                 '"$NP_EXT_FLAG" "$NP_EXT_ID" '
+                 '>>"$NP_LOG" 2>&1; '
+                 'rc=$?; echo "installer exit code: $rc" >>"$NP_LOG"; exit "$rc"'],
+                env=env,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except OSError as exc:
+            ext.op_write({"phase": "failed", "op": op, "id": ext_id, "target": tag,
+                          "finished": time.time(),
+                          "error": f"cannot spawn installer: {exc}"})
+            abort(500, description=f"cannot spawn installer: {exc}")
+        started = time.time()
+        ext.op_write({"phase": "running", "op": op, "id": ext_id, "target": tag,
+                      "started": started, "pid": proc.pid,
+                      "panel_pid": os.getpid(), "boot_id": upd._boot_id()})
+        ext.op_waiter(proc, started)
+    return {"started": True, "op": op, "id": ext_id, "target": tag,
+            "started_at": started, "pid": proc.pid, "log": str(cfg.UPDATE_LOG)}
+
+
+@app.route("/api/extensions/<ext_id>/install", methods=["POST"])
+def api_extensions_install(ext_id: str):
+    """Поставить расширение из каталога этого релиза — установщиком, как self-update.
+
+    Ставится только то, что описано в подписанном каталоге релиза; сам набор
+    расширения установщик проверяет подписью тем же ключом, что и ядро.
+    Установщик исполняется от root — тот же гейт, что у обновления панели.
+    """
+    sec._require_local_or_auth()
+    if ext.catalog_entry(ext_id) is None:
+        abort(404, description="extension is not in the catalog of this release")
+    if ext_id in ext.installed_ids():
+        abort(409, description="extension is already installed")
+    if not cfg._TAG_RE.match(f"v{cfg.APP_VERSION}"):
+        abort(409, description="extension install or remove needs a released vX.Y.Z build")
+    d = _spawn_ext_installer("install", ext_id)
+    app.logger.warning("extension install %s@%s triggered by %s", ext_id, d["target"],
+                       request.remote_addr)
+    sec._audit("extension.install", id=ext_id)
+    return jsonify(d), 202
+
+
+@app.route("/api/extensions/<ext_id>/remove", methods=["POST"])
+def api_extensions_remove(ext_id: str):
+    """Удалить расширение его установщиком — файлы снимает, панель перезапускает."""
+    sec._require_local_or_auth()
+    if ext_id not in ext.installed_ids():
+        abort(404, description="extension is not installed")
+    if not cfg._TAG_RE.match(f"v{cfg.APP_VERSION}"):
+        abort(409, description="extension install or remove needs a released vX.Y.Z build")
+    d = _spawn_ext_installer("remove", ext_id)
+    app.logger.warning("extension remove %s@%s triggered by %s", ext_id, d["target"],
+                       request.remote_addr)
+    sec._audit("extension.remove", id=ext_id)
+    return jsonify(d), 202
 
 
 @app.route("/api/update/apply", methods=["POST"])
@@ -1363,6 +1456,7 @@ def api_rollback_post():
         if state.get("phase") == "running" and not state.get("stale"):
             abort(409, description=f"update to {state.get('target')} already in "
                                    f"progress — installer log: {cfg.UPDATE_LOG}")
+        _abort_if_ext_operation_running()
         if not cfg.PANEL_INIT.exists():
             abort(503, description=f"{cfg.PANEL_INIT} not found")
         try:
@@ -1522,6 +1616,7 @@ __all__ = [
     "api_configs_update",
     "api_e2e",
     "api_e2e_history",
+    "api_extensions", "api_extensions_install", "api_extensions_remove",
     "api_failover_delete",
     "api_failover_get",
     "api_failover_put",
@@ -1546,7 +1641,6 @@ __all__ = [
     "api_rollback_get",
     "api_rollback_post",
     "api_service",
-    "api_ssh_restart",
     "api_status",
     "api_update_apply",
     "api_update_check",

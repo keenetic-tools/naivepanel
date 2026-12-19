@@ -31,13 +31,15 @@ PANEL_CONF = Path(os.environ.get("NAIVEPANEL_CONF", "/opt/etc/naive/panel/panel.
 
 # Ключи, которые panel.conf имеет право задавать. Остальное игнорируем:
 # файл разбирается до создания Flask-приложения, и опечатка не должна
-# притащить в окружение произвольную переменную.
+# притащить в окружение произвольную переменную. Исключение — ключи
+# расширений (EXT['conf'] в panel/ext_<id>.py): ядро не знает их смысла,
+# поэтому держит наготове в _CONF_RAW и не считает опечатками.
 CONF_KEYS = frozenset({
     "NAIVEPANEL_BIND", "NAIVEPANEL_HOSTS", "NAIVEPANEL_PASS",
     "NAIVEPROXY_DIR", "NAIVEPROXY_INIT", "NAIVEPROXY_LOG", "NAIVEPROXY_PID",
     "NAIVEPROXY_BIN", "NAIVEPROXY_SRC_REPO", "NAIVEPROXY_SRC_API",
     "NAIVEPROXY_UPDATE_LOG",
-    "NAIVEPANEL_INIT", "NAIVEPANEL_THREADS", "NAIVEPANEL_SSH_INIT",
+    "NAIVEPANEL_INIT", "NAIVEPANEL_THREADS",
     "NAIVEPANEL_LOG", "NAIVEPANEL_LOG_MAX", "NAIVEPANEL_LOG_KEEP",
     "NAIVEPANEL_SELFHEAL",
     "NAIVEPANEL_WATCHDOG", "NAIVEPANEL_WATCHDOG_INTERVAL",
@@ -48,16 +50,19 @@ CONF_KEYS = frozenset({
     "NAIVEPANEL_E2E_HISTORY", "NAIVEPANEL_E2E_KEEP",
     "NAIVEPANEL_UPTIME_HISTORY",
     "NAIVEPANEL_TG_TOKEN", "NAIVEPANEL_TG_CHAT", "NAIVEPANEL_NOTIFY_URL",
-    "NAIVEPANEL_KEENETIC_TOKEN",
 })
 
 _CONF_SKIPPED: list[str] = []
 # Ключи, которые реально пришли из panel.conf (а не были уже в env):
 # по ним UI понимает, что env перекроет сохранённое значение после рестарта.
 _CONF_FILE_KEYS: set[str] = set()
+# NAIVEPANEL_*-ключи panel.conf, неизвестные ядру: их читают расширения
+# через ExtContext.conf() (panel/extensions.py). В окружение не попадают.
+_CONF_RAW: dict[str, str] = {}
 
 
-def _parse_conf(path: Path, *, collect_skipped: bool = True) -> dict[str, str]:
+def _parse_conf(path: Path, *, collect_skipped: bool = True,
+                all_keys: bool = False) -> dict[str, str]:
     out: dict[str, str] = {}
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
@@ -69,16 +74,21 @@ def _parse_conf(path: Path, *, collect_skipped: bool = True) -> dict[str, str]:
             continue
         key, _, value = line.partition("=")
         key, value = key.strip(), value.strip().strip('"').strip("'")
-        if key in CONF_KEYS:
-            out[key] = value
-        elif collect_skipped:
-            _CONF_SKIPPED.append(key)
+        if key not in CONF_KEYS:
+            if collect_skipped:
+                _CONF_SKIPPED.append(key)
+            if not all_keys:
+                continue
+        out[key] = value
     return out
 
 
 def _apply_conf_file() -> None:
-    for key, value in _parse_conf(PANEL_CONF).items():
-        if key not in os.environ:
+    for key, value in _parse_conf(PANEL_CONF, all_keys=True).items():
+        if key not in CONF_KEYS:
+            if key.startswith("NAIVEPANEL_"):
+                _CONF_RAW[key] = value
+        elif key not in os.environ:
             os.environ[key] = value
             _CONF_FILE_KEYS.add(key)
 
@@ -125,21 +135,6 @@ ALLOWED_HOSTS = {h.strip() for h in os.environ.get("NAIVEPANEL_HOSTS", "").split
 # Init-скрипт самой панели — для self-restart после обновления файлов.
 PANEL_INIT = Path(os.environ.get("NAIVEPANEL_INIT", "/opt/etc/init.d/S99naivepanel"))
 
-# --- SSH-сервер роутера (dropbear из Entware) --------------------------------
-# Панель умеет только перезапускать SSH, не останавливать: stop из браузера
-# означал бы потерю единственного удалённого доступа к роутеру, а start после
-# перезагрузки и так делает init. Явный путь задаётся в panel.conf
-# (NAIVEPANEL_SSH_INIT); без него берём первый существующий из кандидатов —
-# штатный dropbear Entware на Keenetic, затем OpenSSH и OpenWrt.
-_SSH_INIT_RAW = os.environ.get("NAIVEPANEL_SSH_INIT", "").strip()
-SSH_INIT: Path | None = Path(_SSH_INIT_RAW) if _SSH_INIT_RAW else None
-SSH_INIT_CANDIDATES = (
-    Path("/opt/etc/init.d/S51dropbear"),   # Entware dropbear (Keenetic), по умолчанию
-    Path("/opt/etc/init.d/S50dropbear"),   # старый Entware
-    Path("/opt/etc/init.d/S51sshd"),       # OpenSSH из Entware
-    Path("/etc/init.d/dropbear"),          # OpenWrt
-    Path("/etc/init.d/ssh"),               # Debian-подобные
-)
 # Прод-сервер waitress, если установлен; иначе — dev-сервер Werkzeug.
 # На роутере (LAN-bind) waitress ограничивает число потоков и переживает
 # медленных клиентов; в dev/Mac падать не должен.
@@ -274,6 +269,14 @@ UPDATE_RAW_BASE = os.environ.get("NAIVEPANEL_UPDATE_RAW", "https://raw.githubuse
 PANEL_DIR = Path(os.environ.get("NAIVEPANEL_DIR", "/opt/etc/naive/panel"))
 UPDATE_LOG = Path(os.environ.get("NAIVEPANEL_UPDATE_LOG", "/opt/var/log/naivepanel-update.log"))
 UPDATE_STATE = PANEL_DIR / "update.state"
+# --- Расширения ---------------------------------------------------------------
+# Каталог расширений этого релиза (ext/catalog.json в репозитории): ставится
+# вместе с ядром и подписан тем же SHA256SUMS — по нему панель предлагает, что
+# можно поставить из UI. Сама панель расширений не знает.
+EXT_CATALOG = PANEL_DIR / "ext-catalog.json"
+# Состояние установки/удаления расширения из UI: установщик в конце
+# перезапускает панель, и операцию закрывает уже новый процесс — по файлам.
+EXT_OP_STATE = PANEL_DIR / "ext-op.state"
 # Журнал аудита действий (SEC-08): кто и что менял в панели. JSONL, один
 # файл — записи редки (десятки в день), читатель — /api/logs?src=audit.
 PANEL_AUDIT = PANEL_DIR / "audit.jsonl"
@@ -285,6 +288,7 @@ PANEL_SESSION_KEY = Path(os.environ.get(
 # (бэкап хранит под именем оригинала; S99naivepanel/S99naiveproxy различаются)
 PANEL_UPDATE_FILES = (PANEL_DIR / "naivepanel.py",
                       PANEL_DIR / "templates" / "index.html",
+                      PANEL_DIR / "ext-catalog.json",
                       PANEL_INIT, INIT_SCRIPT)
 # Источник обновления — только строгие vX.Y.Z: ни веток, ни хэшей, ни main
 _TAG_RE = re.compile(r"^v\d+\.\d+\.\d+$")
@@ -657,7 +661,7 @@ def _system_settings_save(values: dict[str, Any]) -> dict[str, Any]:
 
 
 __all__ = [
-    "PANEL_CONF", "CONF_KEYS", "_CONF_SKIPPED", "_CONF_FILE_KEYS",
+    "PANEL_CONF", "CONF_KEYS", "_CONF_SKIPPED", "_CONF_FILE_KEYS", "_CONF_RAW",
     "_parse_conf", "_apply_conf_file", "_conf_upsert",
     "SYSTEM_SETTINGS", "_system_settings_payload",
     "_system_setting_from_raw", "_validate_system_setting",
@@ -668,7 +672,7 @@ __all__ = [
     "NAIVE_SRC_API", "NAIVE_UPDATE_LOG", "NAIVE_UPDATE_STATE",
     "_NAIVE_CHECK_TTL", "_NAIVE_ERR_TTL", "_NAIVE_STALE_S",
     "PANEL_ADMIN_PASS", "PANEL_BIND", "ALLOWED_HOSTS", "PANEL_INIT",
-    "SSH_INIT", "SSH_INIT_CANDIDATES", "_SSH_INIT_RAW",
+    "EXT_CATALOG", "EXT_OP_STATE",
     "_THREADS_RAW", "WAITRESS_THREADS", "_THREADS_INVALID",
     "PANEL_LOG", "LOG_TRIM_INTERVAL", "_LOG_MAX_RAW", "_LOG_KEEP_RAW",
     "_int_or_default", "LOG_TRIM_MAX", "_LOG_MAX_INVALID",

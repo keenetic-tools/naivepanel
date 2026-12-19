@@ -167,15 +167,32 @@
   .status-check .spark { grid-column:1 / -1; margin:0; }
   .status-pac .hint { color:var(--mut); font-size:var(--fs-12); }
   .status-pac .sect-row { margin-top:0; }
-  /* «Устройства» — той же строкой, что PAC: подпись слева, действие справа */
-  .status-clients .hint { color:var(--mut); font-size:var(--fs-12); }
-  .status-clients .sect-row { margin-top:0; }
+  /* «Система» → «Расширения»: что установлено и загрузилось. Сам блок —
+     карточки расширений — вставляют свои скрипты в слот data-ext-slot="system". */
+  .ext-list { font-size:var(--fs-12); color:var(--mut); }
+  .ext-item { display:flex; justify-content:space-between; align-items:center; gap:var(--sp-3);
+              flex-wrap:wrap; min-height:32px; padding:var(--sp-1) 0; }
+  .ext-item > span:first-child { color:var(--fg); min-width:0; }
+  .ext-item .ext-bad { color:var(--err); }
+  .ext-item .ext-meta { display:flex; align-items:center; gap:var(--sp-3); flex-wrap:wrap; margin-left:auto; }
+  .ext-item .ext-summary { display:block; color:var(--mut); font-size:var(--fs-12); font-weight:400; margin-top:2px; }
+  .ext-item .ext-btn { padding:3px 12px; font-size:var(--fs-12); font-weight:600; min-height:28px; }
+  #extOp, #extCatalogError { margin:var(--sp-2) 0 0; font-size:var(--fs-12); color:var(--mut); }
+  #extOp.ext-bad { color:var(--err); }
+  .ext-log { margin:var(--sp-2) 0 0; padding:var(--sp-2) var(--sp-3); max-height:132px; overflow:auto;
+             font-family:var(--font-mono); font-size:var(--fs-12); line-height:1.45; white-space:pre-wrap;
+             word-break:break-word; color:var(--mut); background:var(--bg); border:1px solid var(--border);
+             border-radius:var(--r-s); }
+  @media (max-width:800px) {
+    .ext-item .ext-meta { width:100%; justify-content:space-between; }
+    .ext-item .ext-btn { min-height:44px; }
+  }
   /* ✕ закрытия редактора и диалога локального входа — компактная кнопка
      в конце заголовка (без этих правил кнопка рисуется первичной зелёной) */
-  #editorTitle .close, #listenerDlg .close, #clientsDlg .close { order:2; flex:none; margin-left:auto; background:none; border:none; box-shadow:none;
+  #editorTitle .close, #listenerDlg .close { order:2; flex:none; margin-left:auto; background:none; border:none; box-shadow:none;
                                               color:var(--mut); font-size:13px; font-weight:400; padding:2px 7px;
                                               border-radius:6px; cursor:pointer; }
-  #editorTitle .close:hover, #listenerDlg .close:hover, #clientsDlg .close:hover { background:var(--hov); color:var(--fg); filter:none; box-shadow:none; }
+  #editorTitle .close:hover, #listenerDlg .close:hover { background:var(--hov); color:var(--fg); filter:none; box-shadow:none; }
   .svcinfo { display:grid; grid-template-columns:1fr 1fr; gap:2px 14px; margin-bottom:14px; font-size:13px; }
   .svcinfo .kv { display:flex; justify-content:space-between; gap:10px; min-width:0;
                  padding:2px 6px; margin:0 -6px; border-radius:6px; }
@@ -412,7 +429,7 @@
   #presetDlg #editor { display:flex; flex-direction:column;
                        max-height:calc(100dvh - 34px); }
   .edlg-head { padding:var(--sp-4) var(--sp-4) 0; }
-  #editorTitle, #listenerTitle, #clientsTitle { display:flex; align-items:center; gap:var(--sp-2); margin:0;
+  #editorTitle, #listenerTitle { display:flex; align-items:center; gap:var(--sp-2); margin:0;
                                  font-size:var(--fs-18); font-weight:650; }
   /* Длинное имя (до 64 символов) сжимается с ellipsis, не выталкивая чип и ✕. */
   #editorTitleText { min-width:0; overflow:hidden; text-overflow:ellipsis;
@@ -442,7 +459,7 @@
      зачитывает диалог). Рамка тут не информирует — диалог уже модальный, — а
      браузеры рисуют свою и после открытия мышью. Первому контролу по Tab
      кольцо достанется от button:focus-visible. */
-  #editorTitle:focus, #listenerTitle:focus, #clientsTitle:focus { outline:none; }
+  #editorTitle:focus, #listenerTitle:focus { outline:none; }
   /* .hint в этом диалоге — пояснение, а не основной текст. Глобального
      правила для класса нет: в tg/pw-диалогах тот же класс размечает строку
      статуса. */
@@ -481,54 +498,6 @@
        ряд один. */
     .listener-head .chk { flex:1 1 100%; }
     .listener-binding select, .listener-binding input[type="number"] { flex:1 1 0; min-width:0; }
-  }
-  /* Устройства роутера («Обзор» → «Устройства…»): тот же каркас, что локальный
-     вход, но формы внутри нет — каждая строка применяется сама, поэтому
-     flex-колонкой становится сам dialog. */
-  #clientsDlg { width:min(560px, calc(100vw - 32px)); max-width:none;
-                max-height:calc(100dvh - 32px); padding:0; overflow:hidden; }
-  #clientsDlg[open] { display:flex; flex-direction:column; }
-  #clientsDlg .edlg-head { display:flex; align-items:center; gap:var(--sp-2); }
-  #clientsDlg .dlg-actions { margin-top:0; }
-  #clientsDlg .hint { color:var(--mut); font-size:var(--fs-12); }
-  /* ядро XKeen не запущено: устройства политики идут напрямую — предупреждение
-     отдельным абзацем, подсказка под ним остаётся нейтральной */
-  #clientsWarn { color:var(--warn); margin-top:var(--sp-3); }
-  #clientsState { margin-top:var(--sp-2); }
-  #clientsWarn[hidden] + #clientsState { margin-top:var(--sp-3); }
-  /* Строка устройства — label.chk: вся строка цель, □ не касается текста.
-     Слева имя и адрес, в центре бейджи состояния, справа чекбокс «через XKeen». */
-  ul.clients { list-style:none; margin:var(--sp-3) 0 var(--sp-4); padding:0; }
-  ul.clients li { margin:0; }
-  ul.clients .client-head { display:flex; align-items:center; justify-content:space-between; gap:var(--sp-3);
-                             padding:0 0 var(--sp-1); border-bottom:1px solid var(--border);
-                             color:var(--mut); font-size:var(--fs-12); font-weight:600; }
-  ul.clients .client-row { display:grid; grid-template-columns:minmax(0,1fr) auto auto;
-                           align-items:center; gap:var(--sp-3); min-height:44px;
-                           padding:var(--sp-1) 0; border-bottom:1px solid var(--border);
-                           color:var(--fg); }
-  ul.clients .client-text { display:flex; flex-direction:column; min-width:0; }
-  ul.clients .client-name { font-size:var(--fs-14); font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  ul.clients .client-meta { color:var(--mut); font-size:var(--fs-12); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  ul.clients .client-row.offline .client-name { color:var(--mut); font-weight:500; }
-  ul.clients .client-badges { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:var(--sp-1); }
-  ul.clients .badge { font-size:var(--fs-12); font-weight:600; padding:2px 7px; border-radius:999px;
-                      background:var(--badge-bg); color:var(--acc); white-space:nowrap; }
-  ul.clients .badge.listen { background:var(--mut-tint); color:var(--badge-mut); }
-  ul.clients .badge.check.fail { background:var(--err-tint); color:var(--err); }
-  ul.clients .badge.check.busy { background:var(--mut-tint); color:var(--badge-mut); }
-  ul.clients .client-row input[type="checkbox"] { flex:none; }
-  ul.clients .empty { padding:var(--sp-4) 0; color:var(--mut); font-size:var(--fs-12); }
-  @media (max-width:800px) {
-    #clientsDlg { position:fixed; inset:0; width:100%; height:100dvh;
-                  max-width:none; max-height:100dvh; margin:0;
-                  border:0; border-radius:0; }
-    #clientsDlg .edlg-body { flex:1; }
-    #btnClientsCancel { min-width:44px; }
-    /* бейджи уходят под имя: иначе «через XKeen» + «расписание» съедали имя */
-    ul.clients .client-row { grid-template-columns:minmax(0,1fr) auto; row-gap:var(--sp-1); }
-    ul.clients .client-badges { grid-column:1; justify-content:flex-start; }
-    ul.clients .client-row input[type="checkbox"] { grid-column:2; grid-row:1 / span 2; width:22px; height:22px; }
   }
   #confirmMsg { margin:0; white-space:pre-line; }
   .dlgtitle { margin:0; font-weight:600; }

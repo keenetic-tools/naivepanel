@@ -154,12 +154,17 @@ def test_conf_quotes_stripped(conf_env):
     assert m.PANEL_BIND == "127.0.0.1:8095"
 
 
-def test_conf_ssh_init_path(conf_env):
-    # NAIVEPANEL_SSH_INIT — allowlisted: путь к dropbear/sshd не должен
-    # молча попадать в _CONF_SKIPPED и оставлять автопоиск.
+def test_conf_ssh_init_key_is_claimed_by_the_ssh_extension(conf_env, caplog):
+    # Перезапуск SSH — не функция ядра: NAIVEPANEL_SSH_INIT читает расширение
+    # ssh (EXT['conf']); ядро лишь не считает ключ опечаткой в panel.conf.
     conf_env.write_text('NAIVEPANEL_SSH_INIT="/opt/etc/init.d/S51dropbear"\n')
-    m = _reload()
-    assert str(m.SSH_INIT) == "/opt/etc/init.d/S51dropbear"
+    with caplog.at_level("WARNING"):
+        m = _reload()
+    assert m.cfg._CONF_RAW["NAIVEPANEL_SSH_INIT"] == "/opt/etc/init.d/S51dropbear"
+    assert "NAIVEPANEL_SSH_INIT" in m.ext.claimed_conf()
+    assert not set(m.cfg._CONF_SKIPPED) - m.ext.claimed_conf()   # опечаток нет
+    assert "NAIVEPANEL_SSH_INIT" not in caplog.text               # и предупреждения тоже
+    assert not hasattr(m.cfg, "SSH_INIT") and "SSH_INIT" not in m.cfg.__all__
 
 
 def test_conf_missing_file_uses_defaults(env, monkeypatch):
@@ -1197,6 +1202,8 @@ _LAN_SENSITIVE = [
     ("post", "/api/panel/restart"),
     ("post", "/api/password"),
     ("post", "/api/update/apply"),
+    ("post", "/api/extensions/ssh/install"),     # установщик исполняется от root
+    ("post", "/api/extensions/ssh/remove"),
     ("post", "/api/naive/update"),
 ]
 
@@ -1667,95 +1674,6 @@ def test_service_restart_and_activate_are_serialized(client, app, env, monkeypat
 
     _run_concurrently(restart, activate_backup)
     assert state["max"] == 1, "service-операции выполнились параллельно"
-
-
-# --- SSH-сервер роутера: только рестарт --------------------------------------
-
-def test_ssh_status_autodetects_first_existing_init(app, env, monkeypatch):
-    first = env / "S51dropbear"
-    second = env / "S50dropbear"
-    second.write_text("#!/bin/sh\n")
-    monkeypatch.setattr(app.cfg, "SSH_INIT", None)
-    monkeypatch.setattr(app.cfg, "SSH_INIT_CANDIDATES", (first, second))
-    st = app.svc._ssh_status()
-    assert st["available"] is True
-    assert st["init_script"] == str(second), "берём первый существующий кандидат"
-
-
-def test_ssh_status_missing_script(app, env, monkeypatch):
-    monkeypatch.setattr(app.cfg, "SSH_INIT", None)
-    monkeypatch.setattr(app.cfg, "SSH_INIT_CANDIDATES", (env / "absent-dropbear",))
-    st = app.svc._ssh_status()
-    assert st == {"available": False, "init_script": None}
-    assert app.mon._status()["ssh"] == st
-
-
-def test_ssh_status_uses_explicit_path_from_conf(app, env):
-    # NAIVEPANEL_SSH_INIT (panel.conf) важнее автопоиска — в т.ч. отсутствующий
-    # путь, чтобы UI честно показал «не найден», а не подставил чужой dropbear.
-    app.cfg.SSH_INIT = env / "custom-ssh-init"
-    st = app.svc._ssh_status()
-    assert st == {"available": False, "init_script": str(env / "custom-ssh-init")}
-
-
-def test_ssh_restart_requires_csrf(client):
-    assert client.post("/api/ssh/restart").status_code == 403
-
-
-def test_ssh_restart_uses_configured_init_and_audits(client, app, env, monkeypatch):
-    stub, marker = _stub_init(env, "ssh-init-calls.txt")
-    app.cfg.SSH_INIT = stub
-    r = client.post("/api/ssh/restart", headers=CSRF)
-    assert r.status_code == 200
-    d = r.get_json()
-    assert d["rc"] == 0 and d["init_script"] == str(stub)
-    assert marker.read_text() == "restart\n"
-    assert "ssh.restart" in [e["event"] for e in _audit_lines(env)]
-
-
-def test_ssh_restart_without_script_returns_503(client, app, env, monkeypatch):
-    monkeypatch.setattr(app.cfg, "SSH_INIT", None)
-    monkeypatch.setattr(app.cfg, "SSH_INIT_CANDIDATES", (env / "absent-dropbear",))
-    r = client.post("/api/ssh/restart", headers=CSRF)
-    assert r.status_code == 503
-    assert "NAIVEPANEL_SSH_INIT" in r.get_json()["error"]
-
-
-def test_ssh_restart_reports_failed_init(client, app, env):
-    # rc != 0 — не HTTP-ошибка: UI показывает stderr и не выдаёт рестарт за успех
-    stub = env / "ssh-init-fail.sh"
-    stub.write_text('#!/bin/sh\necho "dropbear: bad config" >&2\nexit 3\n')
-    stub.chmod(0o755)
-    app.cfg.SSH_INIT = stub
-    r = client.post("/api/ssh/restart", headers=CSRF)
-    assert r.status_code == 200
-    d = r.get_json()
-    assert d["rc"] == 3 and "bad config" in d["stderr"]
-
-
-def test_ssh_restart_is_serialized(client, app, env, monkeypatch):
-    guard = threading.Lock()
-    state = {"depth": 0, "max": 0}
-    stub = env / "ssh-stub.sh"
-    stub.write_text("#!/bin/sh\n")
-    stub.chmod(0o755)
-    app.cfg.SSH_INIT = stub
-
-    def fake_run(cmd, timeout=10):
-        with guard:
-            state["depth"] += 1
-            state["max"] = max(state["max"], state["depth"])
-        time.sleep(0.05)
-        with guard:
-            state["depth"] -= 1
-        return {"rc": 0, "stdout": "", "stderr": ""}
-
-    monkeypatch.setattr(app.svc, "_run", fake_run)
-    _run_concurrently(
-        lambda: app.app.test_client().post("/api/ssh/restart", headers=CSRF),
-        lambda: app.app.test_client().post("/api/ssh/restart", headers=CSRF),
-    )
-    assert state["max"] == 1, "два рестарта SSH пошли одновременно"
 
 
 def test_activate_failed_restart_restores_previous(client, app, env, monkeypatch):
@@ -2465,7 +2383,14 @@ def test_history_navigation_focuses_view_heading(app):
     nav = _ui_fn(html, "navigate")
     assert "[data-view-title]" in nav and "focusPresetRow(closedName)" in nav
     assert "scrollTopInstant()" in nav and "behavior:'instant'" in html
-    assert re.search(r"^syncRoute\(\);$", html, re.M)
+    # старт — в boot() по DOMContentLoaded: скрипты расширений шаблон ставит
+    # после app.js, и до первого syncRoute()/refreshAll() они должны успеть
+    # зарегистрироваться в NaivePanel.ext()
+    boot = _ui_fn(html, "boot")
+    assert boot.count("syncRoute();") == 1 and "refreshAll();" in boot
+    assert re.search(r"^if \(document\.readyState === 'loading'\) "
+                     r"document\.addEventListener\('DOMContentLoaded', boot, \{once:true\}\);\n"
+                     r"else boot\(\);$", html, re.M)
 
 
 def test_view_hashes_do_not_match_element_ids(app):
@@ -2574,9 +2499,12 @@ def test_static_assets_versioned_in_html(client):
     assert m, "app.js не подключён версионированно"
     assert re.search(r'href="/static/styles\.css\?v=[0-9.]+"', html)
     # bootstrap темы — единственный inline-скрипт (под nonce); второй —
-    # внешний app.js
+    # внешний app.js; дальше — по одному внешнему на каждое расширение со
+    # скриптом (static/ext_<id>.js, своя версия в ?v=)
+    ext_scripts = re.findall(r'<script src="/static/ext_[a-z0-9]+\.js\?v=[0-9.]+"></script>', html)
     assert html.count("<script nonce=") == 1
-    assert html.count("</script>") == 2
+    assert html.count("</script>") == 2 + len(ext_scripts)
+    assert html.count("<script src=") == 1 + len(ext_scripts)   # все внешние — версионированы
     assert "<style" not in html
 
 
@@ -2707,7 +2635,7 @@ def test_preset_dialog_sizing_contract(app):
     assert "[data-view-title]:focus-visible" in css
     assert "#editorTitle:focus-visible" not in css, \
         "фокус заголовка редактора не должен рисовать рамку"
-    assert "#editorTitle:focus, #listenerTitle:focus, #clientsTitle:focus { outline:none; }" in css, \
+    assert "#editorTitle:focus, #listenerTitle:focus { outline:none; }" in css, \
         "нативная рамка фокуса заголовков диалогов должна быть подавлена"
     assert re.search(r"#editorTitleText \{[^}]*min-width:0[^}]*"
                      r"text-overflow:ellipsis", css)
@@ -3178,13 +3106,15 @@ def test_ui_listener_dialog_frame_matches_editor(app):
     assert 'class="edlg-foot dlg-actions"' in body and 'class="dlg-actions"' not in body
     # шапка — flex-строка: ✕ уходит в правый угол
     assert re.search(r"#listenerDlg \.edlg-head \{[^}]*display:flex", css)
-    # ✕ — тихая иконка редактора (иначе рисуется первичной зелёной кнопкой);
-    # тот же ✕ у диалога устройств «Обзора» (#clientsDlg)
-    assert re.search(r"#editorTitle \.close, #listenerDlg \.close, #clientsDlg \.close \{[^}]*background:none", css)
+    # ✕ — тихая иконка редактора (иначе рисуется первичной зелёной кнопкой).
+    # Свои ✕ и заголовки расширения описывают в своей статике (ext_<id>.css) —
+    # в ядре остались только диалоги ядра
+    assert re.search(r"#editorTitle \.close, #listenerDlg \.close \{[^}]*background:none", css)
+    assert "clients" not in css
     assert re.search(r"#btnListenerCancel \{ min-width:44px; \}", css)
     # кликабельная подпись-чекбокс — flex с зазором: □ не приклеен к адресу
     assert re.search(r"label\.chk \{[^}]*display:flex[^}]*gap:var\(--sp-2\)", css)
-    assert re.search(r"#editorTitle:focus, #listenerTitle:focus, #clientsTitle:focus \{ outline:none; \}", css)
+    assert re.search(r"#editorTitle:focus, #listenerTitle:focus \{ outline:none; \}", css)
     # на ≤800px строка адреса двухрядная: подпись сверху, схема и порт рядом
     assert re.search(r"@media \(max-width:800px\)[\s\S]*?"
                      r"\.listener-head \.chk \{ flex:1 1 100%; \}", css)
@@ -5696,13 +5626,15 @@ def test_ui_has_naive_binary_controls(app):
 
 def test_ui_system_sections_split_by_component_and_rollback_shared(app, tmp_path):
     """«Система» делится по компонентам; откат панели и naive — общая
-    секция «Бэкапы и откат», её строка показывает бэкапы обоих."""
+    секция «Бэкапы и откат», её строка показывает бэкапы обоих. Хвост
+    «Системы» — слот расширений и блок «Расширения»; «Роутер / SSH» —
+    карточка расширения ssh в этом слоте (test_ext_ssh.py), не секция ядра."""
     html = _ui_html()
     system = html.split('id="sec-system"', 1)[1].split('</section>', 1)[0]
     heads = ('<h2 class="sect">Прокси (naive)</h2>',
              '<h2 class="sect">Панель</h2>',
              '<h2 class="sect">Бэкапы и откат</h2>',
-             '<h2 class="sect">Роутер / SSH</h2>')
+             '<h2 class="sect">Расширения</h2>')
     for head in heads:
         assert head in system, head
     assert [system.index(h) for h in heads] == sorted(system.index(h) for h in heads)
@@ -5712,6 +5644,15 @@ def test_ui_system_sections_split_by_component_and_rollback_shared(app, tmp_path
     assert 'id="sysinfo"' in panel and 'id="updInfo"' in panel
     assert 'data-action="rollbackOpen"' not in panel
     assert "Бинарник naive</h2>" not in system
+    # слот расширений — после секций ядра и до блока «Расширения»; список в
+    # блоке рисует app.js, шаблон оставляет пустые места
+    slot = '<div data-ext-slot="system"></div>'
+    assert system.index(heads[2]) < system.index(slot) < system.index(heads[3])
+    assert '<div id="extBlock" hidden>' in system
+    for empty in ('<div class="ext-list" id="extInfo"></div>', 'id="extOp" role="status" hidden',
+                  'id="extOpLog" hidden', 'id="extCatalogError" role="status" hidden'):
+        assert empty in system, empty
+    assert "Роутер / SSH" not in system
 
     script = """
 const els = {};
@@ -9602,10 +9543,17 @@ def test_backup_and_restore_include_panel_package(app, env):
 
 def test_install_sh_ships_panel_package(app):
     src = (APP_DIR / "install.sh").read_text(encoding="utf-8")
-    assert 'PANEL_PKG="__init__.py config.py listeners.py security.py presets.py service.py connections.py monitor.py updates.py keenetic.py app.py"' in src, \
+    assert 'PANEL_PKG="__init__.py config.py listeners.py security.py presets.py service.py connections.py monitor.py updates.py extensions.py app.py"' in src, \
         "installer не качает пакет"
     assert '"$BASE/panel/$f"' in src, "нет загрузки файлов пакета"
-    assert 'rm -rf "$PANEL_DIR/panel"' in src, "пакет не заменяется целиком"
+    # ядро заменяется файл в файл: файл, удалённый из релиза, уходит, а файлы
+    # расширений (panel/ext_*.py, panel/static/ext_*) переживают любой апгрейд —
+    # их ставит --ext со своими подписанными суммами
+    install = src.split("# --- install files", 1)[1].split("# --- расширения:", 1)[0]
+    assert 'rm -rf "$PANEL_DIR/panel"' not in install, "ядро не должно стирать пакет целиком"
+    stale = 'case "${f##*/}" in ext_*) ;; *) rm -rf "$f" ;; esac'
+    assert stale in install, "устаревшие файлы ядра не убираются"
+    assert install.index(stale) < install.index("for f in $PANEL_PKG; do")
 
 
 def test_install_smoke_curl_has_timeouts(app):
@@ -9625,9 +9573,11 @@ def test_sha256sums_covers_panel_package(app):
     listed = {parts[1] for parts in (l.split(maxsplit=1) for l in lines) if len(parts) == 2}
     for f in ("naivepanel.py", "panel/__init__.py", "panel/config.py",
               "panel/security.py", "panel/presets.py", "panel/service.py",
-              "panel/monitor.py", "panel/updates.py", "panel/app.py",
-              "panel/connections.py", "panel/keenetic.py", "templates/index.html"):
+              "panel/monitor.py", "panel/updates.py", "panel/extensions.py", "panel/app.py",
+              "panel/connections.py", "templates/index.html"):
         assert f in listed, f"{f} нет в SHA256SUMS"
+    assert not any(f.startswith("panel/ext_") for f in listed), \
+        "файлы расширений подписывает свой ext/<id>/SHA256SUMS, а не ядро"
 
 
 # --- 2.2: счётчик активных соединений -----------------------------------------
@@ -10226,7 +10176,7 @@ def test_ui_desktop_actions_are_compact_and_sections_are_rows(app):
     assert ".sect-row { display:block; }" in mobile
     assert ".sect-row .actions { grid-template-columns:1fr; margin-top:var(--sp-2); }" in mobile
     html = UI_HTML.read_text(encoding="utf-8")
-    for card, infos in (("sec-system", ("nvInfo", "sysinfo", "updInfo", "rbInfo", "sshInfo")),
+    for card, infos in (("sec-system", ("nvInfo", "sysinfo", "updInfo", "rbInfo")),
                         ("sec-presets", ("listenerInfo",)),
                         ("sec-settings", ("pwInfo",))):
         body = html.split('id="' + card + '"', 1)[1].split("</section>", 1)[0]
@@ -10276,8 +10226,9 @@ def test_ui_serious_buttons_outlined_danger(app):
     необратимое весит ровно в тот момент, когда его подтверждают. Триггеры
     за подтверждением — контурный ghost danger («Стоп», «Удалить» пресета,
     «Отключить» TG, оба «Откатить», «Оставить только последнюю», «Сменить»
-    пароль и открывашки отката/смены пароля). Акцент без класса — системные
-    рестарт-потоки (Перезапуск, «Перезапустить SSH»)."""
+    пароль, «Удалить» расширения и открывашки отката/смены пароля). Акцент без
+    класса — системные рестарт-потоки (Перезапуск; «Перезапустить SSH» — та же
+    кнопка в расширении ssh, test_ext_ssh.py)."""
     html = _ui_html()
     css = html.split("</style>", 1)[0]
     assert "button.ghost.danger { background:transparent; color:var(--err); " in css, \
@@ -10301,10 +10252,18 @@ def test_ui_serious_buttons_outlined_danger(app):
     # Рестарт прокси на спокойном обзоре — secondary, не второй accent.
     assert 'class="ghost"' in button_tag('id="btnRestart"')
     # акцент (как «Сохранить»): системные рестарт-потоки, без класса вовсе
-    for key in ('data-action="panelRestart"', 'data-action="sshRestart"'):
-        tag = button_tag(key)
-        assert "class=" not in tag, \
-            f"{key} должен быть акцентной кнопкой без класса"
+    assert "class=" not in button_tag('data-action="panelRestart"')
+    # «Удалить» расширения — тот же контурный ghost danger; «Установить» — без
+    # подсветки; сплошной danger — только кнопка подтверждения в диалоге (app.js)
+    core = UI_JS.read_text(encoding="utf-8")
+    manager = core[core.index("// --- Расширения: что стоит и что можно поставить"):]
+    manager = manager[:manager.index("function ruError(msg, status) {")]
+    ext_btn = _ui_fn(manager, "extButton")
+    assert "class=\"ghost' + (danger ? ' danger' : '') + ' ext-btn\"" in ext_btn
+    assert "extButton('extRemove', e.id, 'Удалить'," in manager and "disabled, true)" in manager
+    assert "extButton('extInstall', e.id, 'Установить'," in manager and "disabled)" in manager
+    ext_remove = _ui_fn(manager, "extRemove")
+    assert "danger: true" in ext_remove and "{ok: 'Удалить'" in ext_remove
     # контурный ghost danger: серьёзное, но обратимое, внутри диалогов,
     # у открывашки отката и у открывашки смены пароля (в тон своему «Сменить»)
     for key in ('id="btnRbDo"', 'id="btnRbBin"', 'data-action="rbKeep"',
@@ -11081,19 +11040,6 @@ console.log(JSON.stringify(out));
         "фокус с выключенного E2E должен уходить на «Запуск»"
     assert running == {"state": "running", "startGhost": True, "startHidden": True,
                        "e2eGhost": False, "e2eDisabled": False}
-
-
-def test_p0_ssh_restart_control(app):
-    html = _ui_html()
-    assert 'id="btnSshRestart"' in html and 'data-action="sshRestart"' in html
-    assert 'id="sshInfo"' in html
-    render = _ui_fn(html, "renderSsh")
-    assert "st.ssh" in render and "available" in render
-    assert "offline" in render and "sshBusy" in render
-    act = _ui_fn(html, "sshRestart")
-    assert "askConfirm" in act and "SSH-сессии" in act
-    assert "/api/ssh/restart" in act
-    assert "sshRestart: () => sshRestart()" in html
 
 
 def test_p0_stop_confirm_and_activate_guard(app):

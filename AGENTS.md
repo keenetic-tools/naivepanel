@@ -15,12 +15,14 @@ vanilla HTML/CSS/JS без build step. Продовый Python — `/opt/bin/pyt
 | `panel/presets.py`, `panel/listeners.py` | пресеты, общий listen, атомарная запись |
 | `panel/service.py`, `panel/connections.py` | init/pid/runtime probe и `/proc/net/tcp` |
 | `panel/monitor.py`, `panel/updates.py` | статус, E2E, watchdog, failover, обновления |
-| `panel/keenetic.py` | устройства роутера: политика XKeen per device через Keenetic RCI |
+| `panel/extensions.py` | загрузчик расширений: контракт api 1, изоляция от ядра, каталог релиза и состояние установки из UI (`docs/EXTENSIONS.md`) |
+| `panel/ext_<id>.py`, `panel/static/ext_<id>.*`, `ext/<id>/` | расширения — то, что меняет роутер или другое ПО; `clients` — устройства и политика XKeen через Keenetic RCI, `ssh` — перезапуск SSH-сервера роутера |
+| `ext/catalog.json` | каталог расширений релиза: по нему «Система → Расширения» предлагает установку; входит в core-набор `SHA256SUMS` |
 | `templates/index.html`, `panel/static/` | UI без сборки |
 | `tests/` | unit/contract suite, meta-тесты CI и подписи; `tests/fake_rci.py` — заглушка Keenetic RCI (и стенд для ручной проверки UI) |
 | `install.sh`, `S99naivepanel`, `S99naiveproxy`, `docker-e2e.sh` | установка, init, E2E |
-| `docs/plans/`, `docs/ROADMAP.md`, `docs/UI-GUIDELINES.md` | планы, backlog, UI-контракты |
-| `tools/release_sign.py` | подпись `SHA256SUMS` (Ed25519/minisign) |
+| `docs/plans/`, `docs/ROADMAP.md`, `docs/UI-GUIDELINES.md`, `docs/EXTENSIONS.md` | планы, backlog, UI-контракты, контракт расширений |
+| `tools/release_sign.py` | подпись `SHA256SUMS` и `ext/<id>/SHA256SUMS` (Ed25519/minisign) |
 
 ## Команды
 
@@ -41,7 +43,8 @@ NAIVEPANEL_BIND=127.0.0.1:8089 \
 ./.venv/bin/ruff check .
 ./.venv/bin/bandit -q -ll -r naivepanel.py panel
 sh -n install.sh S99naiveproxy S99naivepanel docker-e2e.sh
-node --check panel/static/app.js
+shellcheck install.sh S99naiveproxy S99naivepanel docker-e2e.sh  # CI-гейт
+for f in panel/static/*.js; do node --check "$f"; done
 
 # E2E (нужны Docker и сеть; поднимает Entware-контейнер)
 ./docker-e2e.sh
@@ -58,14 +61,17 @@ node --check panel/static/app.js
   `env`, `app`, `client`, `conf_env`.
 - Все мутации API требуют `X-Requested-With: naivepanel`. Monkeypatch — на
   модуль-владелец (`app.cfg.*`, `app.mon.*`, `app.upd.*`, `app.svc.*`,
-  `app.kn.*`), не на функции роутов.
+  `app.ext.*`), не на функции роутов. Расширение `clients` в тестах — модуль
+  `panel.ext_clients` (`tests/test_ext_clients.py`), `ssh` — `panel.ext_ssh`
+  (`tests/test_ext_ssh.py`), загрузчик и установка из UI — `tests/test_extensions.py`.
 - Роутер Keenetic в тестах — заглушка `tests/fake_rci.py` (поток в процессе
   теста, свободный порт; формы ответов сняты с Keenetic Ultra KN-1811).
   `python3 tests/fake_rci.py` без pytest поднимает стенд на порту 18079 для
   ручной проверки UI (панель: `NAIVEPANEL_KEENETIC_RCI=http://127.0.0.1:18079`,
   `NAIVEPANEL_XKEEN_BIN=<существующий файл>`).
 - UI-тесты проверяют строковые контракты `templates/index.html` и
-  `panel/static/app.js|styles.css`; JS-тесты в Node пропускаются без Node.
+  `panel/static/app.js|styles.css`; тесты расширения читают его собственные
+  `ext_<id>.js|css`, а не файлы ядра. JS-тесты в Node пропускаются без Node.
 - Меняешь поведение или UI — обновляй тесты, `README.md` и
   `docs/UI-GUIDELINES.md` в том же изменении.
 
@@ -77,11 +83,14 @@ node --check panel/static/app.js
 - Релизный коммит `chore(release): Release vX.Y.Z` готовится поверх
   squash-коммита в `main`; он синхронизирует версию, `SHA256SUMS`/подпись,
   README/install/docker-e2e и заметки `tmp/release-notes-vX.Y.Z.md`. Тег
-  ставится после успешного E2E.
+  ставится после успешного E2E (включая сценарий расширений: `--ext clients`,
+  установку и удаление `ssh` через `/api/extensions/<id>/install|remove`,
+  `--remove-ext`, выживание при апгрейде, обновление при self-update).
 - Версия — единственный источник `APP_VERSION` в `panel/config.py`. Релиз
   синхронизирует `APP_VERSION`, `install.sh` (`REF` и URL), `README.md`,
   `docker-e2e.sh` (`REF`/`NEXT_REF`), `-dev`-пин в тестах, `SHA256SUMS` и
-  `SHA256SUMS.minisig`.
+  `SHA256SUMS.minisig`. Версии расширений (`EXT['version']`) от версии панели
+  не зависят: меняются только вместе с файлами расширения.
 - Перед тегом вручную запустить E2E через `workflow_dispatch` на release
   candidate и дождаться успеха. Тег неизменяемый.
 - Приватный ключ подписи — в macOS Keychain (`naivepanel-release` /
@@ -106,14 +115,31 @@ node --check panel/static/app.js
   3.10-совместимость обязательна; локальный 3.15 может скрыть несовместимость.
 - Linux-специфика: `/proc` нужен для connections/pid; на macOS часть
   функциональности недоступна.
-- Keenetic RCI (`panel/keenetic.py`): вызовы только оттуда и не из `/api/status`
+- Работа с SSH-сервером роутера — только расширение `ssh` (`panel/ext_ssh.py`);
+  в ядре нет ни роута, ни кнопки, ни ключа `NAIVEPANEL_SSH_INIT` в `CONF_KEYS`.
+- Keenetic RCI (`panel/ext_clients.py`): вызовы только оттуда и не из `/api/status`
   — опрос статуса идёт каждые 3 с. ndm отвечает HTTP 200 и на отказ: ошибку
   читать в `status` тела, каждую запись подтверждать чтением, после изменения
   делать явной save. Токен RCI — секрет (как `panel.conf`): не логировать и не
   отдавать в API.
-- Любой новый `panel/*.py` добавляется в `PANEL_PKG` в `install.sh` и в
-  `SHA256SUMS`; изменение shipped-файлов требует пересоздать и подписать
-  `SHA256SUMS`.
+- Любой новый модуль ядра `panel/*.py` добавляется в `PANEL_PKG` в
+  `install.sh` и в `SHA256SUMS`; изменение shipped-файлов требует пересоздать и
+  подписать `SHA256SUMS`.
+- Граница ядра: ядро — NaiveProxy и сама панель; всё, что меняет роутер или
+  другое ПО, — расширение в `panel/ext_<id>.py` (контракт `docs/EXTENSIONS.md`,
+  ставится `install.sh --ext <id>` или из «Системы → Расширения»). Новая функция такого рода начинается с
+  расширения, а не с ядра. Открытого API сторонних плагинов нет: расширение —
+  код от root, ставятся только подписанные тем же ключом пакеты.
+- Файлы расширений лежат плоско (`panel/ext_<id>*`), ядро их не импортирует. У
+  каждого расширения свой подписанный набор `ext/<id>/SHA256SUMS` + `.minisig`;
+  в core-набор они не входят. `ext/catalog.json` — наоборот, в core-наборе:
+  новое расширение обязано получить запись в каталог (id, `title` =
+  `EXT['title']`, `summary`, `requires`), иначе из UI его не поставить.
+  Установка из UI (`/api/extensions/<id>/install|remove`) запускает
+  `install.sh` своего тега тем же путём, что self-update: значения — через
+  `NP_*` env, никаких позиционных аргументов после `sh -c`. Изменение файлов
+  расширения — пересоздать и подписать его набор;
+  `tools/release_sign.py verify-repo` проверяет ядро и все наборы расширений.
 
 ## Definition of Done
 

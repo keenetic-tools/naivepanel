@@ -1,0 +1,62 @@
+/* Расширение «clients» (panel/ext_clients.py): карточка «Устройства» на «Обзоре»
+   и диалог со списком устройств. Загружается после styles.css и пользуется его
+   токенами и каркасом диалога (.edlg-head / .edlg-body / .edlg-foot). Правила
+   ядра для ✕ и заголовков перечисляют id своих диалогов, поэтому расширение
+   описывает свои — теми же значениями. */
+.status-clients .hint { color:var(--mut); font-size:var(--fs-12); }
+.status-clients .sect-row { margin-top:0; }
+#clientsDlg .close { order:2; flex:none; margin-left:auto; background:none; border:none; box-shadow:none;
+                     color:var(--mut); font-size:13px; font-weight:400; padding:2px 7px;
+                     border-radius:6px; cursor:pointer; }
+#clientsDlg .close:hover { background:var(--hov); color:var(--fg); filter:none; box-shadow:none; }
+#clientsTitle { display:flex; align-items:center; gap:var(--sp-2); margin:0;
+                font-size:var(--fs-18); font-weight:650; }
+#clientsTitle:focus { outline:none; }
+
+/* Каркас — как у локального входа, но формы внутри нет — каждая строка
+   применяется сама, поэтому flex-колонкой становится сам dialog. */
+#clientsDlg { width:min(560px, calc(100vw - 32px)); max-width:none;
+              max-height:calc(100dvh - 32px); padding:0; overflow:hidden; }
+#clientsDlg[open] { display:flex; flex-direction:column; }
+#clientsDlg .edlg-head { display:flex; align-items:center; gap:var(--sp-2); }
+#clientsDlg .dlg-actions { margin-top:0; }
+#clientsDlg .hint { color:var(--mut); font-size:var(--fs-12); }
+/* ядро XKeen не запущено: устройства политики идут напрямую — предупреждение
+   отдельным абзацем, подсказка под ним остаётся нейтральной */
+#clientsWarn { color:var(--warn); margin-top:var(--sp-3); }
+#clientsState { margin-top:var(--sp-2); }
+#clientsWarn[hidden] + #clientsState { margin-top:var(--sp-3); }
+/* Строка устройства — label.chk: вся строка цель, □ не касается текста.
+   Слева имя и адрес, в центре бейджи состояния, справа чекбокс «через XKeen». */
+ul.clients { list-style:none; margin:var(--sp-3) 0 var(--sp-4); padding:0; }
+ul.clients li { margin:0; }
+ul.clients .client-head { display:flex; align-items:center; justify-content:space-between; gap:var(--sp-3);
+                          padding:0 0 var(--sp-1); border-bottom:1px solid var(--border);
+                          color:var(--mut); font-size:var(--fs-12); font-weight:600; }
+ul.clients .client-row { display:grid; grid-template-columns:minmax(0,1fr) auto auto;
+                         align-items:center; gap:var(--sp-3); min-height:44px;
+                         padding:var(--sp-1) 0; border-bottom:1px solid var(--border);
+                         color:var(--fg); }
+ul.clients .client-text { display:flex; flex-direction:column; min-width:0; }
+ul.clients .client-name { font-size:var(--fs-14); font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+ul.clients .client-meta { color:var(--mut); font-size:var(--fs-12); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+ul.clients .client-row.offline .client-name { color:var(--mut); font-weight:500; }
+ul.clients .client-badges { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:var(--sp-1); }
+ul.clients .badge { font-size:var(--fs-12); font-weight:600; padding:2px 7px; border-radius:999px;
+                    background:var(--badge-bg); color:var(--acc); white-space:nowrap; }
+ul.clients .badge.listen { background:var(--mut-tint); color:var(--badge-mut); }
+ul.clients .badge.check.fail { background:var(--err-tint); color:var(--err); }
+ul.clients .badge.check.busy { background:var(--mut-tint); color:var(--badge-mut); }
+ul.clients .client-row input[type="checkbox"] { flex:none; }
+ul.clients .empty { padding:var(--sp-4) 0; color:var(--mut); font-size:var(--fs-12); }
+@media (max-width:800px) {
+  #clientsDlg { position:fixed; inset:0; width:100%; height:100dvh;
+                max-width:none; max-height:100dvh; margin:0;
+                border:0; border-radius:0; }
+  #clientsDlg .edlg-body { flex:1; }
+  #btnClientsCancel { min-width:44px; }
+  /* бейджи уходят под имя: иначе «через XKeen» + «расписание» съедали имя */
+  ul.clients .client-row { grid-template-columns:minmax(0,1fr) auto; row-gap:var(--sp-1); }
+  ul.clients .client-badges { grid-column:1; justify-content:flex-start; }
+  ul.clients .client-row input[type="checkbox"] { grid-column:2; grid-row:1 / span 2; width:22px; height:22px; }
+}
