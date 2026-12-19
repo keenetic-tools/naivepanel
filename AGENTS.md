@@ -15,9 +15,9 @@ vanilla HTML/CSS/JS без build step. Продовый Python — `/opt/bin/pyt
 | `panel/presets.py`, `panel/listeners.py` | пресеты, общий listen, атомарная запись |
 | `panel/service.py`, `panel/connections.py` | init/pid/runtime probe и `/proc/net/tcp` |
 | `panel/monitor.py`, `panel/updates.py` | статус, E2E, watchdog, failover, обновления |
-| `panel/extensions.py` | загрузчик расширений: контракт api 1, изоляция от ядра, каталог релиза и состояние установки из UI (`docs/EXTENSIONS.md`) |
-| `panel/ext_<id>.py`, `panel/static/ext_<id>.*`, `ext/<id>/` | расширения — то, что меняет роутер или другое ПО; `clients` — устройства и политика XKeen через Keenetic RCI, `ssh` — перезапуск SSH-сервера роутера |
-| `ext/catalog.json` | каталог расширений релиза: по нему «Система → Расширения» предлагает установку; входит в core-набор `SHA256SUMS` |
+| `panel/extensions.py` | загрузчик расширений: контракт api 2, изоляция от ядра, каталог релиза, обновления, предпросмотр `/api/update/check` и состояние установки из UI (`docs/EXTENSIONS.md`) |
+| `panel/ext_<id>.py`, `panel/static/ext_<id>.*`, `ext/<id>/` | расширения — то, что меняет роутер или другое ПО; `clients` — устройства и политика XKeen через Keenetic RCI, `ssh` — перезапуск SSH-сервера роутера; версии `1.1.0` |
+| `ext/catalog.json` | каталог расширений релиза (`id`, `title`, `version`, `summary`, `requires`): по нему раздел «Расширения» предлагает установку/обновление; входит в core-набор `SHA256SUMS` |
 | `templates/index.html`, `panel/static/` | UI без сборки |
 | `tests/` | unit/contract suite, meta-тесты CI и подписи; `tests/fake_rci.py` — заглушка Keenetic RCI (и стенд для ручной проверки UI) |
 | `install.sh`, `S99naivepanel`, `S99naiveproxy`, `docker-e2e.sh` | установка, init, E2E |
@@ -127,19 +127,33 @@ for f in panel/static/*.js; do node --check "$f"; done
   подписать `SHA256SUMS`.
 - Граница ядра: ядро — NaiveProxy и сама панель; всё, что меняет роутер или
   другое ПО, — расширение в `panel/ext_<id>.py` (контракт `docs/EXTENSIONS.md`,
-  ставится `install.sh --ext <id>` или из «Системы → Расширения»). Новая функция такого рода начинается с
+  ставится `install.sh --ext <id>` или из раздела «Расширения»). Новая функция такого рода начинается с
   расширения, а не с ядра. Открытого API сторонних плагинов нет: расширение —
-  код от root, ставятся только подписанные тем же ключом пакеты.
+  код от root, ставятся только подписанные тем же ключом пакеты. UI расширения —
+  только собственный `<dialog>` в слоте `dialogs` и `NP.open(fn)`; слоты
+  `overview`/`system` удалены в api 2, старые `api: 1` файлы не загружаются и
+  обновляются self-update тем же тегом.
 - Файлы расширений лежат плоско (`panel/ext_<id>*`), ядро их не импортирует. У
   каждого расширения свой подписанный набор `ext/<id>/SHA256SUMS` + `.minisig`;
   в core-набор они не входят. `ext/catalog.json` — наоборот, в core-наборе:
   новое расширение обязано получить запись в каталог (id, `title` =
-  `EXT['title']`, `summary`, `requires`), иначе из UI его не поставить.
+  `EXT['title']`, `version` = `EXT['version']`, `summary`, `requires`), иначе
+  из UI его не поставить. Изменение файлов расширения — поднять его
+  `EXT['version']` (кэш статики `?v=`), пересоздать и подписать его набор;
+  `tools/release_sign.py verify-repo` проверяет ядро и все наборы расширений.
   Установка из UI (`/api/extensions/<id>/install|remove`) запускает
   `install.sh` своего тега тем же путём, что self-update: значения — через
-  `NP_*` env, никаких позиционных аргументов после `sh -c`. Изменение файлов
-  расширения — пересоздать и подписать его набор;
-  `tools/release_sign.py verify-repo` проверяет ядро и все наборы расширений.
+  `NP_*` env, никаких позиционных аргументов после `sh -c`.
+- UI расширений — отдельный раздел навигации «Расширения» (шестой пункт,
+  хаб установленных/доступных) и собственные `<dialog>` расширений; ядро не
+  рисует их формы и не встраивает их в «Обзор»/«Систему». Обновление
+  установленного из хаба разрешено при `state != ok` или отличии версии от
+  каталога; `/api/update/check` добавляет `extensions: {new, updated} | null`
+  (предпросмотр по HTTPS, без установки) и зажигает `navFlagExtensions`.
+- Версия UI-контракта расширений — `API_VERSION = 2` (`api` в манифесте);
+  каталог релиза версионируется отдельно (`CATALOG_API_VERSION = 1`).
+  Релиз расширений — только вместе с панелью: отдельной ленты/тегов нет,
+  self-update обновляет установленные тем же тегом.
 
 ## Definition of Done
 

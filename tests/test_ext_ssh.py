@@ -227,24 +227,35 @@ def test_core_does_not_know_ssh_anymore(app, client):
     assert "NAIVEPANEL_SSH_INIT" not in app.cfg.CONF_KEYS
 
 
-# --- UI: карточка едет с расширением, а не с ядром -----------------------------
+# --- UI: диалог едет с расширением, а не с ядром -------------------------------
 
-def test_ui_card_ships_with_the_extension_not_the_core(app):
+def test_ui_dialog_ships_with_the_extension_not_the_core(app):
     html = UI_HTML.read_text(encoding="utf-8")
-    assert '<div data-ext-slot="system"></div>' in html
+    assert '<div data-ext-slot="system"></div>' not in html
+    assert '<div data-ext-slot="dialogs"></div>' in html
     core_js = UI_JS.read_text(encoding="utf-8")
     for needle in ("btnSshRestart", "sshInfo", "sshRestart", "Роутер / SSH"):
         assert needle not in html, needle
         assert needle not in core_js, needle
     js = EXT_JS.read_text(encoding="utf-8")
-    card = re.search(r"const CARD = ([\s\S]*?);\n", js).group(1)
-    assert '<h2 class="sect">Роутер / SSH</h2>' in card      # раздел «Системы» — как у ядра
-    assert '<div class="sect-row">' in card and 'id="sshInfo"' in card
-    assert 'data-action="sshRestart" id="btnSshRestart" disabled' in card, \
+    assert "const CARD =" not in js
+    dialog = re.search(r"const DIALOG = ([\s\S]*?);\n", js).group(1)
+    assert '<dialog id="sshDlg" aria-labelledby="sshTitle" aria-describedby="sshInfo">' in dialog
+    assert '<h2 id="sshTitle" tabindex="-1">SSH роутера</h2>' in dialog
+    for needle in ('class="edlg-head"', 'class="edlg-body"', 'class="edlg-foot"',
+                   'id="sshInfo"', 'id="sshReload"', 'data-action="sshReload"',
+                   'id="btnSshRestart"', 'data-action="sshRestart"',
+                   'data-action="sshClose"', 'id="btnSshClose"'):
+        assert needle in dialog, needle
+    assert 'data-action="sshRestart" id="btnSshRestart" disabled' in dialog, \
         "кнопка выключена, пока расширение не нашло init-скрипт"
-    assert "api.mount('system', CARD)" in js
-    assert "api.on('refresh', loadSsh)" in js and "api.on('offline', renderSsh)" in js
+    assert "api.mount('dialogs', DIALOG)" in js and "api.open(openSsh)" in js
+    assert "api.mount('system'" not in js and "api.on('refresh'" not in js
+    for act in ("sshClose", "sshReload", "sshRestart"):
+        assert f"api.action('{act}'," in js, act
+    assert "api.on('offline', renderSsh)" in js
     assert "NaivePanel.ext({id: 'ssh'" in js
+    assert js.rstrip().endswith("setup: init,\n  });\n})();")
     assert "#sshInfo" in EXT_CSS.read_text(encoding="utf-8")
     assert "#sshInfo" not in UI_CSS.read_text(encoding="utf-8")   # стили — в файле расширения
 
@@ -260,11 +271,15 @@ def _ui_node(tmp_path, script: str):
     return json.loads(result.stdout)
 
 
-def test_ui_script_renders_status_guards_the_button_and_reports_result(tmp_path):
+def test_ui_script_renders_dialog_and_reports_result(tmp_path):
     out = _ui_node(tmp_path, """
-const calls = {mounted: [], actions: {}, hooks: {}, flashes: [], offline: false, status: null, post: null};
+const calls = {mounted: [], actions: {}, hooks: {}, flashes: [], offline: false, status: null,
+               post: null, open: null, skip: null, shown: 0, closed: 0, focused: []};
 const els = {};
-const $ = (id) => els[id] || (els[id] = { disabled: true, textContent: '', title: '' });
+const $ = (id) => els[id] || (els[id] = { disabled: true, textContent: '', title: '', open: false,
+  showModal() { this.open = true; calls.shown++; },
+  close() { this.open = false; calls.closed++; },
+  focus() { calls.focused.push(id); }});
 const NP = {
   $, url: (p) => '/api/ext/ssh' + p,
   jget: async () => { if (calls.status instanceof Error) throw calls.status; return calls.status; },
@@ -277,46 +292,57 @@ const NaivePanel = { ext: (def) => {
   calls.def = def;
   def.setup({ $, url: NP.url, isOffline: NP.isOffline,
     mount: (slot, html) => calls.mounted.push([slot, html]),
+    open: (fn) => { calls.open = fn; },
     action: (name, fn) => { calls.actions[name] = fn; },
-    on: (event, fn) => { (calls.hooks[event] = calls.hooks[event] || []).push(fn); } });
+    on: (event, fn) => { (calls.hooks[event] = calls.hooks[event] || []).push(fn); },
+    skipCloseOnTab: (title, first) => { calls.skip = [title, first]; } });
   return NP;
 } };
 """ + EXT_JS.read_text(encoding="utf-8") + """
 (async () => {
   const out = { initialDisabled: $('btnSshRestart').disabled };
-  out.mounted = calls.mounted.map(([slot, html]) => [slot, html.indexOf('id="btnSshRestart"') >= 0]);
+  out.mounted = calls.mounted.map(([slot, html]) => [slot,
+    html.indexOf('id="sshDlg"') >= 0 && html.indexOf('id="btnSshRestart"') >= 0]);
+  out.skip = [calls.skip[0].textContent === '', typeof calls.skip[1]];
   calls.status = { available: true, init_script: '/opt/etc/init.d/S51dropbear' };
-  await calls.hooks.refresh[0]();
-  out.ready = [$('btnSshRestart').disabled, $('sshInfo').textContent, $('sshInfo').title.indexOf('/opt/etc/init.d/S51dropbear') >= 0];
+  await calls.open();
+  out.ready = [calls.shown, $('sshDlg').open, $('btnSshRestart').disabled,
+               $('sshInfo').textContent, $('sshInfo').title.indexOf('/opt/etc/init.d/S51dropbear') >= 0,
+               calls.focused.includes('sshTitle')];
   calls.offline = true; calls.hooks.offline[0]();
-  out.offline = $('btnSshRestart').disabled;
-  calls.offline = false;
+  out.offline = [$('btnSshRestart').disabled, $('sshReload').disabled];
+  calls.offline = false; calls.hooks.offline[0]();
   calls.post = { rc: 0, stdout: '', stderr: '' };
   await calls.actions.sshRestart();
   calls.post = { rc: 3, stdout: '', stderr: 'dropbear: bad config' };
   await calls.actions.sshRestart();
-  out.flashes = calls.flashes.map(([m, ok, ms]) => [m, ok]);
+  out.flashes = calls.flashes.map(([m, ok]) => [m, ok]);
   calls.status = { available: false, init_script: '/opt/etc/init.d/S51dropbear' };
-  await calls.hooks.refresh[0]();
+  await calls.actions.sshReload();
   out.missing = [$('btnSshRestart').disabled, $('sshInfo').textContent, $('sshInfo').title];
   calls.status = new Error('boom');
-  await calls.hooks.refresh[0]();
+  await calls.actions.sshReload();
   out.noData = [$('btnSshRestart').disabled, $('sshInfo').textContent];
+  calls.actions.sshClose();
+  out.closed = [calls.closed, $('sshDlg').open];
   out.errors = [calls.def.error('SSH init script not found — set NAIVEPANEL_SSH_INIT in panel.conf (default: /opt/etc/init.d/S51dropbear)'),
                 calls.def.error('timeout running /x restart'), calls.def.error('something else'), calls.def.error(42)];
   console.log(JSON.stringify(out));
 })();
 """)
     assert out["initialDisabled"] is True                     # до первого ответа кнопка выключена
-    assert out["mounted"] == [["system", True]]
-    assert out["ready"] == [False, "SSH: S51dropbear", True]
-    assert out["offline"] is True
+    assert out["mounted"] == [["dialogs", True]]
+    assert out["skip"][1] == "function"
+    assert out["ready"][:3] == [1, True, False]
+    assert out["ready"][3] == "SSH: S51dropbear" and out["ready"][4] is True and out["ready"][5] is True
+    assert out["offline"] == [True, True]
     assert out["flashes"] == [["SSH-сервер перезапущен", True],
                               ["SSH-сервер НЕ перезапустился: dropbear: bad config", False]]
     assert out["missing"] == [True, "SSH: init-скрипт не найден",
                               "init-скрипт не найден: /opt/etc/init.d/S51dropbear"
                               " — проверьте NAIVEPANEL_SSH_INIT в panel.conf"]
     assert out["noData"] == [True, "SSH: init-скрипт не найден"]
+    assert out["closed"] == [1, False]
     assert out["errors"][0].startswith("Init-скрипт SSH не найден")
     assert out["errors"][1].startswith("SSH-сервер не ответил")
     assert out["errors"][2:] == ["", ""]

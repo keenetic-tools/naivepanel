@@ -1,4 +1,5 @@
-// Расширение «clients» — «Устройства»: кто из клиентов роутера ходит через XKeen.
+// Расширение «clients» — «Устройства и XKeen»: кто из клиентов роутера ходит
+// через XKeen. Открывается собственным диалогом из раздела «Расширения».
 //
 // Скрипт расширения: шаблон подключает его после app.js, и всё нужное от ядра
 // приходит через NaivePanel.ext() (docs/EXTENSIONS.md). Имена закрыты в IIFE:
@@ -9,24 +10,13 @@
 // переключатель — это policy устройства в роутере (panel/ext_clients.py, через
 // RCI). Ядро XKeen не перезапускается, но соединения устройства рвутся — отсюда
 // подтверждение в обе стороны. Снимок стоит трёх запросов к роутеру: в 3-секундный
-// опрос не входит, читается при загрузке, открытии диалога и после переключения.
+// опрос не входит, читается при открытии диалога, по «Обновить» и после переключения.
 
 (function () {
   let clientsData = null;     // последний GET /api/ext/clients — устройства и политика XKeen
   let clientsBusy = false;    // летит PUT — чекбоксы выключены
   let clientsOpening = false; // диалог открывается (загружается список) — без повторного входа
-  let lastClientsInfo = '';   // строка счётчиков на «Обзоре»: text только при изменении
   let lastClientsKey = '';    // ключ данных списка: не перерисовывать без изменений (фокус)
-
-  // Карточка «Обзора» — той же строкой, что PAC: подпись слева, действие справа.
-  // Скрыта, пока /api/ext/clients не подтвердил, что XKeen установлен.
-  const CARD = '<div class="status-clients panel-section" id="clientsSection" hidden>'
-    + '<div class="sect-row">'
-    + '<div class="hint" id="clientsInfo">устройства в сети: …</div>'
-    + '<div class="actions"><button class="ghost" data-action="clientsOpen" id="btnClients"'
-    + ' title="Кто ходит в интернет через XKeen, а кто — напрямую. Переключение перезапускает'
-    + ' соединения устройства">Устройства…</button></div>'
-    + '</div></div>';
 
   // Диалог — тот же каркас, что #listenerDlg ядра (.edlg-*), но формы внутри
   // нет: каждая строка применяется сама (PUT /api/ext/clients/<mac>).
@@ -82,13 +72,16 @@
   }
 
   function init(api) {
-    api.mount('overview', CARD);
     api.mount('dialogs', DIALOG);
-    api.action('clientsOpen', openClients);
+    api.open(openClients);
     api.action('clientsClose', () => api.$('clientsDlg').close());
-    api.action('clientsReload', () => { api.$('clientsMsg').textContent = ''; loadClients(); });
-    api.on('refresh', loadClients);                      // после полного обновления данных
-    api.on('offline', () => renderClients(clientsData)); // кнопка и чекбоксы — по offline
+    api.action('clientsReload', async () => {
+      api.$('clientsMsg').textContent = '';
+      await loadClients();
+      lastClientsKey = '';
+      renderClientList();
+    });
+    api.on('offline', renderClients);
     api.skipCloseOnTab(api.$('clientsTitle'), () => api.$('clientList').querySelector('[data-client]:not(:disabled)')
       || api.$('btnClientsReload'));
     api.$('clientsDlg').addEventListener('change', (e) => {
@@ -104,30 +97,9 @@
     return forms[i];
   }
 
-  function clientsInfoText(d) {
-    if (!d || !d.available) return '';
-    if (d.state === 'error')
-      return d.error === 'auth' ? 'XKeen: API роутера требует токен доступа'
-                                : 'XKeen: API роутера не отвечает';
-    if (d.state === 'no_policy') return 'XKeen проксирует всех устройств — политики доступа в роутере нет';
-    const total = (d.counts && d.counts.total) || 0;
-    return 'в сети: ' + total + ' ' + plural(total, ['устройств', 'устройство', 'устройства'])
-      + ' · через XKeen: ' + ((d.counts && d.counts.in_xkeen) || 0);
-  }
-
-  function clientsInfoTitle(d) {
-    if (d.state === 'ok')
-      return 'Устройства в политике доступа XKeen ходят в интернет через прокси, остальные — напрямую'
-        + (d.core && d.core.running ? '' : '. Ядро XKeen не запущено: трафик политики идёт напрямую');
-    if (d.state === 'no_policy') return 'XKeen перехватывает трафик по метке политики доступа Keenetic';
-    if (d.state !== 'error') return '';
-    return d.error === 'auth'
-      ? 'Задайте NAIVEPANEL_KEENETIC_TOKEN в panel.conf и перезапустите панель'
-      : 'Панель читает устройства через локальный API роутера (RCI)';
-  }
-
   function clientsStateText(d) {
-    if (!d || !d.available) return '';
+    if (!d) return '';
+    if (!d.available) return 'XKeen не установлен — переключать устройства нельзя.';
     if (d.state === 'error') {
       return d.error === 'auth'
         ? 'API роутера требует токен доступа. Задайте NAIVEPANEL_KEENETIC_TOKEN в panel.conf и перезапустите панель. Токен создаётся в веб-интерфейсе Keenetic: «Управление» → «Пользователи и доступ» → «Токены доступа».'
@@ -183,7 +155,7 @@
     // строкой, подсказка под ним остаётся нейтральной
     NP.$('clientsWarn').textContent = warn ? 'Ядро XKeen не запущено: устройства в политике идут напрямую, минуя прокси.' : '';
     NP.$('clientsWarn').hidden = !warn;
-    NP.$('clientsState').textContent = clientsStateText(d);
+    NP.$('clientsState').textContent = clientsStateText(clientsData);
     NP.$('btnClientsReload').disabled = clientsBusy || NP.isOffline();
     const devices = ready ? (d.devices || []) : [];
     const key = JSON.stringify([ready, clientsBusy, NP.isOffline(), devices]);
@@ -197,40 +169,23 @@
       + (devices.map(renderClientRow).join('') || '<li class="empty">Устройства не найдены</li>');
   }
 
-  function renderClients(d) {
-    clientsData = d || null;
-    const sec = NP.$('clientsSection');
-    if (!sec) return;
-    const data = clientsData;
-    const on = !!(data && data.available);
-    sec.hidden = !on;
-    if (!on) return;
-    const text = clientsInfoText(data);
-    if (text !== lastClientsInfo) {
-      NP.$('clientsInfo').textContent = text;
-      lastClientsInfo = text;
-    }
-    NP.$('clientsInfo').title = clientsInfoTitle(data);
-    // политики в роутере нет — открывать нечего; ошибка, наоборот, объясняется в диалоге
-    NP.$('btnClients').hidden = data.state === 'no_policy';
-    NP.$('btnClients').disabled = clientsBusy || NP.isOffline();
-    renderClientList();
+  function renderClients() {
+    const dlg = NP.$('clientsDlg');
+    if (dlg && dlg.open) renderClientList();
   }
 
   async function loadClients() {
-    try { renderClients(await NP.jget(NP.url(''))); }
-    catch (e) { /* раздел необязательный: ошибка роутера приходит внутри ответа,
-                   обрыв связи покажет опрос статуса */ }
+    try { clientsData = await NP.jget(NP.url('')); }
+    catch (e) { clientsData = null; }   // состояние неизвестно — диалог покажет пусто/ошибку
   }
 
   async function openClients() {
     if (clientsBusy || clientsOpening || NP.isOffline() || NP.$('clientsDlg').open) return;
     // Кнопку-триггер не выключаем на время загрузки: disabled снимает с неё
-    // фокус, и закрытый диалог вернул бы его в body, а не на «Устройства…».
+    // фокус, и закрытый диалог вернул бы его в body, а не на «Открыть».
     clientsOpening = true;
     try { await loadClients(); }
     finally { clientsOpening = false; }
-    if (!clientsData || !clientsData.available) return;
     lastClientsKey = '';
     NP.$('clientsMsg').textContent = '';
     NP.$('clientsDlg').showModal();
@@ -262,6 +217,8 @@
     }
     clientsBusy = false;
     await loadClients();   // чекбоксы — по фактическому состоянию роутера
+    lastClientsKey = '';
+    if (NP.$('clientsDlg').open) renderClientList();
     // тосты под модальным диалогом затемнены — результат дублируем строкой в нём
     NP.$('clientsMsg').textContent = msg;
     NP.flash(msg, okResult);

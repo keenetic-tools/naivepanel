@@ -326,6 +326,19 @@ echo "==> extensions: the core ships without them; the release catalog lists the
   || { echo "FAIL: the ssh extension was installed with the core"; exit 1; }
 [ -f /opt/etc/naive/panel/ext-catalog.json ] \
   || { echo "FAIL: ext-catalog.json is not installed with the core"; exit 1; }
+# отдельный раздел «Расширения» в шаблоне (шестой пункт + секция), старых
+# слотов overview/system из api 1 больше нет
+curl -s http://127.0.0.1:8089/ > /tmp/page-ext.html
+grep -q 'data-view="extensions"' /tmp/page-ext.html \
+  || { echo "FAIL: extensions nav item is missing"; exit 1; }
+grep -q 'id="sec-extensions"' /tmp/page-ext.html \
+  || { echo "FAIL: extensions section is missing"; exit 1; }
+grep -q 'id="navFlagExtensions"' /tmp/page-ext.html \
+  || { echo "FAIL: extensions nav flag is missing"; exit 1; }
+if grep -q 'data-ext-slot="overview"' /tmp/page-ext.html \
+   || grep -q 'data-ext-slot="system"' /tmp/page-ext.html; then
+  echo "FAIL: old overview/system extension slots are still in the template"; exit 1
+fi
 ext_wait() {  # \$1=ожидалось «id:state,…» из installed (пусто — расширений нет), \$2=текст отказа
   ext_w=0
   for i in \$(seq 1 30); do
@@ -356,9 +369,11 @@ import json
 d = json.load(open("/tmp/ext-list.json", encoding="utf-8"))
 assert d["installed"] == [] and d["operation"] is None, d
 assert d["catalog_error"] is None, d
-# каталог этого релиза: оба расширения — с названием и описанием для карточки
+# каталог этого релиза: оба расширения — с версией, названием и описанием
 assert [e["id"] for e in d["available"]] == ["clients", "ssh"], d
+assert [e["version"] for e in d["available"]] == ["1.1.0", "1.1.0"], d
 assert all(e["title"] and e["summary"] for e in d["available"]), d
+assert d["updates"] == [], d
 PY
 echo "extensions before install: \$(cat /tmp/ext-list.json)"
 curl -s http://127.0.0.1:8089/ | grep -q '<div id="extBlock" hidden>' \
@@ -384,9 +399,10 @@ ext_wait "clients:ok" "panel did not come back after --ext"
 python3 - <<'PY'
 import json
 d = json.load(open("/tmp/ext-list.json", encoding="utf-8"))
-assert d["installed"] == [{"id": "clients", "title": "Устройства и XKeen", "version": "1.0.0",
+assert d["installed"] == [{"id": "clients", "title": "Устройства и XKeen", "version": "1.1.0",
                            "state": "ok", "error": None}], d
 assert [e["id"] for e in d["available"]] == ["ssh"], d    # поставленное больше не предлагается
+assert d["updates"] == [], d                              # версия совпала с каталогом
 PY
 echo "extensions after --ext clients: \$(cat /tmp/ext-list.json)"
 page=\$(curl -s http://127.0.0.1:8089/)
@@ -462,10 +478,11 @@ ext_wait "clients:ok" "panel did not answer after the refused installer run"
 echo "installed files untouched after the network error: OK"
 
 echo "==> extensions: install and remove from the panel UI"
-# То же, что кнопка «Установить» в «Системе»: панель скачивает установщик своего
-# тега и запускает его с --ext (значения — через окружение: busybox Keenetic не
-# передаёт позиционные аргументы после sh -c). Установщик перезапускает панель;
-# операцию закрывает уже перезапущенный процесс — по файлам на диске.
+# То же, что кнопка «Установить» в разделе «Расширения»: панель скачивает
+# установщик своего тега и запускает его с --ext (значения — через окружение:
+# busybox Keenetic не передаёт позиционные аргументы после sh -c). Установщик
+# перезапускает панель; операцию закрывает уже перезапущенный процесс — по
+# файлам на диске.
 code=\$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8089/api/extensions/ssh/install)
 [ "\$code" = "403" ] || { echo "FAIL: UI install answered \$code without CSRF (expect 403)"; exit 1; }
 code=\$(curl -s -o /dev/null -w '%{http_code}' \$H -X POST http://127.0.0.1:8089/api/extensions/nosuch/install)
@@ -485,12 +502,13 @@ python3 - <<'PY'
 import json
 d = json.load(open("/tmp/ext-list.json", encoding="utf-8"))
 by_id = {e["id"]: e for e in d["installed"]}
-assert by_id["ssh"] == {"id": "ssh", "title": "SSH роутера", "version": "1.0.0",
+assert by_id["ssh"] == {"id": "ssh", "title": "SSH роутера", "version": "1.1.0",
                         "state": "ok", "error": None}, d
 # операцию закрыл уже перезапущенный процесс панели — по файлам на диске
 assert d["operation"]["phase"] == "done", d
 assert (d["operation"]["op"], d["operation"]["id"]) == ("install", "ssh"), d
 assert d["available"] == [], d
+assert d["updates"] == [], d
 events = [json.loads(l) for l in open("/opt/etc/naive/panel/audit.jsonl", encoding="utf-8") if l.strip()]
 assert [e for e in events if e["event"] == "extension.install" and e["id"] == "ssh"], events[-5:]
 PY
@@ -544,6 +562,7 @@ import json
 d = json.load(open("/tmp/ext-list.json", encoding="utf-8"))
 assert [e["id"] for e in d["installed"]] == ["clients"], d
 assert [e["id"] for e in d["available"]] == ["ssh"], d
+assert d["updates"] == [], d
 assert d["operation"]["phase"] == "done", d
 assert (d["operation"]["op"], d["operation"]["id"]) == ("remove", "ssh"), d
 events = [json.loads(l) for l in open("/opt/etc/naive/panel/audit.jsonl", encoding="utf-8") if l.strip()]

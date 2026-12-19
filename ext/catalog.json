@@ -4,12 +4,14 @@
     {
       "id": "clients",
       "title": "Устройства и XKeen",
+      "version": "1.1.0",
       "summary": "Кто из устройств роутера ходит через XKeen: переключатель политики доступа Keenetic.",
       "requires": "Keenetic с установленным XKeen"
     },
     {
       "id": "ssh",
       "title": "SSH роутера",
+      "version": "1.1.0",
       "summary": "Состояние SSH-сервера роутера и его перезапуск."
     }
   ]

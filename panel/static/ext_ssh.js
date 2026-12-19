@@ -1,23 +1,37 @@
-// Расширение «ssh» (panel/ext_ssh.py): карточка «Роутер / SSH» в «Системе» —
-// init-скрипт SSH-сервера роутера и его перезапуск. Скрипт расширения шаблон
-// подключает после app.js, и всё нужное от ядра приходит через NaivePanel.ext()
-// (docs/EXTENSIONS.md); имена закрыты в IIFE.
+// Расширение «ssh» (panel/ext_ssh.py): собственный диалог «SSH роутера» из
+// раздела «Расширения» — init-скрипт SSH-сервера роутера и его перезапуск.
+// Скрипт расширения шаблон подключает после app.js, и всё нужное от ядра
+// приходит через NaivePanel.ext() (docs/EXTENSIONS.md); имена закрыты в IIFE.
 //
 // Кнопка активна, только если расширение нашло init-скрипт. Действие штатное,
-// но рвёт SSH-сессии — поэтому подтверждение. В отличие от ядра состояние
-// читается своим запросом (GET /api/ext/ssh), а не из 3-секундного /api/status.
+// но рвёт SSH-сессии — поэтому подтверждение. Состояние читается своим запросом
+// (GET /api/ext/ssh) при открытии диалога и по «Обновить», а не из /api/status.
 
 (function () {
   let sshData = null;    // последний GET /api/ext/ssh: найден ли init-скрипт
   let sshBusy = false;   // летит POST /api/ext/ssh/restart
 
-  // Карточка — та же строка «статус + действие», что у разделов ядра.
-  const CARD = '<h2 class="sect">Роутер / SSH</h2>'
-    + '<div class="sect-row">'
-    + '<div id="sshInfo">SSH: …</div>'
-    + '<div class="actions"><button data-action="sshRestart" id="btnSshRestart" disabled'
-    + ' title="Перезапустить SSH-сервер роутера">Перезапустить SSH</button></div>'
-    + '</div>';
+  // Диалог — тот же каркас, что у диалогов ядра (.edlg-*), без формы:
+  // состояние и две кнопки действия.
+  const CLOSE = '<svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor"'
+    + ' stroke-width="2" stroke-linecap="round" aria-hidden="true">'
+    + '<path d="M4 4l8 8M12 4l-8 8"/></svg>';
+  const DIALOG = '<dialog id="sshDlg" aria-labelledby="sshTitle" aria-describedby="sshInfo">'
+    + '<div class="edlg-head">'
+    + '<h2 id="sshTitle" tabindex="-1">SSH роутера</h2>'
+    + '<button type="button" class="close" id="btnSshClose" data-action="sshClose"'
+    + ' aria-label="Закрыть" title="Закрыть (Esc)">' + CLOSE + '</button>'
+    + '</div>'
+    + '<div class="edlg-body">'
+    + '<p id="sshInfo" class="hint" role="status">SSH: …</p>'
+    + '</div>'
+    + '<div class="edlg-foot">'
+    + '<div class="dlg-actions">'
+    + '<button type="button" class="ghost" data-action="sshReload" id="sshReload"'
+    + ' title="Перечитать статус SSH-сервера">Обновить</button>'
+    + '<button type="button" class="ghost" data-action="sshRestart" id="btnSshRestart" disabled'
+    + ' title="Перезапустить SSH-сервер роутера">Перезапустить SSH</button>'
+    + '</div></div></dialog>';
 
   // Технический ключ сервера → текст; 503 приходит с путём-подсказкой в описании.
   function errorText(msg) {
@@ -32,10 +46,11 @@
   }
 
   function renderSsh() {
-    const info = NP.$('sshInfo'), btn = NP.$('btnSshRestart');
+    const info = NP.$('sshInfo'), btn = NP.$('btnSshRestart'), reload = NP.$('sshReload');
     const available = !!(sshData && sshData.available);
     const path = (sshData && sshData.init_script) || '';
     btn.disabled = !available || sshBusy || NP.isOffline();
+    reload.disabled = sshBusy || NP.isOffline();
     info.textContent = 'SSH: ' + (available ? (path.split('/').pop() || path) : 'init-скрипт не найден');
     info.title = available
       ? 'SSH-сервер роутера, init-скрипт: ' + path
@@ -55,6 +70,14 @@
       sshData = null;              // состояние неизвестно — кнопка выключена
     }
     renderSsh();
+  }
+
+  async function openSsh() {
+    if (sshBusy || NP.isOffline() || NP.$('sshDlg').open) return;
+    await loadSsh();
+    NP.$('sshDlg').showModal();
+    renderSsh();
+    NP.$('sshTitle').focus({preventScroll: true});
   }
 
   async function sshRestart() {
@@ -86,11 +109,16 @@
   }
 
   function init(api) {
-    api.mount('system', CARD);
+    api.mount('dialogs', DIALOG);
+    api.open(openSsh);
+    api.action('sshClose', () => api.$('sshDlg').close());
+    api.action('sshReload', loadSsh);
     api.action('sshRestart', sshRestart);
-    api.on('refresh', loadSsh);        // при загрузке и после полного обновления данных
-    api.on('offline', renderSsh);      // без связи кнопка выключена
+    api.on('offline', renderSsh);      // без связи кнопки выключены
+    api.skipCloseOnTab(api.$('sshTitle'), () => api.$('btnSshRestart'));
   }
 
-  const NP = NaivePanel.ext({id: 'ssh', title: 'SSH роутера', error: errorText, setup: init});
+  const NP = NaivePanel.ext({id: 'ssh', title: 'SSH роутера', error: errorText,
+    setup: init,
+  });
 })();

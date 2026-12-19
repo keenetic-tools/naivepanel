@@ -605,24 +605,19 @@ def _escaper() -> str:
 
 def test_ui_card_and_dialog_ship_with_the_extension_not_the_core(app):
     html = UI_HTML.read_text(encoding="utf-8")
-    assert len(re.findall(r'<a [^>]*data-view="', html)) == 5   # лента навигации не растёт
-    overview = re.search(r'<section[^>]*id="sec-overview"[\s\S]*?</section>', html).group(0)
-    # ядро даёт только пустые слоты; карточку «Обзора» и диалог вставляет скрипт
-    # расширения (NaivePanel.ext().mount)
-    assert '<div data-ext-slot="overview"></div>' in overview
+    assert len(re.findall(r'<a [^>]*data-view="', html)) == 6   # шесть разделов, включая «Расширения»
+    assert 'data-ext-slot="overview"' not in html and 'data-ext-slot="system"' not in html
     assert '<div data-ext-slot="dialogs"></div>' in html
-    assert '<div data-ext-slot="system"></div>' in html
     for needle in ("clientsDlg", "clientsSection", "clientsTitle", "clientList", "XKeen"):
         assert needle not in html, needle
     # id не совпадает с hash представлений — браузер не будет скроллить к элементу
     assert 'id="overview"' not in html and 'id="settings"' not in html
 
     js = EXT_JS.read_text(encoding="utf-8")
-    card = re.search(r"const CARD = ([\s\S]*?);\n", js).group(1)
-    assert 'class="status-clients panel-section" id="clientsSection" hidden' in card, \
-        "блок устройств скрыт, пока /api/ext/clients не подтвердил XKeen"
-    assert 'data-action="clientsOpen"' in card and 'id="btnClients"' in card
-    assert 'class="hint" id="clientsInfo"' in card
+    assert "const CARD =" not in js and "clientsSection" not in js
+    assert "api.mount('dialogs', DIALOG)" in js and "api.open(openClients)" in js
+    assert "api.mount('overview'" not in js and "api.on('refresh'" not in js
+    assert "api.action('clientsOpen'" not in js
     dialog = re.search(r"const DIALOG = ([\s\S]*?);\n", js).group(1)
     assert '<dialog id="clientsDlg" aria-labelledby="clientsTitle" aria-describedby="clientsState">' in dialog, \
         "устройства управляются из нативного dialog"
@@ -632,8 +627,8 @@ def test_ui_card_and_dialog_ship_with_the_extension_not_the_core(app):
                    'data-action="clientsReload"', 'id="btnClientsReload"',
                    'class="edlg-head"', 'class="edlg-body"', 'class="edlg-foot"'):
         assert needle in dialog, needle
-    # nonce-CSP: inline-обработчиков нет ни в разметке расширения, ни в слотах ядра
-    assert not re.search(r'\son(click|change)=', card + dialog)
+    # nonce-CSP: inline-обработчиков нет ни в разметке расширения
+    assert not re.search(r'\son(click|change)=', dialog)
     assert "innerHTML" not in _ext_fn("init")
     # шаблон подключает скрипт и стили расширения после своих и только у загрузившихся
     assert re.search(r"\{% if e\.js %\}<script src=\"\{\{ url_for\('static', filename=e\.js, v=e\.version\) \}\}\"></script>",
@@ -643,18 +638,21 @@ def test_ui_card_and_dialog_ship_with_the_extension_not_the_core(app):
 
 def test_ui_extension_js_contracts(app):
     js = EXT_JS.read_text(encoding="utf-8")
-    for name in ("plural", "clientsInfoText", "clientsInfoTitle", "clientsStateText",
+    for name in ("plural", "clientsStateText",
                  "clientByMac", "clientLocked", "clientBadges", "renderClientRow",
                  "renderClientList", "renderClients", "loadClients", "openClients",
                  "clientToggle", "init", "errorText"):
         assert _ext_fn(name), name
     init = _ext_fn("init")
-    for act in ("clientsOpen", "clientsClose", "clientsReload"):
+    assert "api.mount('dialogs', DIALOG)" in init and "api.open(openClients)" in init
+    assert "api.mount('overview'" not in init and "api.on('refresh'" not in init
+    for act in ("clientsClose", "clientsReload"):
         assert f"api.action('{act}'," in init, act
-    assert "api.mount('overview', CARD)" in init and "api.mount('dialogs', DIALOG)" in init
-    assert "api.on('refresh', loadClients)" in init          # после полного обновления
-    assert "api.on('offline', () => renderClients(clientsData))" in init
+    assert "api.action('clientsOpen'" not in init
+    assert "api.on('offline', renderClients)" in init
     assert "NP.jget(NP.url(''))" in _ext_fn("loadClients")
+    assert "clientsStateText(clientsData)" in _ext_fn("renderClientList")
+    assert "if (!d.available)" in _ext_fn("clientsStateText")
     toggle = _ext_fn("clientToggle")
     assert "NP.jput(NP.url('/' + encodeURIComponent(mac)), {enabled: want})" in toggle
     assert "NP.askConfirm(" in toggle and "{ok: want ? 'Включить' : 'Выключить'}" in toggle
@@ -673,7 +671,7 @@ def test_ui_extension_js_contracts(app):
     # регистрация — последним выражением файла: register() зовёт init() сразу,
     # а state и разметка выше (let/const) должны быть уже объявлены
     assert js.rstrip().endswith("setup: init,\n  });\n})();")
-    assert "const NP = NaivePanel.ext({" in js and js.index("const CARD =") < js.index("const NP =")
+    assert "const NP = NaivePanel.ext({" in js and js.index("const DIALOG =") < js.index("const NP =")
 
     # ядро: только хуки и реестр — ни одного знания о расширении
     core = UI_JS.read_text(encoding="utf-8")
@@ -688,6 +686,7 @@ def test_ui_extension_js_contracts(app):
 
 def test_ui_extension_css_uses_dialog_frame_and_tokens(app):
     css = EXT_CSS.read_text(encoding="utf-8")
+    assert ".status-clients" not in css                  # карточки «Обзора» больше нет
     assert re.search(r"#clientsDlg\[open\] \{ display:flex; flex-direction:column; \}", css)
     assert re.search(r"@media \(max-width:800px\) \{[\s\S]*?"
                      r"#clientsDlg \{ position:fixed; inset:0; width:100%; height:100dvh;", css)
@@ -712,22 +711,11 @@ def test_ui_extension_css_uses_dialog_frame_and_tokens(app):
 # --- UI: поведение в node -----------------------------------------------------
 
 def test_ui_clients_text_helpers(app, tmp_path):
-    script = "\n".join(_ext_fn(name) for name in ("plural", "clientsInfoText",
-                                                   "clientsStateText")) + """
-const counts = (total, in_xkeen) => ({total, in_xkeen});
+    script = "\n".join(_ext_fn(name) for name in ("plural", "clientsStateText")) + """
 console.log(JSON.stringify({
   plural: [22, 1, 2, 5, 11, 14, 21, 0].map(n => plural(n, ['устройств', 'устройство', 'устройства'])),
-  info: [
-    clientsInfoText(null),
-    clientsInfoText({available: false}),
-    clientsInfoText({available: true, state: 'ok', counts: counts(22, 12)}),
-    clientsInfoText({available: true, state: 'ok', counts: counts(1, 0)}),
-    clientsInfoText({available: true, state: 'ok', counts: counts(2, 2)}),
-    clientsInfoText({available: true, state: 'no_policy'}),
-    clientsInfoText({available: true, state: 'error', error: 'auth'}),
-    clientsInfoText({available: true, state: 'error', error: 'unreachable'}),
-  ],
   state: [
+    clientsStateText({available: false}),
     clientsStateText({available: true, state: 'ok', core: {running: true}}),
     clientsStateText({available: true, state: 'ok', core: {running: false}}),
     clientsStateText({available: true, state: 'no_policy'}),
@@ -740,16 +728,8 @@ console.log(JSON.stringify({
     out = _ui_node(tmp_path, script)
     assert out["plural"] == ["устройства", "устройство", "устройства", "устройств",
                              "устройств", "устройств", "устройство", "устройств"]
-    assert out["info"] == [
-        "", "",
-        "в сети: 22 устройства · через XKeen: 12",
-        "в сети: 1 устройство · через XKeen: 0",
-        "в сети: 2 устройства · через XKeen: 2",
-        "XKeen проксирует всех устройств — политики доступа в роутере нет",
-        "XKeen: API роутера требует токен доступа",
-        "XKeen: API роутера не отвечает",
-    ]
-    running, stopped, no_policy, auth, unreachable, empty = out["state"]
+    unavailable, running, stopped, no_policy, auth, unreachable, empty = out["state"]
+    assert "XKeen не установлен" in unavailable
     hint = "Отметьте устройства, которые должны ходить в интернет через XKeen. " \
         "Переключение перезапускает соединения устройства."
     assert running == hint
@@ -802,13 +782,12 @@ console.log(JSON.stringify({
 
 
 def test_ui_clients_dialog_flow(app, tmp_path):
-    """Диалог на стабах: карточка, открытие, переключение, отмена, ошибка, offline.
-    Ядро расширению — только handle NP (контракт api 1)."""
+    """Диалог на стабах: открытие при отсутствии XKeen/ошибке RCI, список,
+    переключение, отмена, ошибка, offline и закрытый диалог."""
     script = _escaper() + "\n" + "\n".join(_ext_fn(name) for name in (
-        "plural", "clientsInfoText", "clientsInfoTitle", "clientsStateText",
-        "clientByMac", "clientLocked", "clientBadges", "renderClientRow",
-        "renderClientList", "renderClients", "loadClients", "openClients",
-        "clientToggle")) + """
+        "plural", "clientsStateText", "clientByMac", "clientLocked", "clientBadges",
+        "renderClientRow", "renderClientList", "renderClients", "loadClients",
+        "openClients", "clientToggle")) + """
 const els = {}, focusLog = [];
 function el(id) {
   if (!els[id]) {
@@ -826,14 +805,13 @@ function el(id) {
   return els[id];
 }
 let clientsData = null, clientsBusy = false, clientsOpening = false, offline = false;
-let lastClientsInfo = '', lastClientsKey = '';
+let lastClientsKey = '';
 const log = {puts: [], gets: 0, confirms: [], flashes: []};
-let opening = null;   // что с кнопкой-триггером во время загрузки диалога
-const jgetReal = async (url) => { log.gets++; return Promise.resolve(JSON.parse(JSON.stringify(data))); };
-let confirmAnswer = true, putFails = false, busySeen = null;
+let data = null, failGet = false, confirmAnswer = true, putFails = false, busySeen = null;
 async function jget(url) {
-  opening = {disabled: el('btnClients').disabled};
-  return jgetReal(url);
+  log.gets++;
+  if (failGet) throw new Error('нет связи с панелью');
+  return JSON.parse(JSON.stringify(data));
 }
 function jput(url, body) {
   busySeen = /data-client="a4:cf:12:00:00:02"[^>]*disabled/.test(el('clientList').innerHTML);
@@ -847,41 +825,59 @@ const NP = {$: (id) => el(id), esc: escapeHtml, isOffline: () => offline,
 const dev = (over) => Object.assign({mac: 'a4:cf:12:00:00:01', name: 'Phone', ip: '192.168.1.23',
   active: true, registered: true, access: true, schedule: '', policy: 'Policy0', policy_desc: 'XKeen',
   in_xkeen: true, conform: null}, over);
-const data = {available: true, state: 'ok', error: null, policy: {id: 'Policy0', description: 'xkeen'},
+const dataOk = {available: true, state: 'ok', error: null, policy: {id: 'Policy0', description: 'xkeen'},
   core: {running: true}, counts: {total: 3, online: 2, in_xkeen: 1},
   devices: [dev({}),
             dev({mac: 'a4:cf:12:00:00:02', name: 'TV', ip: '', active: false, in_xkeen: false, policy: '', policy_desc: ''}),
             dev({mac: 'a4:cf:12:00:00:03', name: 'Tablet', registered: false, in_xkeen: false, policy: '', policy_desc: ''})]};
 const out = {};
 (async () => {
-  renderClients({available: false, state: 'off', devices: []});
-  out.hiddenWhenAbsent = el('clientsSection').hidden === true;
-  renderClients(data);
-  out.info = el('clientsInfo').textContent;
-  out.title = el('clientsInfo').title;
-  out.shown = el('clientsSection').hidden === false && el('btnClients').hidden === false;
-  out.listUntouchedWhileClosed = el('clientList').renders === 0;
-  renderClients(Object.assign({}, data, {state: 'no_policy', policy: null}));
-  out.noPolicy = el('btnClients').hidden === true && el('clientsInfo').textContent;
+  // XKeen не установлен — диалог всё равно открывается и объясняет состояние
+  data = {available: false, state: 'off', error: null, policy: null, core: {running: false},
+          counts: {total: 0, online: 0, in_xkeen: 0}, devices: []};
   await openClients();
-  out.triggerKeepsFocus = opening && opening.disabled === false;
+  out.absentOpen = el('clientsDlg').open;
+  out.absentState = el('clientsState').textContent;
+  out.absentListHidden = el('clientList').hidden === true;
+  out.absentReloadEnabled = el('btnClientsReload').disabled === false;
+  out.focusedTitle = focusLog.includes('clientsTitle');
+  el('clientsDlg').close();
+
+  // ошибка RCI (нет токена) — тоже открытый диалог с объяснением
+  data = {available: true, state: 'error', error: 'auth', policy: null,
+          core: {running: false}, counts: {total: 0, online: 0, in_xkeen: 0}, devices: []};
+  await openClients();
+  out.authState = el('clientsState').textContent;
+  out.authListHidden = el('clientList').hidden === true;
+  el('clientsDlg').close();
+
+  // нормальный список устройств
+  data = dataOk;
+  await openClients();
   out.dialogOpen = el('clientsDlg').open === true;
-  out.stateText = el('clientsState').textContent;
-  out.warnOff = el('clientsWarn').hidden === true && el('clientsWarn').textContent === '';
   out.rows = (el('clientList').innerHTML.match(/<label /g) || []).length;
   out.head = el('clientList').innerHTML.includes('<span>Устройство</span><span>через XKeen</span></li>');
+  out.stateText = el('clientsState').textContent;
+  out.warnOff = el('clientsWarn').hidden === true && el('clientsWarn').textContent === '';
   out.unregisteredDisabled = /data-client="a4:cf:12:00:00:03"[^>]*disabled/.test(el('clientList').innerHTML);
-  out.focusedTitle = focusLog.includes('clientsTitle');
   const renders = el('clientList').renders;
-  renderClients(JSON.parse(JSON.stringify(data)));
+  renderClients();
   out.noRerenderOnSameData = el('clientList').renders === renders;
-  renderClients(Object.assign({}, data, {core: {running: false}}));
+  clientsData = Object.assign({}, dataOk, {core: {running: false}});
+  lastClientsKey = '';
+  renderClientList();
   out.warnOnWhenCoreStopped = el('clientsWarn').hidden === false
     && el('clientsWarn').textContent === 'Ядро XKeen не запущено: устройства в политике идут напрямую, минуя прокси.'
     && el('clientsState').textContent === out.stateText;
-  renderClients(Object.assign({}, data, {core: {running: false}, state: 'error', error: 'auth'}));
-  out.warnOnlyWhenReady = el('clientsWarn').hidden === true;
-  renderClients(JSON.parse(JSON.stringify(data)));
+  clientsData = JSON.parse(JSON.stringify(dataOk));
+  lastClientsKey = '';
+  renderClientList();
+  renderClients();
+  offline = true;
+  renderClients();
+  out.offline = el('btnClientsReload').disabled === true
+    && /data-client="a4:cf:12:00:00:01"[^>]*disabled/.test(el('clientList').innerHTML);
+  offline = false;
 
   el('clientList')._q = (sel) => ({disabled: false, focus() { focusLog.push('input:' + sel); }});
   await clientToggle({dataset: {client: 'a4:cf:12:00:00:02'}, checked: true});
@@ -915,24 +911,28 @@ const out = {};
   out.busyGuard = guarded.checked === false;
   clientsBusy = false;
 
+  // закрытый диалог renderClients не трогает
+  el('clientsDlg').close();
+  const rendersClosed = el('clientList').renders;
+  renderClients();
+  out.closedNoRender = el('clientList').renders === rendersClosed;
+  // offline запрещает открытие из хаба
   offline = true;
-  renderClients(JSON.parse(JSON.stringify(data)));
-  out.offline = el('btnClients').disabled === true
-    && /data-client="a4:cf:12:00:00:01"[^>]*disabled/.test(el('clientList').innerHTML);
-  out.openRefused = (await (async () => { el('clientsDlg').open = false; await openClients(); return el('clientsDlg').open; })()) === false;
+  await openClients();
+  out.openRefused = el('clientsDlg').open === false;
   offline = false;
   console.log(JSON.stringify(out));
 })();
 """
     out = _ui_node(tmp_path, script)
-    assert out["hiddenWhenAbsent"] and out["shown"] and out["listUntouchedWhileClosed"]
-    assert out["info"] == "в сети: 3 устройства · через XKeen: 1"
-    assert "напрямую" in out["title"] and "не запущено" not in out["title"]
-    assert out["noPolicy"] == "XKeen проксирует всех устройств — политики доступа в роутере нет"
-    assert out["triggerKeepsFocus"]                      # disabled на триггере роняет фокус в body
-    assert out["dialogOpen"] and out["rows"] == 3 and out["head"]
-    assert out["warnOff"] and out["warnOnWhenCoreStopped"] and out["warnOnlyWhenReady"]
-    assert out["unregisteredDisabled"] and out["focusedTitle"] and out["noRerenderOnSameData"]
+    assert out["absentOpen"] is True and "XKeen не установлен" in out["absentState"]
+    assert out["absentListHidden"] and out["absentReloadEnabled"]
+    assert "NAIVEPANEL_KEENETIC_TOKEN" in out["authState"] and out["authListHidden"]
+    assert out["focusedTitle"] and out["dialogOpen"]
+    assert out["rows"] == 3 and out["head"]
+    assert out["warnOff"] and out["warnOnWhenCoreStopped"]
+    assert out["unregisteredDisabled"] and out["noRerenderOnSameData"]
+    assert out["closedNoRender"] and out["openRefused"]
     assert out["stateText"].startswith("Отметьте устройства")
     msg, opts = out["confirmOn"]
     assert msg == ("Устройство «TV» будет ходить в интернет через XKeen.\n"
@@ -947,4 +947,4 @@ const out = {};
     assert out["msgOk"] == "Устройство «TV» ходит через XKeen" and out["flashOk"] == [out["msgOk"], True]
     assert out["cancelReverts"]
     assert out["msgErr"] == "Роутер отклонил команду. x" and out["flashErr"] == [out["msgErr"], False]
-    assert out["refetchAfterError"] and out["busyGuard"] and out["offline"] and out["openRefused"]
+    assert out["refetchAfterError"] and out["busyGuard"] and out["offline"]

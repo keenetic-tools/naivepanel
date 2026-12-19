@@ -516,6 +516,11 @@
   .dlg-msg.bad { color:var(--err); }
   #updDlg { width:min(560px, calc(100vw - 32px)); max-width:none;
             max-height:calc(100dvh - 32px); overflow:auto; }
+  /* Предпросмотр изменений расширений в «Что нового» */
+  #notesExt { margin-top:var(--sp-3); }
+  #notesExt p { margin:0 0 var(--sp-1); font-size:var(--fs-12); color:var(--mut); }
+  #notesExtList { margin:0; padding-left:18px; font-size:var(--fs-12); }
+  #notesExtList li { margin:2px 0; }
   .upd-status { padding:var(--sp-3); border-left:2px solid var(--acc);
                 border-radius:0 var(--r-s) var(--r-s) 0; background:var(--acc-tint); }
   .upd-status.failed { border-left-color:var(--err); background:var(--err-tint); }
@@ -543,7 +548,7 @@
      а пользователь видит toast (двойной вывод был бы шумным). */
   .sr-only { position:absolute; width:1px; height:1px; margin:-1px; overflow:hidden;
              clip:rect(0 0 0 0); white-space:nowrap; }
-  /* Пять представлений: sidebar на desktop, sticky-лента на меньших экранах. */
+  /* Шесть представлений: sidebar на desktop, sticky-лента на меньших экранах. */
   #secNav { display:flex; gap:var(--sp-1); padding:var(--sp-1) 14px; overflow-x:auto;
             scrollbar-width:none; background:var(--hdr-blur); border-bottom:1px solid var(--border); }
   #secNav::-webkit-scrollbar { display:none; }
@@ -632,7 +637,7 @@
     .status-check { grid-template-columns:1fr; }
     .status-check .spark { grid-column:auto; }
     .secondary-actions { max-width:none; }
-    /* все пять разделов видны разом: при 375px помещается 359px текста */
+    /* шесть разделов: лента делит ширину, при нехватке — горизонтальный скролл */
     #secNav { padding:var(--sp-1) var(--sp-2); gap:0; }
     #secNav a { padding:8px var(--sp-1); font-size:var(--fs-12); border-radius:var(--r-s); }
     #secNav a { min-height:44px; }

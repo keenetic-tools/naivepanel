@@ -68,6 +68,8 @@ const ERROR_RU = {
 // уходит в консоль и одним тостом, ядро работает дальше.
 const EXT_ERRORS = [];              // {id, map, fn}: технические ключи → русский текст
 const EXT_HOOKS = {refresh: [], offline: []};   // хуки расширений: {id, title, fn}
+const EXT_OPENERS = new Map();      // id → guarded open-fn диалога расширения (для хаба)
+let EXT_OPENED_ID = null;           // id диалога, открытого из хаба: вернуть фокус на «Открыть»
 const EXT_FAILED = new Set();       // кому тост об ошибке уже показали (по одному на сессию)
 
 function extFailed(id, title, err) {
@@ -102,7 +104,7 @@ function extEmit(event, arg) {
 }
 
 // Регистрация расширения. Возвращает замороженный handle — единственное, что
-// расширению положено знать о ядре (контракт api 1, docs/EXTENSIONS.md).
+// расширению положено знать о ядре (контракт api 2, docs/EXTENSIONS.md).
 function NaivePanelExt(def) {
   const id = def && def.id, title = (def && def.title) || id;
   if (typeof id !== 'string' || !/^[a-z0-9]+$/.test(id))
@@ -129,14 +131,26 @@ function NaivePanelExt(def) {
     askConfirm, flash, announce, humanError,
     isOffline: () => offline,
     skipCloseOnTab,
-    // слоты — в templates/index.html (data-ext-slot): карточки на «Обзоре» и в
-    // «Системе», диалоги — в конец body
+    // слот остался один — dialogs (в конец body): карточки в «Обзор»/«Систему»
+    // расширения больше не вставляют
     mount(slot, html) {
       alive();
+      if (slot !== 'dialogs')
+        throw new Error('NaivePanel.ext: unknown slot "' + slot + '"');
       const host = document.querySelector('[data-ext-slot="' + slot + '"]');
       if (!host) throw new Error('NaivePanel.ext: unknown slot "' + slot + '"');
       host.insertAdjacentHTML('beforeend', html);
       return host;
+    },
+    // функция открытия собственного диалога расширения из хаба «Открыть»
+    open(fn) {
+      alive();
+      if (typeof fn !== 'function')
+        throw new Error('NaivePanel.ext: open requires a function');
+      if (EXT_OPENERS.has(id))
+        throw new Error('NaivePanel.ext: open is already registered for "' + id + '"');
+      EXT_OPENERS.set(id, guarded(fn));
+      extNotifyOpeners();
     },
     // data-action расширения: тот же делегированный клик, что у ядра (nonce-CSP)
     action(name, fn) {
@@ -166,6 +180,8 @@ function NaivePanelExt(def) {
       for (let i = list.length - 1; i >= 0; i--) if (list[i].id === id) list.splice(i, 1);
     }
     mine.forEach((name) => { delete ACTIONS[name]; });
+    EXT_OPENERS.delete(id);
+    extNotifyOpeners();
     // не pop(): пока ждали async setup, могли зарегистрироваться другие
     const at = EXT_ERRORS.findIndex((e) => e.id === id);
     if (at >= 0) EXT_ERRORS.splice(at, 1);
@@ -184,10 +200,22 @@ function NaivePanelExt(def) {
   return NP;
 }
 
+function extNotifyOpeners() {
+  // хаб показывает «Открыть» по EXT_OPENERS: смена реестра перерисовывает его
+  if (typeof extRefreshHub === 'function') extRefreshHub();
+}
+
+function extOpen(id) {
+  const fn = EXT_OPENERS.get(id);
+  if (!fn) return undefined;
+  EXT_OPENED_ID = id;
+  return fn();
+}
+
 const NaivePanel = Object.freeze({ext: NaivePanelExt});
 
 // --- Расширения: что стоит и что можно поставить -----------------------------
-// Блок «Расширения» в «Системе» рисуется по /api/extensions: установленные (и
+// Раздел «Расширения» рисуется по /api/extensions: установленные (и
 // как загрузились) и доступные из каталога релиза. Установка и удаление идут
 // установщиком текущего релиза — тем же, что обновление панели: он сверяет
 // подпись набора расширения и в конце перезапускает панель. Итог операции
@@ -254,35 +282,72 @@ function extOpText(op, d) {
     + title + '»: ' + (extOpError(op) || 'причина неизвестна');
 }
 
+function extRefreshHub() {
+  if (extData) renderExtensions(extData);
+}
+
+// Диалог расширения закрыт (закрытие/Esc/✕): вернуть фокус на «Открыть».
+// Кнопку ищем заново: пока диалог был открыт, хаб мог перерисоваться (offline,
+// loadExtensions), и прежний элемент уже вне DOM — нативный возврат фокуса
+// браузера в этом случае даёт body.
+function extRestoreOpenFocus(dlg) {
+  if (!EXT_OPENED_ID || !dlg || dlg.tagName !== 'DIALOG'
+      || typeof dlg.closest !== 'function'
+      || !dlg.closest('[data-ext-slot="dialogs"]')) return;
+  const id = EXT_OPENED_ID;
+  EXT_OPENED_ID = null;
+  const block = $('extBlock');
+  const btn = block && block.querySelector(
+    '[data-action="extOpen"][data-arg="' + id + '"]');
+  if (btn && !btn.disabled) btn.focus();
+}
+
 function renderExtensions(d) {
-  const key = JSON.stringify(d) + (offline ? '+offline' : '') + (extBusy ? '+busy' : '');
+  const openers = [...EXT_OPENERS.keys()].sort().join(',');
+  const key = JSON.stringify(d) + (offline ? '+offline' : '') + (extBusy ? '+busy' : '')
+    + '+open:' + openers;
   if (key !== extRendered) {
     extRendered = key;
     // всё берём из рисуемого ответа, а не из extData: так же рисует extStart
     const running = !!(d.operation && d.operation.phase === 'running');
     const disabled = extBusy || running || offline;
-    let html = '';
+    const updates = new Map((d.updates || []).map((u) => [u.id, u]));
+    let installedHtml = '';
     for (const e of d.installed || []) {
-      html += '<div class="ext-item"' + (e.error ? ' title="' + escapeHtml(e.error) + '"' : '') + '>'
-        + '<span>' + escapeHtml(e.title || e.id) + '</span>'
+      const up = updates.get(e.id);
+      const title = e.title || e.id;
+      const meta = extStateText(e) + (up ? ' → ' + up.version : '');
+      installedHtml += '<div class="ext-item"' + (e.error ? ' title="' + escapeHtml(e.error) + '"' : '') + '>'
+        + '<span>' + escapeHtml(title) + '</span>'
         + '<span class="ext-meta"><span' + (e.state !== 'ok' ? ' class="ext-bad"' : '') + '>'
-        + escapeHtml(extStateText(e)) + '</span>'
+        + escapeHtml(meta) + '</span>'
+        + (e.state === 'ok' && EXT_OPENERS.has(e.id)
+           ? extButton('extOpen', e.id, 'Открыть',
+                       'Открыть диалог расширения «' + title + '»', disabled) : '')
+        + (up ? extButton('extInstall', e.id, 'Обновить',
+                          'Обновить расширение «' + title + '» до версии ' + up.version, disabled) : '')
         + extButton('extRemove', e.id, 'Удалить',
-                    'Удалить расширение «' + (e.title || e.id) + '»', disabled, true)
+                    'Удалить расширение «' + title + '»', disabled, true)
         + '</span></div>';
     }
+    let availHtml = '';
     for (const e of d.available || []) {
-      html += '<div class="ext-item">'
-        + '<span>' + escapeHtml(e.title || e.id)
+      const title = e.title || e.id;
+      availHtml += '<div class="ext-item">'
+        + '<span>' + escapeHtml(title)
         + (e.summary ? '<small class="ext-summary">' + escapeHtml(e.summary) + '</small>' : '')
         + (e.requires ? '<small class="ext-summary">Требуется: ' + escapeHtml(e.requires) + '</small>' : '')
         + '</span>'
-        + '<span class="ext-meta"><span>' + escapeHtml(e.id) + '</span>'
+        + '<span class="ext-meta"><span>'
+        + escapeHtml(e.id + (e.version ? ' ' + e.version : '')) + '</span>'
         + extButton('extInstall', e.id, 'Установить',
-                    'Установить расширение «' + (e.title || e.id) + '»', disabled)
+                    'Установить расширение «' + title + '»', disabled)
         + '</span></div>';
     }
-    $('extInfo').innerHTML = html;
+    $('extInfo').innerHTML = installedHtml;
+    $('extAvail').innerHTML = availHtml;
+    $('extInstalledHead').hidden = !installedHtml;
+    $('extAvailHead').hidden = !availHtml;
     const cat = $('extCatalogError');
     cat.hidden = !d.catalog_error;
     if (d.catalog_error) {
@@ -297,7 +362,7 @@ function renderExtensions(d) {
     if (showOp) line.textContent = extOpText(op, d);
     log.hidden = !(showOp && op.phase === 'failed' && op.log_tail);
     if (!log.hidden) log.textContent = op.log_tail;
-    $('extBlock').hidden = !html && !d.catalog_error && !showOp;
+    $('extBlock').hidden = !installedHtml && !availHtml && !d.catalog_error && !showOp;
   }
 }
 
@@ -347,14 +412,14 @@ function extShowResult() {
     : 'Расширение «' + done.title + '» удалено', true);
 }
 
-async function extStart(op, id, title, action) {
+async function extStart(op, id, title, action, verb) {
   extBusy = true;
-  renderExtensions(extData || {installed: [], available: []});
+  renderExtensions(extData || {installed: [], available: [], updates: []});
   try {
     const d = await jpost('/api/extensions/' + encodeURIComponent(id) + '/' + op, null);
     extStore(EXT_OP_KEY, {op, id, title, started: d.started_at, at: Date.now()});
-    flash((op === 'install' ? 'Устанавливаю расширение «' : 'Удаляю расширение «')
-          + title + '»…', true, 6000);
+    const word = verb === 'update' ? 'Обновляю' : op === 'install' ? 'Устанавливаю' : 'Удаляю';
+    flash(word + ' расширение «' + title + '»…', true, 6000);
     extWatch();
   } catch (e) {
     flash(e.message, false);
@@ -368,6 +433,15 @@ async function extStart(op, id, title, action) {
 }
 
 async function extInstall(id) {
+  const up = ((extData && extData.updates) || []).find((e) => e.id === id);
+  if (up) {
+    const title = up.title || extTitle(id);
+    if (!(await askConfirm('Обновить расширение «' + title + '» до версии ' + up.version + '?\n'
+                           + 'Установщик скачает подписанный набор расширения и перезапустит панель.',
+                           {ok: 'Обновить'}))) return;
+    await extStart('install', id, title, 'extInstall', 'update');
+    return;
+  }
   const entry = ((extData && extData.available) || []).find((e) => e.id === id);
   const title = (entry && entry.title) || id;
   const lines = [];
@@ -532,7 +606,7 @@ syncHeaderHeight();
 if (window.ResizeObserver) new ResizeObserver(syncHeaderHeight).observe(HEADER);
 else window.addEventListener('resize', syncHeaderHeight);
 
-const VIEWS = ['overview', 'presets', 'diagnostics', 'system', 'settings'];
+const VIEWS = ['overview', 'presets', 'diagnostics', 'system', 'settings', 'extensions'];
 const LEGACY_VIEWS = {
   '#sec-overview':'overview', '#sec-diag':'diagnostics',
   '#sec-system':'system', '#sec-settings':'settings',
@@ -1369,6 +1443,11 @@ function renderNavFlags() {
   const update = (upd && upd.available)
     || (nv && nv.latest && (nv.available || !(nv.tag || nv.version)));
   navFlag('navFlagSystem', update ? 'обновления' : null, 'есть обновления');
+  const extPreview = upd && upd.available && upd.extensions;
+  const extChanges = !!(extPreview
+    && (((extPreview.new || []).length) || ((extPreview.updated || []).length)));
+  navFlag('navFlagExtensions', extChanges ? 'расширения' : null,
+          'в новом релизе есть расширения');
   const f = st.failover || {};
   const chain = Array.isArray(f.chain) ? f.chain : [];
   const outside = !!(st.current && f.enabled && chain.length > 0 && !chain.includes(st.current));
@@ -3139,7 +3218,7 @@ async function panelRestart() {
 }
 
 // --- Обновление панели из UI ------------------------------------------------
-let upd = null; // ответ /api/update/check: {current, latest, available, notes, url}
+let upd = null; // ответ /api/update/check: {current, latest, available, notes, url, extensions}
 
 async function checkUpdate(manual) {
   const btn = document.querySelector('[data-action="updateCheck"]');
@@ -3185,6 +3264,17 @@ function renderUpdate(err) {
   }
 }
 
+function renderNotesExtensions() {
+  const ext = upd && upd.extensions;
+  const items = [];
+  for (const e of (ext && ext.new) || [])
+    items.push('Новое расширение: «' + (e.title || e.id) + '» (' + e.id + ')');
+  for (const e of (ext && ext.updated) || [])
+    items.push('Обновление: «' + (e.title || e.id) + '» ' + (e.from || '—') + ' → ' + e.to);
+  $('notesExt').hidden = !items.length;
+  $('notesExtList').innerHTML = items.map((line) => '<li>' + escapeHtml(line) + '</li>').join('');
+}
+
 function showNotes() {
   if (!upd) return;
   $('notesTitle').textContent = 'NaivePanel v'+upd.latest;
@@ -3192,6 +3282,7 @@ function showNotes() {
   $('notesUrl').innerHTML = upd.url
     ? 'Полная заметка: <a style="color:var(--acc)" href="'+escapeHtml(upd.url)+'" target="_blank" rel="noopener">'+escapeHtml(upd.url)+'</a>'
     : '';
+  renderNotesExtensions();
   $('notesDlg').showModal();
 }
 
@@ -3752,11 +3843,11 @@ window.addEventListener('beforeunload', (e) => { if (dirty) { e.preventDefault()
 // нативный cancel диалога редактора (см. обработчик #presetDlg).
 // e.code — физическая клавиша: Ctrl+S работает и в русской раскладке («ы»),
 // e.key остаётся fallback для браузеров без KeyboardEvent.code.
-// Alt+1…5 — разделы (через hash: тот же dirty-guard, что у клика по ссылке).
+// Alt+1…6 — разделы (через hash: тот же dirty-guard, что у клика по ссылке).
 // В поле ввода или при открытом диалоге не перехватываем: на macOS Alt+цифра
 // печатает символ, а фон модального диалога инертен.
 function viewShortcut(e) {
-  if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !/^Digit[1-5]$/.test(e.code)) return null;
+  if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !/^Digit[1-6]$/.test(e.code)) return null;
   if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) || document.querySelector('dialog[open]')) return null;
   return VIEWS[Number(e.code.slice(5)) - 1];
 }
@@ -3813,6 +3904,7 @@ const ACTIONS = {
   panelRestart: () => panelRestart(),
   extInstall: (arg) => extInstall(arg),
   extRemove: (arg) => extRemove(arg),
+  extOpen: (arg) => extOpen(arg),
   rtFix: () => runtimeRepair(),
   rtRecheck: () => runtimeRecheck(),
   // одна кнопка на поток: есть обновление → применить, нет → перепроверить
@@ -3954,6 +4046,7 @@ skipCloseOnTab($('listenerTitle'), () => $('listenerDlg').querySelector('[data-l
 function boot() {
   setupChainDnD();
   renderLogSrc();
+  document.addEventListener('close', (e) => extRestoreOpenFocus(e.target), true);
   refreshAll();
   // Тихий авто-check после первичной загрузки: если есть обновление — бейдж,
   // нет или сеть недоступна — тихая строка в секции «Панель», без тостов.

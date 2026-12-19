@@ -29,9 +29,9 @@ CSRF = {"X-Requested-With": "naivepanel"}
 UI_HTML = APP_DIR / "templates" / "index.html"
 UI_JS = APP_DIR / "panel" / "static" / "app.js"
 SHIPPED_CATALOG = APP_DIR / "ext" / "catalog.json"
-CLIENTS = {"id": "clients", "title": "Устройства и XKeen", "version": "1.0.0",
+CLIENTS = {"id": "clients", "title": "Устройства и XKeen", "version": "1.1.0",
            "state": "ok", "error": None}
-SSH = {"id": "ssh", "title": "SSH роутера", "version": "1.0.0", "state": "ok", "error": None}
+SSH = {"id": "ssh", "title": "SSH роутера", "version": "1.1.0", "state": "ok", "error": None}
 TAG = f"v{__import__('panel.config', fromlist=['APP_VERSION']).APP_VERSION}"
 
 
@@ -82,7 +82,7 @@ def _load(app, *entries):
 
 
 _PROBE = '''
-EXT = {"id": "probe", "title": "Probe", "version": "0.1.0", "api": 1,
+EXT = {"id": "probe", "title": "Probe", "version": "0.1.0", "api": 2,
        "conf": ("NAIVEPANEL_PROBE_TOKEN", "NAIVEPANEL_PROBE_URL")}
 def register(ctx):
     from flask import jsonify, request
@@ -114,14 +114,14 @@ def test_discovery_tells_entries_from_helpers_and_strangers(tmp_path):
     assert [p.name for p in ext.entry_files(tmp_path)] == ["ext_alpha.py"]
     assert ext.installed_ids(tmp_path) == ["alpha"]
     assert ext.installed_ids(tmp_path / "absent") == []
-    assert ext.API_VERSION == 1
+    assert ext.API_VERSION == 2
 
 
 def test_real_extensions_are_loaded_and_listed(app, client):
     r = client.get("/api/extensions")
     assert r.status_code == 200 and r.headers["Cache-Control"] == "no-store"
     # файла каталога в окружении теста нет: доступных нет, причина видна в UI
-    assert r.get_json() == {"installed": [CLIENTS, SSH], "available": [],
+    assert r.get_json() == {"installed": [CLIENTS, SSH], "available": [], "updates": [],
                             "catalog_error": "catalog file is missing", "operation": None}
     assert client.get("/api/ext/clients").status_code == 200
     assert client.get("/api/ext/ssh").status_code == 200
@@ -136,6 +136,12 @@ def test_real_extensions_are_loaded_and_listed(app, client):
     assert (ui["ssh"]["js"], ui["ssh"]["css"]) == ("ext_ssh.js", "ext_ssh.css")
     assert app.ext.claimed_conf() == {"NAIVEPANEL_KEENETIC_TOKEN", "NAIVEPANEL_SSH_INIT"}
     assert app.ext.installed_ids() == ["clients", "ssh"]
+    # версии/контракт встроенных расширений подняты (кэш статики + api 2)
+    loaded = {e.id: e for e in app.ext.loaded()}
+    assert (loaded["clients"].version, loaded["ssh"].version) == ("1.1.0", "1.1.0")
+    import panel.ext_clients as ext_clients
+    import panel.ext_ssh as ext_ssh
+    assert (ext_clients.EXT["api"], ext_ssh.EXT["api"]) == (2, 2)
     # расширение не реэкспортируется шимом: ядро о нём знает только как о файле
     assert not hasattr(app, "kn") and not hasattr(app, "ssh")   # шим расширения не реэкспортирует
     shim = (APP_DIR / "naivepanel.py").read_text(encoding="utf-8")
@@ -182,20 +188,33 @@ print(json.dumps("naivepanel" in sys.modules))
 
 def test_page_wires_only_loaded_extensions(app, client):
     html = client.get("/").get_data(as_text=True)
-    assert '<script src="/static/ext_clients.js?v=1.0.0"></script>' in html
-    assert '<link rel="stylesheet" href="/static/ext_clients.css?v=1.0.0">' in html
-    assert '<script src="/static/ext_ssh.js?v=1.0.0"></script>' in html
-    assert '<link rel="stylesheet" href="/static/ext_ssh.css?v=1.0.0">' in html
+    assert '<script src="/static/ext_clients.js?v=1.1.0"></script>' in html
+    assert '<link rel="stylesheet" href="/static/ext_clients.css?v=1.1.0">' in html
+    assert '<script src="/static/ext_ssh.js?v=1.1.0"></script>' in html
+    assert '<link rel="stylesheet" href="/static/ext_ssh.css?v=1.1.0">' in html
     for name in ("ext_clients.js", "ext_ssh.js"):
         assert html.index("app.js?v=") < html.index(name + "?v=")   # скрипт расширения — после app.js
-    # блок «Расширения»: каркас в шаблоне скрыт, список рисует app.js по /api/extensions
-    block = html.split('<div id="extBlock" hidden>', 1)[1].split("</section>", 1)[0]
-    assert '<h2 class="sect">Расширения</h2>' in block
-    assert '<div class="ext-list" id="extInfo"></div>' in block
-    for empty in ('id="extOp" role="status" hidden', 'id="extOpLog" hidden',
-                  'id="extCatalogError" role="status" hidden'):
-        assert empty in block, empty
+    # блок «Расширения» — в отдельном разделе, каркас скрыт; список рисует app.js
+    section = html.split('id="sec-extensions"', 1)[1].split("</section>", 1)[0]
+    assert 'data-view-panel="extensions"' in html
+    assert '<h2 data-view-title tabindex="-1">Расширения</h2>' in section
+    block = section.split('<div id="extBlock" hidden>', 1)[1]
+    for needle in ('<h2 class="sect" id="extInstalledHead" hidden>Установленные</h2>',
+                   '<div class="ext-list" id="extInfo"></div>',
+                   '<h2 class="sect" id="extAvailHead" hidden>Доступные в этом релизе</h2>',
+                   '<div class="ext-list" id="extAvail"></div>',
+                   '<p class="hint" id="extCatalogError" role="status" hidden></p>',
+                   '<p class="hint" id="extOp" role="status" hidden></p>',
+                   '<pre class="ext-log" id="extOpLog" hidden></pre>'):
+        assert needle in block, needle
     assert "Устройства и XKeen" not in html and "SSH роутера" not in html
+    # шестой пункт навигации и отсутствие старых слотов в ядре
+    assert len(re.findall(r'<a [^>]*data-view="', html)) == 6
+    assert 'href="#extensions" data-view="extensions"' in html
+    assert 'id="navFlagExtensions" hidden' in html
+    assert 'data-ext-slot="overview"' not in html and 'data-ext-slot="system"' not in html
+    system = html.split('id="sec-system"', 1)[1].split("</section>", 1)[0]
+    assert 'id="extBlock"' not in system and "Роутер / SSH" not in system
 
 
 def test_page_without_extensions(app, client, monkeypatch):
@@ -203,9 +222,8 @@ def test_page_without_extensions(app, client, monkeypatch):
     html = client.get("/").get_data(as_text=True)
     assert '<div id="extBlock" hidden>' in html
     assert '<script src="/static/ext_' not in html and 'href="/static/ext_' not in html
-    for slot in ('<div data-ext-slot="overview"></div>', '<div data-ext-slot="dialogs"></div>',
-                 '<div data-ext-slot="system"></div>'):
-        assert slot in html, slot
+    assert '<div data-ext-slot="dialogs"></div>' in html
+    assert 'data-ext-slot="overview"' not in html and 'data-ext-slot="system"' not in html
     for needle in ("clients", "XKeen", "keenetic"):
         assert needle not in html, needle
 
@@ -222,7 +240,8 @@ def test_broken_import_is_reported_and_does_not_touch_the_core(app, client, tmp_
     assert client.get("/api/extensions").get_json() == {
         "installed": [{"id": "broken", "title": "", "version": "", "state": "error",
                        "error": "RuntimeError: boom at import"}],
-        "available": [], "catalog_error": "catalog file is missing", "operation": None}
+        "available": [], "updates": [], "catalog_error": "catalog file is missing",
+        "operation": None}
     html = client.get("/").get_data(as_text=True)
     assert "/static/ext_broken." not in html                      # ни скрипт, ни стили
     assert "boom at import" not in html                           # список рисует JS, не шаблон
@@ -236,21 +255,21 @@ def test_syntax_error_is_reported_not_fatal(app, client, tmp_path):
 
 @pytest.mark.parametrize("ext_id, body, needle", [
     ("nomanifest", "X = 1\n", "EXT manifest is missing"),
-    ("wrongid", 'EXT = {"id": "other", "title": "t", "version": "1", "api": 1}\n',
+    ("wrongid", 'EXT = {"id": "other", "title": "t", "version": "1", "api": 2}\n',
      "EXT['id'] must be 'wrongid'"),
-    ("noreg", 'EXT = {"id": "noreg", "title": "t", "version": "1", "api": 1}\n',
+    ("noreg", 'EXT = {"id": "noreg", "title": "t", "version": "1", "api": 2}\n',
      "register(ctx) is missing"),
-    ("badconf", 'EXT = {"id": "badconf", "title": "t", "version": "1", "api": 1, "conf": ("SOME_KEY",)}\n',
+    ("badconf", 'EXT = {"id": "badconf", "title": "t", "version": "1", "api": 2, "conf": ("SOME_KEY",)}\n',
      "EXT['conf'] must be a tuple of NAIVEPANEL_* keys"),
-    ("notitle", 'EXT = {"id": "notitle", "version": "1", "api": 1}\n',
+    ("notitle", 'EXT = {"id": "notitle", "version": "1", "api": 2}\n',
      "EXT['title'] and EXT['version'] must be strings"),
-    ("inttitle", 'EXT = {"id": "inttitle", "title": 123, "version": "1", "api": 1}\n',
+    ("inttitle", 'EXT = {"id": "inttitle", "title": 123, "version": "1", "api": 2}\n',
      "must be strings"),
-    ("blanktitle", 'EXT = {"id": "blanktitle", "title": "   ", "version": "1", "api": 1}\n',
+    ("blanktitle", 'EXT = {"id": "blanktitle", "title": "   ", "version": "1", "api": 2}\n',
      "EXT needs non-empty title and version"),
-    ("longtitle", 'EXT = {"id": "longtitle", "title": "x" * 81, "version": "1", "api": 1}\n',
+    ("longtitle", 'EXT = {"id": "longtitle", "title": "x" * 81, "version": "1", "api": 2}\n',
      "limited to 80 and version to 32"),
-    ("longversion", 'EXT = {"id": "longversion", "title": "t", "version": "1" * 33, "api": 1}\n',
+    ("longversion", 'EXT = {"id": "longversion", "title": "t", "version": "1" * 33, "api": 2}\n',
      "limited to 80 and version to 32"),
 ])
 def test_manifest_violations_are_errors(app, client, tmp_path, ext_id, body, needle):
@@ -262,9 +281,10 @@ def test_manifest_violations_are_errors(app, client, tmp_path, ext_id, body, nee
     assert client.get("/api/status").status_code == 200
 
 
-@pytest.mark.parametrize("api", ["True", "1.0", "'1'", "None"])
-def test_api_must_be_the_integer_1(app, client, tmp_path, api):
-    # True == 1 в Python: без проверки типа api: true прошло бы как совместимое
+@pytest.mark.parametrize("api", ["1", "True", "2.0", "'2'", "None"])
+def test_api_must_be_the_integer_2(app, client, tmp_path, api):
+    # True == 1 в Python и 1 — старый контракт: без проверки типа/числа
+    # api: true или api: 1 прошли бы как совместимые
     (ext,) = _load(app, _ext(tmp_path, "api", f'''
 EXT = {{"id": "api", "title": "Api", "version": "1.0.0", "api": {api}}}
 def register(ctx):
@@ -272,6 +292,22 @@ def register(ctx):
 '''))
     assert ext.state == "incompatible" and ext.title == "Api", ext.error
     assert client.get("/api/extensions").get_json()["installed"][0]["state"] == "incompatible"
+
+
+def test_old_api_1_extension_is_incompatible_and_has_no_routes(app, client, tmp_path):
+    """Файлы расширений v0.42.0 с api: 1 после обновления ядра не грузятся:
+    state=incompatible, роуты не подключены, скрипт не отдаётся странице."""
+    entry = _ext(tmp_path, "old", '''
+EXT = {"id": "old", "title": "Old", "version": "1.0.0", "api": 1}
+def register(ctx):
+    @ctx.route("/api/ext/old")
+    def old():
+        return "old"
+''', static=("ext_old.js",))
+    (ext,) = _load(app, entry)
+    assert ext.state == "incompatible" and ext.js is None
+    assert client.get("/api/ext/old").status_code == 404
+    assert "ext_old.js" not in client.get("/").get_data(as_text=True)
 
 
 def test_incompatible_extension_still_claims_its_conf_keys(app, tmp_path, monkeypatch):
@@ -312,12 +348,12 @@ def register(ctx):
     # в реестре видно, что именно не подошло: имя, версия и причина
     assert client.get("/api/extensions").get_json()["installed"] == [
         {"id": "future", "title": "Future", "version": "2.0.0", "state": "incompatible",
-         "error": "ExtError: ext_future.py: api 99, this panel supports api 1"}]
+         "error": "ExtError: ext_future.py: api 99, this panel supports api 2"}]
 
 
 def test_failed_register_leaves_no_half_of_the_api(app, client, tmp_path):
     entry = _ext(tmp_path, "half", '''
-EXT = {"id": "half", "title": "Half", "version": "1.0.0", "api": 1}
+EXT = {"id": "half", "title": "Half", "version": "1.0.0", "api": 2}
 def register(ctx):
     @ctx.route("/api/ext/half/ok")
     def ok():
@@ -336,7 +372,7 @@ def test_duplicate_endpoints_leave_no_routes_at_all(app, client, tmp_path):
     происходит уже в register_blueprint, а не в register(). Первый роут не
     должен оставаться в приложении под чужой функцией."""
     entry = _ext(tmp_path, "dup", '''
-EXT = {"id": "dup", "title": "Dup", "version": "1.0.0", "api": 1}
+EXT = {"id": "dup", "title": "Dup", "version": "1.0.0", "api": 2}
 def register(ctx):
     @ctx.route("/api/ext/dup/first")
     def handler():
@@ -359,7 +395,7 @@ def register(ctx):
 
 def test_bad_late_rule_does_not_leave_the_early_ones(app, client, tmp_path):
     entry = _ext(tmp_path, "late", '''
-EXT = {"id": "late", "title": "Late", "version": "1.0.0", "api": 1}
+EXT = {"id": "late", "title": "Late", "version": "1.0.0", "api": 2}
 def register(ctx):
     @ctx.route("/api/ext/late/ok")
     def ok():
@@ -378,7 +414,7 @@ def test_sys_exit_in_an_extension_is_its_own_error(app, client, tmp_path):
     """sys.exit() при импорте и в register() — ошибка расширения, а не выход панели."""
     at_import = _ext(tmp_path, "exitimp", "import sys\nsys.exit(3)\n")
     in_register = _ext(tmp_path, "exitreg", '''
-EXT = {"id": "exitreg", "title": "Exit", "version": "1.0.0", "api": 1}
+EXT = {"id": "exitreg", "title": "Exit", "version": "1.0.0", "api": 2}
 def register(ctx):
     import sys
     sys.exit("bye")
@@ -395,7 +431,7 @@ def register(ctx):
                                   "/api/ext/clients2/x", "/api/ext/greedyX", "/"])
 def test_routes_outside_the_namespace_are_refused(app, client, tmp_path, rule):
     entry = _ext(tmp_path, "greedy", f'''
-EXT = {{"id": "greedy", "title": "Greedy", "version": "1.0.0", "api": 1}}
+EXT = {{"id": "greedy", "title": "Greedy", "version": "1.0.0", "api": 2}}
 def register(ctx):
     @ctx.route({rule!r})
     def steal():
@@ -478,7 +514,7 @@ def test_ctx_audit_and_save_json_go_through_the_core(app, client, tmp_path):
 
 def test_extension_routes_inherit_csrf_and_auth(app, client, tmp_path):
     entry = _ext(tmp_path, "gated", '''
-EXT = {"id": "gated", "title": "Gated", "version": "1.0.0", "api": 1}
+EXT = {"id": "gated", "title": "Gated", "version": "1.0.0", "api": 2}
 def register(ctx):
     from flask import jsonify
     @ctx.route("/api/ext/gated", methods=["POST"])
@@ -708,22 +744,24 @@ def _catalog(app, entries, raw=None):
 
 
 _CATALOG = [
-    {"id": "clients", "title": "Устройства и XKeen", "summary": "Кто ходит через XKeen.",
-     "requires": "Keenetic с XKeen"},
-    {"id": "ssh", "title": "SSH роутера", "summary": "  Перезапуск SSH.  "},
-    {"id": "demo", "title": "Демо", "summary": "<b>черновик</b>", "requires": "ничего"},
+    {"id": "clients", "title": "Устройства и XKeen", "version": "1.1.0",
+     "summary": "Кто ходит через XKeen.", "requires": "Keenetic с XKeen"},
+    {"id": "ssh", "title": "SSH роутера", "version": "1.1.0", "summary": "  Перезапуск SSH.  "},
+    {"id": "demo", "title": "Демо", "version": "1.0.0", "summary": "<b>черновик</b>",
+     "requires": "ничего"},
 ]
 
 
 def test_catalog_offers_what_is_not_installed_yet(app, client, monkeypatch):
     _catalog(app, _CATALOG)
     data = client.get("/api/extensions").get_json()
-    assert (data["catalog_error"], data["operation"]) == (None, None)
+    assert (data["catalog_error"], data["operation"], data["updates"]) == (None, None, [])
     assert data["installed"] == [CLIENTS, SSH]
-    assert data["available"] == [{"id": "demo", "title": "Демо", "summary": "<b>черновик</b>",
-                                  "requires": "ничего"}]
+    assert data["available"] == [{"id": "demo", "title": "Демо", "version": "1.0.0",
+                                  "summary": "<b>черновик</b>", "requires": "ничего"}]
     assert app.ext.catalog_entry("ssh") == {"id": "ssh", "title": "SSH роутера",
-                                            "summary": "Перезапуск SSH.", "requires": ""}
+                                            "version": "1.1.0", "summary": "Перезапуск SSH.",
+                                            "requires": ""}
     assert app.ext.catalog_entry("nosuch") is None
     # «доступные» считаются по файлам, а не по загрузившимся: сломанное
     # расширение обновляет self-update, повторная установка из UI его не чинит
@@ -740,13 +778,24 @@ def test_catalog_offers_what_is_not_installed_yet(app, client, monkeypatch):
     ('{"api": 2, "extensions": []}', "catalog has unsupported api: 2"),
     ('{"api": true, "extensions": []}', "catalog has unsupported api: True"),
     ('{"api": 1, "extensions": [[]]}', "catalog has a bad or duplicate id: None"),
-    ('{"api": 1, "extensions": [{"id": "Bad_ID", "title": "t"}]}',
+    ('{"api": 1, "extensions": [{"id": "Bad_ID", "title": "t", "version": "1"}]}',
      "catalog has a bad or duplicate id: 'Bad_ID'"),
-    ('{"api": 1, "extensions": [{"id": "a", "title": "t"}, {"id": "a", "title": "t"}]}',
+    ('{"api": 1, "extensions": [{"id": "a", "title": "t", "version": "1"},'
+     ' {"id": "a", "title": "t", "version": "1"}]}',
      "catalog has a bad or duplicate id: 'a'"),
-    ('{"api": 1, "extensions": [{"id": "a"}]}', "catalog entry 'a' has no title"),
-    ('{"api": 1, "extensions": [{"id": "a", "title": 5}]}', "catalog entry 'a' has no title"),
-    ('{"api": 1, "extensions": [{"id": "a", "title": "   "}]}', "catalog entry 'a' has no title"),
+    ('{"api": 1, "extensions": [{"id": "a", "version": "1"}]}', "catalog entry 'a' has no title"),
+    ('{"api": 1, "extensions": [{"id": "a", "title": 5, "version": "1"}]}',
+     "catalog entry 'a' has no title"),
+    ('{"api": 1, "extensions": [{"id": "a", "title": "   ", "version": "1"}]}',
+     "catalog entry 'a' has no title"),
+    ('{"api": 1, "extensions": [{"id": "a", "title": "t"}]}',
+     "catalog entry 'a' has bad version: None"),
+    ('{"api": 1, "extensions": [{"id": "a", "title": "t", "version": 1}]}',
+     "catalog entry 'a' has bad version: 1"),
+    ('{"api": 1, "extensions": [{"id": "a", "title": "t", "version": "  "}]}',
+     "catalog entry 'a' has bad version: '  '"),
+    ('{"api": 1, "extensions": [{"id": "a", "title": "t", "version": "x' + 'x' * 32 + '"}]}',
+     "catalog entry 'a' has bad version: " + repr("x" * 33)),
 ])
 def test_unreadable_catalog_disables_installing_but_not_the_panel(app, client, raw, error):
     if raw is not None:
@@ -758,6 +807,107 @@ def test_unreadable_catalog_disables_installing_but_not_the_panel(app, client, r
     assert client.get("/api/status").status_code == 200
 
 
+def test_invalid_utf8_catalog_is_reported_not_500(app, client):
+    path = app.cfg.EXT_CATALOG
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b'{"api": 1, "extensions": [{"id": "a", "title": "\xff", "version": "1"}]}')
+    r = client.get("/api/extensions")
+    assert r.status_code == 200
+    data = r.get_json()
+    assert (data["available"], data["updates"]) == ([], [])
+    assert data["catalog_error"] == "catalog file is not valid JSON"
+    assert app.ext.catalog_entry("clients") is None
+    assert client.get("/api/status").status_code == 200
+
+
+def test_overview_reports_updatable_extensions(app, client):
+    entries = [dict(e) for e in _CATALOG]
+    entries[0]["version"] = "1.2.0"               # clients установлен 1.1.0 → есть обновление
+    entries[1]["version"] = "1.1.0"               # ssh 1.1.0, но state=error → переустановка
+    _catalog(app, entries)
+    loaded = {e.id: e for e in app.ext.loaded()}
+    loaded["clients"].version = "1.0.0"
+    loaded["ssh"].state = "error"
+    loaded["ssh"].error = "boom"
+    data = client.get("/api/extensions").get_json()
+    assert data["updates"] == [
+        {"id": "clients", "title": "Устройства и XKeen", "version": "1.2.0",
+         "installed_version": "1.0.0", "state": "ok"},
+        {"id": "ssh", "title": "SSH роутера", "version": "1.1.0",
+         "installed_version": "1.1.0", "state": "error"},
+    ]
+    # при совпадении версии и state=ok обновлений нет
+    loaded["clients"].version = "1.2.0"
+    loaded["ssh"].state = "ok"
+    assert client.get("/api/extensions").get_json()["updates"] == []
+    # при нечитаемом каталоге обновлений тоже нет
+    _catalog(app, None, raw="{broken")
+    data = client.get("/api/extensions").get_json()
+    assert data["updates"] == [] and data["catalog_error"] == "catalog file is not valid JSON"
+
+
+def test_release_changes_compares_catalog_with_installed(app, monkeypatch):
+    urls = []
+    raw = json.dumps({"api": 1, "extensions": [
+        {"id": "clients", "title": "Устройства и XKeen", "version": "1.2.0", "summary": "x"},
+        {"id": "ssh", "title": "SSH роутера", "version": "1.1.0"},
+        {"id": "demo", "title": "Демо", "version": "1.0.0"},
+        {"id": "ghost", "title": "Призрак", "version": "0.1.0"}]})
+
+    def fake_get(url, timeout=6.0):
+        urls.append(url)
+        return raw
+
+    monkeypatch.setattr(app.mon, "_http_get", fake_get)
+    loaded = {e.id: e for e in app.ext.loaded()}
+    loaded["clients"].version = "1.0.0"
+    loaded["ssh"].state = "error"
+    # дубли в списке установленных не дают дублей в изменениях; файл без
+    # загруженного Extension (ghost) — from пустая строка, тоже обновление
+    monkeypatch.setattr(app.ext, "installed_ids",
+                        lambda pkg_dir=None: ["clients", "clients", "ssh", "ghost"])
+    changes = app.ext.release_changes("v9.9.9")
+    assert urls == [f"{app.cfg.UPDATE_RAW_BASE}/{app.cfg.UPDATE_REPO}/v9.9.9/ext/catalog.json"]
+    assert changes == {
+        "new": [{"id": "demo", "title": "Демо", "version": "1.0.0"}],
+        "updated": [
+            {"id": "clients", "title": "Устройства и XKeen", "from": "1.0.0", "to": "1.2.0"},
+            {"id": "ssh", "title": "SSH роутера", "from": "1.1.0", "to": "1.1.0"},
+            {"id": "ghost", "title": "Призрак", "from": "", "to": "0.1.0"},
+        ],
+    }
+    # актуальные установленные (версия и state=ok) — не updated
+    loaded["clients"].version = "1.2.0"
+    loaded["ssh"].state = "ok"
+    changes = app.ext.release_changes("v9.9.9")
+    assert changes["new"] == [{"id": "demo", "title": "Демо", "version": "1.0.0"}]
+    assert [u["id"] for u in changes["updated"]] == ["ghost"]
+
+
+@pytest.mark.parametrize("raw, raises", [
+    (None, True),                       # сеть недоступна
+    ("{not json", False),
+    ('{"api": 1}', False),              # нет списка extensions
+    ('{"api": 2, "extensions": []}', False),
+])
+def test_release_changes_returns_none_on_unreadable_catalog(app, monkeypatch, raw, raises):
+    def fake_get(url, timeout=6.0):
+        if raises:
+            raise RuntimeError("timeout")
+        return raw
+
+    monkeypatch.setattr(app.mon, "_http_get", fake_get)
+    assert app.ext.release_changes("v9.9.9") is None
+
+
+def test_release_changes_returns_none_when_http_body_is_not_utf8(app, monkeypatch):
+    def fake_get(url, timeout=6.0):
+        raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+
+    monkeypatch.setattr(app.mon, "_http_get", fake_get)
+    assert app.ext.release_changes("v9.9.9") is None
+
+
 def test_shipped_catalog_matches_the_shipped_extensions(app, monkeypatch):
     """ext/catalog.json подписан вместе с ядром: каждое расширение релиза
     (каталог ext/<id>/) описано — с тем же названием, что в его манифесте."""
@@ -767,10 +917,46 @@ def test_shipped_catalog_matches_the_shipped_extensions(app, monkeypatch):
     shipped = sorted(pth.name for pth in (APP_DIR / "ext").iterdir() if pth.is_dir())
     assert sorted(e["id"] for e in entries) == shipped == app.ext.installed_ids()
     titles = {e.id: e.title for e in app.ext.loaded()}
+    versions = {e.id: e.version for e in app.ext.loaded()}
     for entry in entries:
         assert entry["title"] == titles[entry["id"]], entry
+        assert entry["version"] == versions[entry["id"]], entry
         assert entry["summary"], entry                 # карточка в UI не пустая
         assert (APP_DIR / "ext" / entry["id"] / "SHA256SUMS").is_file(), entry
+
+
+def test_docs_describe_extensions_hub_and_api2(app):
+    """Документация фиксирует контракт api 2 и новую IA расширений: без неё
+    следующий автор снова нарисует форму расширения в «Обзоре»/«Системе»."""
+    ext = (APP_DIR / "docs" / "EXTENSIONS.md").read_text(encoding="utf-8")
+    ui = (APP_DIR / "docs" / "UI-GUIDELINES.md").read_text(encoding="utf-8")
+    readme = (APP_DIR / "README.md").read_text(encoding="utf-8")
+    agents = (APP_DIR / "AGENTS.md").read_text(encoding="utf-8")
+    for contract in ("API_VERSION = 2", "CATALOG_API_VERSION", "NP.open(fn)",
+                     "installed_version", "Отдельной ленты/тегов расширений нет",
+                     "state=incompatible", "/api/update/check", "api: 1", "api: 2",
+                     "1.1.0"):
+        assert contract in ext, contract
+    assert "{id, title," in ext and "summary, requires" in ext
+    for contract in ("Шесть представлений", "API_VERSION = 2", "NP.open(fn)",
+                     "1.1.0", "extensions", "Предпросмотр нового релиза"):
+        assert contract in readme, contract
+    for contract in ("#extensions", "#navFlagExtensions", "notesExt",
+                     "NP.open(fn)", "1.1.0", "updates", "Диалог «Устройства и XKeen»",
+                     "Диалог «SSH роутера»"):
+        assert contract in ui, contract
+    for contract in ("API_VERSION = 2", "navFlagExtensions", "NP.open(fn)"):
+        assert contract in agents, contract
+    for doc in (readme, ui, agents, ext):
+        assert "Система → Расширения" not in doc
+
+
+def test_docs_describe_updates_and_reinstall_api(app):
+    readme = (APP_DIR / "README.md").read_text(encoding="utf-8")
+    for contract in ("`updates`", "installed_version", "`extensions: {new, updated}`",
+                     "обновить/переустановить установленное", "переустановка/починка",
+                     "API_VERSION = 2"):
+        assert contract in readme, contract
 
 
 # --- Установка и удаление из UI: установщик текущего релиза ---------------------
@@ -977,6 +1163,37 @@ def test_panel_update_and_rollback_do_not_race_an_ext_operation(app, client, mon
     assert app.ext.op_read()["phase"] == "running"                   # операция не тронута
 
 
+def test_install_route_allows_update_and_repair(app, client, monkeypatch):
+    entries = [dict(e) for e in _CATALOG]
+    entries[0]["version"] = "1.2.0"               # клиент отстал от каталога
+    _catalog(app, entries)
+    captured, _, _ = _capture_ext_installer(app, monkeypatch, rc=0)
+    # актуальное установленное расширение повторно не ставится
+    r = client.post("/api/extensions/ssh/install", headers=CSRF)
+    assert r.status_code == 409
+    assert r.get_json()["error"] == "extension is already installed"
+    # отсутствующее в каталоге — 404
+    r = client.post("/api/extensions/nosuch/install", headers=CSRF)
+    assert r.status_code == 404
+    # отставшее по версии — обновляется тем же установщиком (--ext)
+    r = client.post("/api/extensions/clients/install", headers=CSRF)
+    assert r.status_code == 202
+    d = r.get_json()
+    assert (d["op"], d["id"], d["target"]) == ("install", "clients", TAG)
+    ((_, kw),) = captured
+    assert (kw["env"]["NP_EXT_FLAG"], kw["env"]["NP_EXT_ID"]) == ("--ext", "clients")
+    # сломанное/несовместимое с той же версией чинится переустановкой
+    app.ext.op_write({})
+    captured.clear()
+    loaded = {e.id: e for e in app.ext.loaded()}
+    loaded["ssh"].state = "incompatible"
+    r = client.post("/api/extensions/ssh/install", headers=CSRF)
+    assert r.status_code == 202
+    ((_, kw),) = captured
+    assert (kw["env"]["NP_EXT_FLAG"], kw["env"]["NP_EXT_ID"]) == ("--ext", "ssh")
+    assert app.ext.op_read()["id"] == "ssh"
+
+
 def test_ext_waiter_keeps_the_installers_exit_code(app, client, env, monkeypatch):
     _capture_ext_installer(app, monkeypatch, rc=3)
     assert client.post("/api/extensions/ssh/remove", headers=CSRF).status_code == 202
@@ -1115,9 +1332,17 @@ def test_ui_registry_strings(app):
     assert "Object.prototype.hasOwnProperty.call(ERROR_RU, msg)" in ru
     assert "Object.prototype.hasOwnProperty.call(ext.map, msg)" in core
     assert "EXT_HOOKS = {refresh: [], offline: []}" in core
+    assert "EXT_OPENERS = new Map()" in core and "let EXT_OPENED_ID = null;" in core
     assert "mount(slot, html)" in core and "data-ext-slot" in core
     registry = _registry()
     assert "Object.freeze({" in registry                       # handle расширение не расширяет
+    # opener: функция открытия диалога расширения из хаба; снимается откатом
+    assert "open(fn) {" in registry and "EXT_OPENERS.set(id, guarded(fn))" in registry
+    assert "EXT_OPENERS.delete(id)" in registry
+    assert "function extOpen(id)" in registry
+    assert "EXT_OPENED_ID = id" in registry
+    # слот остался только dialogs
+    assert "if (slot !== 'dialogs')" in registry
     # async setup: отказ промиса — тот же откат, что у синхронного выброса
     assert "out.catch((e) => { rollback(); extFailed(id, title, e); })" in registry
     assert "if (dead) throw new Error(" in registry            # упавшее расширение не оживает
@@ -1138,7 +1363,7 @@ let offline = false;
 const ACTIONS = {theme: () => 'theme'};
 const ERROR_RU = {'core key': 'текст ядра'};
 const mounted = [];
-const document = {querySelector: (sel) => sel === '[data-ext-slot="overview"]'
+const document = {querySelector: (sel) => sel === '[data-ext-slot="dialogs"]'
   ? {insertAdjacentHTML: (pos, html) => mounted.push(html)} : null};
 const ERRORS = [];
 console.error = (...a) => ERRORS.push(a.map(String).join(' '));
@@ -1150,7 +1375,8 @@ const NP = NaivePanel.ext({id: 'demo', title: 'Демо',
   errors: {'demo key': 'демо-текст'},
   error: (m) => m.startsWith('demo prefix: ') ? 'демо-префикс' : null,
   setup(api) {
-    api.mount('overview', '<b>x</b>');
+    api.mount('dialogs', '<b>x</b>');
+    api.open(() => { calls.push('open'); return 'opened'; });
     api.action('demoGo', (arg) => { calls.push(arg); return 'done'; });
     api.action('demoThrow', () => { throw new Error('action boom'); });
     api.on('refresh', () => hookCalls.push('refresh'));
@@ -1160,6 +1386,8 @@ const NP = NaivePanel.ext({id: 'demo', title: 'Демо',
   out.frozen = Object.isFrozen(NP);
   out.mounted = mounted.slice();
   out.click = ACTIONS.demoGo('arg1');
+  out.open = [extOpen('demo'), extOpen('nosuch')];
+  out.openedId = EXT_OPENED_ID;
   extEmit('refresh'); out.hooks = hookCalls.slice();
   offline = true; out.offline = NP.isOffline();
   try { NP.action('theme', () => {}); out.dup = 'allowed'; } catch (e) { out.dup = e.message; }
@@ -1181,8 +1409,25 @@ const NP = NaivePanel.ext({id: 'demo', title: 'Демо',
   toasts.length = 0;
   const before = Object.keys(ACTIONS).length, hooksBefore = EXT_HOOKS.refresh.length;
   NaivePanel.ext({id: 'broken', title: 'Сломанное', setup(api) {
+    api.open(() => {});
     api.action('brokenGo', () => {}); api.on('refresh', () => {}); throw new Error('setup boom'); }});
-  out.afterFail = [Object.keys(ACTIONS).length - before, EXT_HOOKS.refresh.length - hooksBefore, toasts.slice()];
+  out.afterFail = [Object.keys(ACTIONS).length - before, EXT_HOOKS.refresh.length - hooksBefore, toasts.slice(),
+                   EXT_OPENERS.has('broken')];
+  toasts.length = 0;
+  // повторная регистрация opener — ошибка расширения, хаб не получает второй
+  let dupOpen = '';
+  NaivePanel.ext({id: 'dupopen', title: 'Dup', setup(api) {
+    api.open(() => {});
+    try { api.open(() => {}); } catch (e) { dupOpen = e.message; }
+  }});
+  out.dupOpen = [dupOpen, EXT_OPENERS.has('dupopen')];
+  // ошибка opener — общий guarded-тост, хаб продолжает работать
+  NaivePanel.ext({id: 'badopen', title: 'Плохой open', setup(api) {
+    api.open(() => { throw new Error('open boom'); });
+  }});
+  toasts.length = 0;
+  extOpen('badopen');
+  out.openToast = toasts.slice();
   toasts.length = 0;
   // async setup: отказ промиса — тост и тот же откат, handle закрыт
   const beforeAsync = Object.keys(ACTIONS).length, hooksAsync = EXT_HOOKS.refresh.length;
@@ -1211,6 +1456,12 @@ const NP = NaivePanel.ext({id: 'demo', title: 'Демо',
   out.asyncOk = [typeof ACTIONS.aOkGo, toasts.slice()];
   toasts.length = 0;
   try { NP.mount('nowhere', 'x'); out.slot = 'ok'; } catch (e) { out.slot = e.message; }
+  const oldSlots = [];
+  for (const slot of ['overview', 'system']) {
+    try { NP.mount(slot, 'x'); oldSlots.push('ok'); } catch (e) { oldSlots.push(e.message); }
+  }
+  out.oldSlots = oldSlots;
+  try { asyncNP.open(() => {}); out.deadOpen = 'ok'; } catch (e) { out.deadOpen = e.message; }
   try { NaivePanel.ext({id: 'Bad_ID'}); out.badid = 'ok'; } catch (e) { out.badid = e.message; }
   try { NP.on('click', () => {}); out.hook = 'ok'; } catch (e) { out.hook = e.message; }
   out.err = [extErrorText('demo key'), extErrorText('demo prefix: tech'),
@@ -1237,21 +1488,27 @@ const NP = NaivePanel.ext({id: 'demo', title: 'Демо',
     assert result.returncode == 0, result.stderr
     out = json.loads(result.stdout)
     assert out["frozen"] and out["mounted"] == ["<b>x</b>"] and out["click"] == "done"
+    assert out["open"] == ["opened", None] and out["openedId"] == "demo"
     assert out["hooks"] == ["refresh"] and out["offline"] is True
     assert "already taken" in out["dup"]
     # ошибка расширения — одним тостом на сессию, ядро продолжает работать
     assert out["actionToast"] == ["Расширение «Демо» работает с ошибкой"]
     assert out["asyncToasts"] == ["Расширение «Асинхронное» работает с ошибкой"]
     assert out["hookToasts"] == ["Расширение «Хук» работает с ошибкой"] and out["hookRan"] == 2
-    # упавшее setup не оставляет половины: действий и хуков не прибавилось
-    assert out["afterFail"][:2] == [0, 0]
+    # упавшее setup не оставляет половины: действий, хуков и opener не прибавилось
+    assert out["afterFail"][:2] == [0, 0] and out["afterFail"][3] is False
     assert out["afterFail"][2] == ["Расширение «Сломанное» работает с ошибкой"]
+    assert out["dupOpen"][0].startswith("NaivePanel.ext: open") and out["dupOpen"][1] is True
+    assert out["openToast"] == ["Расширение «Плохой open» работает с ошибкой"]
+    # упавшее setup закрывает handle: opener после отказа не регистрируется
+    assert 'setup of "asetup" failed' in out["deadOpen"]
     # async setup: пока ждём — зарегистрировано; после отказа — снято, тост, handle закрыт
     assert out["whilePending"] == [1, 1]
     assert out["asyncSetup"] == [0, 0, ["Расширение «Асинхронная настройка» работает с ошибкой"], False]
     assert "setup of \"asetup\" failed" in out["revived"]
     assert out["asyncOk"] == ["function", []]
     assert "unknown slot" in out["slot"] and "[a-z0-9]+" in out["badid"]
+    assert all("unknown slot" in m for m in out["oldSlots"])
     assert "unknown hook" in out["hook"]
     assert out["err"] == ["демо-текст", "демо-префикс", "", ""]
     assert out["url"] == ["/api/ext/demo", "/api/ext/demo/a%3Ab"]
@@ -1279,22 +1536,32 @@ def _manager() -> str:
 def test_ui_manager_strings(app):
     html = UI_HTML.read_text(encoding="utf-8")
     core = UI_JS.read_text(encoding="utf-8")
-    system = html.split('id="sec-system"', 1)[1].split("</section>", 1)[0]
-    # каркас блока — в шаблоне; список рисует JS, поэтому имя расширения в
-    # шаблон не попадает (ни установленного, ни доступного)
-    block = system.split('<div id="extBlock" hidden>', 1)[1]
-    for needle in ('<h2 class="sect">Расширения</h2>', '<div class="ext-list" id="extInfo"></div>',
+    ext = html.split('id="sec-extensions"', 1)[1].split("</section>", 1)[0]
+    # каркас блока — в разделе «Расширения»; список рисует JS, поэтому имена
+    # расширений в шаблон не попадают
+    block = ext.split('<div id="extBlock" hidden>', 1)[1]
+    for needle in ('<h2 class="sect" id="extInstalledHead" hidden>Установленные</h2>',
+                   '<div class="ext-list" id="extInfo"></div>',
+                   '<h2 class="sect" id="extAvailHead" hidden>Доступные в этом релизе</h2>',
+                   '<div class="ext-list" id="extAvail"></div>',
                    '<p class="hint" id="extCatalogError" role="status" hidden></p>',
                    '<p class="hint" id="extOp" role="status" hidden></p>',
                    '<pre class="ext-log" id="extOpLog" hidden></pre>'):
         assert needle in block, needle
-    assert system.index('<div data-ext-slot="system"></div>') < system.index('<div id="extBlock" hidden>')
     manager = _manager()
     assert "const EXT_OP_KEY = 'np.ext-op';" in manager and "const EXT_RESULT_KEY = 'np.ext-op-result';" in manager
     assert "started: d.started_at, at: Date.now()}" in manager       # возраст — по своим часам
     assert "Date.now() - mine.at > 20 * 60 * 1000" in manager
-    assert "extButton('extRemove', e.id, 'Удалить'," in manager and "extButton('extInstall', e.id, 'Установить'," in manager
+    for needle in ("extButton('extOpen', e.id, 'Открыть',",
+                   "extButton('extInstall', e.id, 'Обновить',",
+                   "extButton('extInstall', e.id, 'Установить',",
+                   "extButton('extRemove', e.id, 'Удалить',",
+                   "EXT_OPENERS.has(e.id)",
+                   "$('extInstalledHead').hidden",
+                   "$('extAvailHead').hidden"):
+        assert needle in manager, needle
     assert "extInstall: (arg) => extInstall(arg)" in core and "extRemove: (arg) => extRemove(arg)" in core
+    assert "extOpen: (arg) => extOpen(arg)" in core
     # реестр читается в каждом цикле обновления; итог запущенной операции —
     # после перезагрузки страницы и пока операция идёт
     refresh = core[core.index("async function refreshAll()"):]
@@ -1306,6 +1573,8 @@ def test_ui_manager_strings(app):
     boot = core[core.rindex("function boot()"):]
     boot = boot[:boot.index("\n}\n")]
     assert "extShowResult();" in boot and "if (extStore(EXT_OP_KEY)) extWatch();" in boot
+    assert ("document.addEventListener('close', (e) => extRestoreOpenFocus(e.target), true);"
+            in boot)
     # ошибки сервера — по-русски
     for key, text in (
             ("extension is not in the catalog of this release", "Этого расширения нет в каталоге текущего релиза."),
@@ -1323,7 +1592,94 @@ def test_ui_manager_strings(app):
     # установка/удаление — за подтверждением; удаление — с «тяжёлой» кнопкой в диалоге
     assert "{ok: 'Установить'}" in manager and "{ok: 'Удалить', danger: true}" in manager
     assert "encodeURIComponent(id)" in manager                 # id в URL — экранирован
-    assert "escapeHtml(" in manager and "innerHTML = html" in manager   # и всё в innerHTML — через escapeHtml
+    # и всё в innerHTML — через escapeHtml: списки установленных и доступных
+    assert "escapeHtml(" in manager
+    assert "$('extInfo').innerHTML = installedHtml" in manager
+    assert "$('extAvail').innerHTML = availHtml" in manager
+
+
+def test_ui_async_opener_redraws_the_hub_and_rollback_hides_open(app, tmp_path):
+    """Хаб рисует «Открыть» только при живом opener. Асинхронный setup может
+    зарегистрировать его после await (кнопка должна появиться), а отказ setup
+    после NP.open — снять opener и убрать «Открыть» без ручной перерисовки."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node недоступен — JS-поведение не проверить")
+    script = """
+const toasts = [], els = {};
+function flash(msg, ok, ms) { toasts.push([msg, ok, ms]); }
+const escapeHtml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;');
+const ACTIONS = {};
+function $el(id) {
+  if (!els[id]) {
+    const e = {textContent: '', title: '', hidden: true, classes: {}, _html: '',
+               classList: {toggle(name, on) { e.classes[name] = on; }},
+               querySelector() { return {disabled: false, focus() {}}; }};
+    Object.defineProperty(e, 'innerHTML', {get() { return e._html; },
+      set(v) { e._html = v; }});
+    els[id] = e;
+  }
+  return els[id];
+}
+const $ = $el;
+let offline = false;
+async function jget() {} async function jpost() {} async function jput() {} async function jdel() {}
+function askConfirm() { return true; }
+function announce() {}
+function humanError(e) { return String(e); }
+function skipCloseOnTab() {}
+const store = {};
+const sessionStorage = {getItem: (k) => (k in store ? store[k] : null),
+  setItem: (k, v) => { store[k] = String(v); }, removeItem: (k) => { delete store[k]; }};
+const location = {reload() {}};
+const document = {getElementById: $el, querySelector: () => null};
+""" + _registry() + """
+""" + _manager() + """
+(async () => {
+  const out = {};
+  const d = {installed: [{id: 'late', title: 'Late', version: '1.0.0', state: 'ok', error: null}],
+             available: [], updates: [], catalog_error: null, operation: null};
+  extData = d;
+  renderExtensions(d);
+  const hasOpen = (id) => (($('extInfo').innerHTML || '') + ($('extAvail').innerHTML || ''))
+    .indexOf('data-action="extOpen" data-arg="' + id + '"') >= 0;
+  out.before = hasOpen('late');
+  NaivePanel.ext({id: 'late', title: 'Late', async setup(api) {
+    await Promise.resolve();
+    api.open(() => 'opened');
+  }});
+  out.syncAfterCall = hasOpen('late');
+  await new Promise((r) => setTimeout(r, 0));
+  out.late = [hasOpen('late'), extOpen('late')];
+
+  let rejectSetup;
+  const failData = {...d, installed: [
+    {id: 'fail2', title: 'Fail2', version: '1.0.0', state: 'ok', error: null}]};
+  extData = failData;
+  renderExtensions(failData);
+  out.failBefore = hasOpen('fail2');
+  NaivePanel.ext({id: 'fail2', title: 'Fail2', setup(api) {
+    api.open(() => {});
+    return new Promise((_, reject) => { rejectSetup = reject; });
+  }});
+  out.failOpen = hasOpen('fail2');
+  rejectSetup(new Error('setup boom'));
+  await new Promise((r) => setTimeout(r, 0));
+  out.failAfter = [hasOpen('fail2'), EXT_OPENERS.has('fail2'),
+                   toasts.map(([m, ok]) => [m, ok])];
+  console.log(JSON.stringify(out));
+})();
+"""
+    path = tmp_path / "hub-opener.js"
+    path.write_text(script, encoding="utf-8")
+    result = subprocess.run([node, str(path)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    out = json.loads(result.stdout)
+    assert out["before"] is False and out["syncAfterCall"] is False
+    assert out["late"] == [True, "opened"]
+    assert out["failBefore"] is False and out["failOpen"] is True
+    assert out["failAfter"] == [False, False, [["Расширение «Fail2» работает с ошибкой", False]]]
 
 
 def test_ui_manager_behaviour(app, tmp_path):
@@ -1371,39 +1727,56 @@ async function jpost(url, body) {
 let confirmAnswer = true;
 async function askConfirm(msg, opts) { confirms.push([msg, opts]); return confirmAnswer; }
 const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
+const EXT_OPENERS = new Map();
+let EXT_OPENED_ID = null;
 """ + _manager() + """
 (async () => {
   const out = {};
+  EXT_OPENERS.set('clients', () => {});
   const d = {installed: [
       {id: 'clients', title: 'Устройства и XKeen', version: '1.0.0', state: 'ok', error: null},
       {id: 'broken', title: 'Half <b>', version: '0.1.0', state: 'error', error: 'boom "at" import'},
       {id: 'old', title: 'Old', version: '9.0.0', state: 'incompatible', error: 'ExtError: api 99'}],
-    available: [{id: 'ssh', title: 'SSH роутера', summary: 'Перезапуск SSH.', requires: 'Keenetic'},
-                {id: 'bare', title: 'Голое', summary: '', requires: ''}],
+    available: [{id: 'ssh', title: 'SSH роутера', version: '1.1.0', summary: 'Перезапуск SSH.', requires: 'Keenetic'},
+                {id: 'bare', title: 'Голое', version: '1.0.0', summary: '<img src=x onerror=1>', requires: ''}],
+    updates: [{id: 'clients', title: 'Устройства и XKeen', version: '1.1.0',
+               installed_version: '1.0.0', state: 'ok'}],
     catalog_error: null, operation: null};
   extData = d;                                   // как после loadExtensions()
   const info = els.extInfo = el('extInfo');
-  const disabled = () => (info.innerHTML.match(/ disabled/g) || []).length;
-  const has = (needle) => info.innerHTML.indexOf(needle) >= 0;
+  const avail = els.extAvail = el('extAvail');
+  const allHtml = () => info.innerHTML + avail.innerHTML;
+  const disabled = () => (allHtml().match(/ disabled/g) || []).length;
+  const has = (needle) => allHtml().indexOf(needle) >= 0;
   renderExtensions(d);
   out.rows = {
     block: els.extBlock.hidden, op: els.extOp.hidden, log: els.extOpLog.hidden, cat: els.extCatalogError.hidden,
-    n: (info.innerHTML.match(/class="ext-item"/g) || []).length,
-    ok: has('<span>Устройства и XKeen</span><span class="ext-meta"><span>clients 1.0.0</span>'
+    instHead: els.extInstalledHead.hidden, availHead: els.extAvailHead.hidden,
+    n: (allHtml().match(/class="ext-item"/g) || []).length,
+    ok: has('<span>Устройства и XKeen</span><span class="ext-meta"><span>clients 1.0.0 → 1.1.0</span>'
+            + '<button type="button" class="ghost ext-btn" data-action="extOpen" data-arg="clients" '
+            + 'title="Открыть диалог расширения «Устройства и XKeen»">Открыть</button>'
+            + '<button type="button" class="ghost ext-btn" data-action="extInstall" data-arg="clients" '
+            + 'title="Обновить расширение «Устройства и XKeen» до версии 1.1.0">Обновить</button>'
             + '<button type="button" class="ghost danger ext-btn" data-action="extRemove" data-arg="clients" '
             + 'title="Удалить расширение «Устройства и XKeen»">Удалить</button>'),
     err: has('<div class="ext-item" title="boom &quot;at&quot; import"><span>Half &lt;b&gt;</span>'
-             + '<span class="ext-meta"><span class="ext-bad">broken 0.1.0 — не загружено: ошибка</span>'),
+             + '<span class="ext-meta"><span class="ext-bad">broken 0.1.0 — не загружено: ошибка</span>'
+             + '<button type="button" class="ghost danger ext-btn" data-action="extRemove" data-arg="broken"'),
     inc: has('<span class="ext-bad">old 9.0.0 — не загружено: не подходит к этой версии панели</span>'),
     avail: has('<div class="ext-item"><span>SSH роутера<small class="ext-summary">Перезапуск SSH.</small>'
-               + '<small class="ext-summary">Требуется: Keenetic</small></span><span class="ext-meta"><span>ssh</span>'
+               + '<small class="ext-summary">Требуется: Keenetic</small></span><span class="ext-meta"><span>ssh 1.1.0</span>'
                + '<button type="button" class="ghost ext-btn" data-action="extInstall" data-arg="ssh" '
                + 'title="Установить расширение «SSH роутера»">Установить</button>'),
-    bare: has('<span>Голое</span><span class="ext-meta"><span>bare</span>'),
+    bare: has('<span>Голое<small class="ext-summary">&lt;img src=x onerror=1&gt;</small></span>'
+              + '<span class="ext-meta"><span>bare 1.0.0</span>'),
+    noOpenForBroken: !has('data-action="extOpen" data-arg="broken"'),
+    noUpdateForOthers: !has('data-action="extInstall" data-arg="ssh" title="Обновить'),
     disabled: disabled(),
   };
+  out.xss = allHtml().includes('<img');
   renderExtensions(d);
-  out.noRedraw = info.setCount === 1;               // данных не менялось — DOM не трогаем
+  out.noRedraw = info.setCount === 1 && avail.setCount === 1;   // данных не менялось — DOM не трогаем
   offline = true; renderExtensions(d); out.offline = disabled();
   offline = false; renderExtensions(d);
   const running = {phase: 'running', op: 'install', id: 'ssh', started: 1.5};
@@ -1418,10 +1791,15 @@ const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve();
                   extOpError({error: 'interrupted by router reboot'}), extOpError({error: 'weird'}), extOpError({})];
   renderExtensions({installed: [], available: [], catalog_error: 'catalog file is not valid JSON', operation: null});
   out.catalog = {hidden: els.extCatalogError.hidden, text: els.extCatalogError.textContent,
-                 title: els.extCatalogError.title, block: els.extBlock.hidden};
+                 title: els.extCatalogError.title, block: els.extBlock.hidden,
+                 instHead: els.extInstalledHead.hidden, availHead: els.extAvailHead.hidden};
   renderExtensions({installed: [], available: [], catalog_error: null, operation: null});
-  out.empty = els.extBlock.hidden;
+  out.empty = [els.extBlock.hidden, els.extInstalledHead.hidden, els.extAvailHead.hidden];
   renderExtensions({}); out.noKeys = els.extBlock.hidden;   // пустой ответ — не падение
+  renderExtensions({...d, available: []});
+  out.onlyInstalled = [els.extInstalledHead.hidden, els.extAvailHead.hidden];
+  renderExtensions({...d, installed: [], updates: []});
+  out.onlyAvail = [els.extInstalledHead.hidden, els.extAvailHead.hidden];
   renderExtensions({...d, operation: {phase: 'done', op: 'install', id: 'ssh'}});
   out.doneHidden = els.extOp.hidden;                       // успешная — тост, а не строка
   out.titles = [extTitle('ssh'), extTitle('bare'), extTitle('nosuch'), extTitle('old', {...d, installed: []}),
@@ -1471,6 +1849,18 @@ const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve();
   delete store[EXT_RESULT_KEY];
   await timers.shift()[0]();
   out.watchDone = [reloads, JSON.parse(store[EXT_RESULT_KEY]), timers.length];
+
+  // обновление установленного clients: подтверждение → POST → flash «Обновляю…» → фокус
+  toasts.length = 0; confirms.length = 0; posts.length = 0; timers.length = 0;
+  focusTargets.length = 0; reloads = 0;
+  extData = d; gets.data = d; postReply = {started_at: 7};
+  delete store[EXT_OP_KEY]; delete store[EXT_RESULT_KEY];
+  await extInstall('clients');
+  const updateMarker = JSON.parse(store[EXT_OP_KEY]);
+  out.update = [confirms[0], posts.slice(), toasts.slice(), timers.map((t) => t[1]),
+                updateMarker.op, updateMarker.id, updateMarker.title, focusTargets.slice()];
+  timers.length = 0;
+
   // отказ сервера — тост с причиной, без памятки и опроса
   toasts.length = 0; timers.length = 0; posts.length = 0; confirms.length = 0;
   extData = d;                                        // кнопка «Удалить» нарисована по этому списку
@@ -1510,6 +1900,17 @@ const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve();
   extWatch();
   await timers.shift()[0]();
   out.stale = [extStore(EXT_OP_KEY), timers.length];
+
+  // возврат фокуса на «Открыть» после close диалога расширения: хаб мог
+  // перерисоваться (offline/loadExtensions), поэтому ищем кнопку заново
+  EXT_OPENED_ID = 'ssh';
+  focusTargets.length = 0;
+  extRestoreOpenFocus({tagName: 'DIALOG', closest: (sel) => sel === '[data-ext-slot="dialogs"]' ? {} : null});
+  const restored = [EXT_OPENED_ID, focusTargets.slice()];
+  EXT_OPENED_ID = 'ssh'; focusTargets.length = 0;
+  extRestoreOpenFocus({tagName: 'DIV', closest: () => ({})});
+  extRestoreOpenFocus({tagName: 'DIALOG', closest: () => null});
+  out.restoreFocus = [restored, EXT_OPENED_ID, focusTargets.slice()];
   console.log(JSON.stringify(out));
 })();
 """
@@ -1521,12 +1922,15 @@ const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve();
 
     rows = out["rows"]
     assert (rows["block"], rows["op"], rows["log"], rows["cat"]) == (False, True, True, True)
+    assert (rows["instHead"], rows["availHead"]) == (False, False)
     assert rows["n"] == 5 and rows["disabled"] == 0
-    # установленные — с версией и «Удалить»; сломанные — с причиной; доступные —
-    # с описанием и «Установить»; всё через escapeHtml
+    # установленные — с версией/обновлением и кнопками; сломанные — с причиной;
+    # доступные — с описанием/версией и «Установить»; всё через escapeHtml
     assert rows["ok"] and rows["err"] and rows["inc"] and rows["avail"] and rows["bare"]
-    assert out["noRedraw"] and out["offline"] == 5                # 5 кнопок: без связи выключены
-    assert out["running"] == {"disabled": 5, "op": False,
+    assert rows["noOpenForBroken"] and rows["noUpdateForOthers"]
+    assert out["xss"] is False
+    assert out["noRedraw"] and out["offline"] == 7               # 7 кнопок: без связи выключены
+    assert out["running"] == {"disabled": 7, "op": False,
                               "text": "Устанавливаю расширение «SSH роутера»… Панель перезапустится, "
                                       "страница перезагрузится сама.",
                               "bad": False, "log": True}
@@ -1538,8 +1942,10 @@ const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve();
     assert out["opErrors"][2:] == ["weird", ""]                    # незнакомое — как есть; пустое — пусто
     assert out["catalog"] == {"hidden": False,
                               "text": "Каталог расширений этого релиза не читается — поставить из панели нельзя.",
-                              "title": "catalog file is not valid JSON", "block": False}
-    assert out["empty"] and out["noKeys"] and out["doneHidden"]
+                              "title": "catalog file is not valid JSON", "block": False,
+                              "instHead": True, "availHead": True}
+    assert out["empty"] == [True, True, True] and out["noKeys"] and out["doneHidden"]
+    assert out["onlyInstalled"] == [False, True] and out["onlyAvail"] == [True, False]
     assert out["titles"] == ["SSH роутера", "Голое", "nosuch", "old", "Old"]   # имя — из рисуемого ответа
     # запущенная отсюда операция: пока идёт — ждём; «done» — памятка о итоге и
     # перезагрузка страницы (у расширения свои скрипт и стили); чужая или
@@ -1565,6 +1971,15 @@ const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve();
     assert delays == [2000]
     assert out["watchOffline"] == [1, True]                        # связи нет — ждём
     assert out["watchDone"] == [1, {"op": "install", "title": "SSH роутера"}, 0]
+    # обновление установленного: свой confirm/flash, тот же install-роут
+    confirm, posts, toasts, delays, op, ext_id, title, focus = out["update"]
+    assert confirm == ["Обновить расширение «Устройства и XKeen» до версии 1.1.0?\n"
+                       "Установщик скачает подписанный набор расширения и перезапустит панель.",
+                       {"ok": "Обновить"}]
+    assert posts == ["/api/extensions/clients/install"]
+    assert toasts == [["Обновляю расширение «Устройства и XKeen»…", True, 6000]]
+    assert delays == [2000] and (op, ext_id, title) == ("install", "clients", "Устройства и XKeen")
+    assert '[data-action="extInstall"][data-arg="clients"]' in focus and "focus" in focus
     # отказ сервера — тост с причиной, без памятки и опроса
     confirm, toasts, marker, ntimers = out["rejected"]
     assert confirm == ["Удалить расширение «Устройства и XKeen»?\nЕго функции исчезнут из панели. "
@@ -1572,7 +1987,7 @@ const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve();
                        {"ok": "Удалить", "danger": True}]
     assert toasts == [["Доступ запрещён.", False]] and marker is None and ntimers == 0
     # пока летит POST — кнопки выключены; после ответа — снова активны
-    assert out["busy"] == 5
+    assert out["busy"] == 7
     disabled0, marker, delays, age = out["afterStart"]
     marker.pop("at")
     assert (disabled0, marker, delays) == (0, {"op": "remove", "id": "clients",
@@ -1581,6 +1996,8 @@ const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve();
     assert out["noOp"] == [None, 0]
     assert out["fresh"] == 1
     assert out["stale"] == [None, 0]
+    assert out["restoreFocus"] == [
+        [None, ['[data-action="extOpen"][data-arg="ssh"]', "focus"]], "ssh", []]
 
 
 def test_docker_e2e_covers_installing_extensions_from_the_ui():

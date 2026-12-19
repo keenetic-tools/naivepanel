@@ -1,10 +1,8 @@
-/* Расширение «clients» (panel/ext_clients.py): карточка «Устройства» на «Обзоре»
-   и диалог со списком устройств. Загружается после styles.css и пользуется его
-   токенами и каркасом диалога (.edlg-head / .edlg-body / .edlg-foot). Правила
-   ядра для ✕ и заголовков перечисляют id своих диалогов, поэтому расширение
-   описывает свои — теми же значениями. */
-.status-clients .hint { color:var(--mut); font-size:var(--fs-12); }
-.status-clients .sect-row { margin-top:0; }
+/* Расширение «clients» (panel/ext_clients.py): диалог со списком устройств.
+   Загружается после styles.css и пользуется его токенами и каркасом диалога
+   (.edlg-head / .edlg-body / .edlg-foot). Правила ядра для ✕ и заголовков
+   перечисляют id своих диалогов, поэтому расширение описывает свои — теми же
+   значениями. */
 #clientsDlg .close { order:2; flex:none; margin-left:auto; background:none; border:none; box-shadow:none;
                      color:var(--mut); font-size:13px; font-weight:400; padding:2px 7px;
                      border-radius:6px; cursor:pointer; }

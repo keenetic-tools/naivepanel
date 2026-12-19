@@ -77,6 +77,11 @@ def test_docker_e2e_ships_panel_package_and_is_arch_aware():
     assert 'x86_64|amd64)  ENTWARE_ARCH=x64-k3.2' in script
     assert 'aarch64) ENTWARE_ARCH=aarch64-k3.10' in script
     assert 'bin.entware.net/$ENTWARE_ARCH/' in script
+    # раздел «Расширения» и отсутствие старых слотов проверяются на странице
+    for marker in ('data-view="extensions"', 'id="sec-extensions"',
+                   'id="navFlagExtensions"', 'data-ext-slot="overview"',
+                   'data-ext-slot="system"', '"version": "1.1.0"'):
+        assert marker in script, marker
 
 
 def _app_version() -> str:

@@ -1,7 +1,26 @@
-/* Расширение «ssh» (panel/ext_ssh.py): карточка «Роутер / SSH» в «Системе» —
-   та же строка «статус + действие», что у разделов ядра. Загружается после
-   styles.css и пользуется его токенами. */
+/* Расширение «ssh» (panel/ext_ssh.py): собственный диалог «SSH роутера».
+   Загружается после styles.css и пользуется его токенами и каркасом диалога
+   (.edlg-head / .edlg-body / .edlg-foot). Правила ядра для ✕ и заголовков
+   перечисляют id своих диалогов, поэтому расширение описывает свои — теми же
+   значениями. */
+#sshDlg .close { order:2; flex:none; margin-left:auto; background:none; border:none; box-shadow:none;
+                 color:var(--mut); font-size:13px; font-weight:400; padding:2px 7px;
+                 border-radius:6px; cursor:pointer; }
+#sshDlg .close:hover { background:var(--hov); color:var(--fg); filter:none; box-shadow:none; }
+#sshTitle { display:flex; align-items:center; gap:var(--sp-2); margin:0;
+            font-size:var(--fs-18); font-weight:650; }
+#sshTitle:focus { outline:none; }
+#sshDlg { width:min(560px, calc(100vw - 32px)); max-width:none;
+          max-height:calc(100dvh - 32px); padding:0; overflow:hidden; }
+#sshDlg[open] { display:flex; flex-direction:column; }
+#sshDlg .edlg-head { display:flex; align-items:center; gap:var(--sp-2); }
+#sshDlg .dlg-actions { margin-top:0; }
 #sshInfo { font-size:var(--fs-12); color:var(--mut); }
 @media (max-width:800px) {
-  #btnSshRestart { min-height:44px; }
+  #sshDlg { position:fixed; inset:0; width:100%; height:100dvh;
+            max-width:none; max-height:100dvh; margin:0;
+            border:0; border-radius:0; }
+  #sshDlg .edlg-body { flex:1; }
+  #btnSshClose { min-width:44px; }
+  #sshReload, #btnSshRestart { min-height:44px; }
 }

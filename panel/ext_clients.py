@@ -53,8 +53,8 @@ log = logging.getLogger("naivepanel.ext.clients")
 EXT = {
     "id": "clients",
     "title": "Устройства и XKeen",
-    "version": "1.0.0",
-    "api": 1,
+    "version": "1.1.0",
+    "api": 2,
     # ключ panel.conf, который читает расширение (env перекрывает его)
     "conf": ("NAIVEPANEL_KEENETIC_TOKEN",),
 }

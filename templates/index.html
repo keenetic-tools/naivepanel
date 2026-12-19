@@ -37,6 +37,7 @@
   <a href="#presets" data-view="presets">Пресеты<span class="nav-flag warn" id="navFlagPresets" hidden><span class="nav-flag-txt" aria-hidden="true"></span><span class="nav-flag-dot" aria-hidden="true"></span><span class="sr-only"></span></span></a>
   <a href="#diagnostics" data-view="diagnostics">Диагностика</a>
   <a href="#system" data-view="system">Система<span class="nav-flag" id="navFlagSystem" hidden><span class="nav-flag-txt" aria-hidden="true"></span><span class="nav-flag-dot" aria-hidden="true"></span><span class="sr-only"></span></span></a>
+  <a href="#extensions" data-view="extensions">Расширения<span class="nav-flag" id="navFlagExtensions" hidden><span class="nav-flag-txt" aria-hidden="true"></span><span class="nav-flag-dot" aria-hidden="true"></span><span class="sr-only"></span></span></a>
   <a href="#settings" data-view="settings">Настройки</a>
   <p id="navStatus" class="nav-status" hidden></p>
 </nav>
@@ -98,10 +99,6 @@
         </div>
       </div>
     </div>
-    <!-- Слот расширений «Обзора»: ядро ничего сюда не рисует — карточку вставляет
-         скрипт расширения (panel/static/ext_<id>.js → NaivePanel.ext().mount).
-         Без установленных расширений слот пуст. -->
-    <div data-ext-slot="overview"></div>
     <div class="svcbtns secondary-actions" role="group" aria-label="Управление прокси">
       <button class="ghost" data-action="svc" data-arg="start" id="btnStart" disabled>Запуск</button>
       <button class="ghost danger" data-action="svc" data-arg="stop" id="btnStop" disabled>Стоп</button>
@@ -231,15 +228,20 @@
                 title="Откат панели или бинарника naive на сохранённую версию — без SSH">Откат версий…</button>
       </div>
     </div>
-    <!-- Слот расширений «Системы»: карточки своих функций они вставляют сюда. -->
-    <div data-ext-slot="system"></div>
-    <!-- Расширения меняют роутер или другое ПО, а не NaiveProxy, поэтому стоят
-         отдельно от ядра. Список рисует app.js по /api/extensions: что стоит и
-         как загрузилось, что есть в каталоге этого релиза; здесь же установка и
-         удаление из UI. Блок скрыт, пока рисовать нечего. -->
+  </section>
+
+  <section class="card view-panel" id="sec-extensions" data-view-panel="extensions" hidden>
+    <div class="view-header"><h2 data-view-title tabindex="-1">Расширения</h2></div>
+    <!-- Расширения меняют роутер или другое ПО, а не NaiveProxy, поэтому живут
+         отдельным разделом. Список рисует app.js по /api/extensions: что стоит и
+         как загрузилось, что есть в каталоге релиза, что пора обновить. Блок
+         скрыт, пока рисовать нечего. Карточки расширений в ядро не вставляются:
+         их интерфейс — собственный диалог, открываемый кнопкой «Открыть». -->
     <div id="extBlock" hidden>
-      <h2 class="sect">Расширения</h2>
+      <h2 class="sect" id="extInstalledHead" hidden>Установленные</h2>
       <div class="ext-list" id="extInfo"></div>
+      <h2 class="sect" id="extAvailHead" hidden>Доступные в этом релизе</h2>
+      <div class="ext-list" id="extAvail"></div>
       <p class="hint" id="extCatalogError" role="status" hidden></p>
       <p class="hint" id="extOp" role="status" hidden></p>
       <pre class="ext-log" id="extOpLog" hidden></pre>
@@ -322,6 +324,10 @@
 <dialog id="notesDlg" aria-labelledby="notesTitle">
   <p id="notesTitle" style="margin:0;font-weight:600"></p>
   <pre class="log" id="notesBody" style="max-height:300px;margin-top:10px"></pre>
+  <div id="notesExt" hidden>
+    <p>Расширения в этом релизе:</p>
+    <ul id="notesExtList"></ul>
+  </div>
   <p id="notesUrl" style="margin:10px 0 0;font-size:12px"></p>
   <form method="dialog" class="dlg-actions">
     <button class="ghost" value="close">Закрыть</button>

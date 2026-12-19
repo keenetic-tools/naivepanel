@@ -2099,10 +2099,11 @@ def test_save_is_reentry_guarded(app):
 
 def test_ui_guidelines_doc_pins_structure(app):
     doc = (APP_DIR / "docs" / "UI-GUIDELINES.md").read_text(encoding="utf-8")
-    for section in ("Обзор", "Пресеты", "Диагностика", "Система", "Настройки"):
+    for section in ("Обзор", "Пресеты", "Диагностика", "Система", "Расширения",
+                    "Настройки"):
         assert section in doc, section
     for contract in ("data-view-panel", "PUT", "↑↓", "DnD",
-                     "основной", "активен сейчас", "sidebar", "sticky"):
+                     "основной", "активен сейчас", "sidebar", "sticky", "Alt+1…6"):
         assert contract in doc, contract
     assert "переименование" in doc.lower()
     assert "--sp-4" in doc and "inline-SVG" in doc
@@ -2124,7 +2125,7 @@ def test_readme_documents_rename_and_unified_failover(app):
     for stale in ("Отдельного переименования", "порядок — в отдельном диалоге",
                   "Три колонки на широких экранах", "активный всегда первый"):
         assert stale not in readme, stale
-    for contract in ("Пять представлений", "`PUT` | `/api/configs/<name>`",
+    for contract in ("Шесть представлений", "`PUT` | `/api/configs/<name>`",
                      "previous_name", "renamed", "без перезапуска",
                      "ровно один restart", "↑↓", "DnD",
                      "основной", "активен сейчас", "не переименование"):
@@ -2288,9 +2289,9 @@ console.log(JSON.stringify({right, fits}));
     assert "aria-current" in nav and "revealNavLink(link)" in nav
 
 
-def test_five_view_panels_and_nav_exist(app):
+def test_six_view_panels_and_nav_exist(app):
     html = _ui_html()
-    views = ("overview", "presets", "diagnostics", "system", "settings")
+    views = ("overview", "presets", "diagnostics", "system", "extensions", "settings")
     for view in views:
         assert f'data-view-panel="{view}"' in html, view
         assert f'href="#{view}"' in html, view
@@ -2320,7 +2321,7 @@ def test_content_column_is_1040_and_centered(app):
 
 def test_hash_router_supports_new_and_legacy_links(app):
     html = _ui_all()
-    for view in ("overview", "presets", "diagnostics", "system", "settings"):
+    for view in ("overview", "presets", "diagnostics", "system", "extensions", "settings"):
         assert f'"{view}"' in html or f"'{view}'" in html
     route = _ui_fn(html, "parseRoute")
     assert "#preset=" in route
@@ -2355,7 +2356,7 @@ def test_route_events_are_coalesced(app):
 
 def test_view_navigation_manages_focus_and_aria_current(app):
     html = _ui_all()
-    assert html.count('data-view-title tabindex="-1"') == 5
+    assert html.count('data-view-title tabindex="-1"') == 6
     nav = _ui_fn(html, "navigate")
     assert "aria-current" in nav and "page" in nav
     assert ".hidden" in nav
@@ -3982,10 +3983,27 @@ def test_check_reports_available_update(client, app, monkeypatch):
     monkeypatch.setattr(app.upd, "_latest_release",
                         lambda: {"tag": "v9.9.9", "notes": "big release",
                                  "url": "https://x"})
+    urls = []
+
+    def fake_get(url, timeout=6.0):
+        urls.append(url)
+        return json.dumps({"api": 1, "extensions": [
+            {"id": "clients", "title": "Устройства и XKeen", "version": "1.2.0"},
+            {"id": "ssh", "title": "SSH роутера", "version": "1.1.0"},
+            {"id": "demo", "title": "Демо", "version": "1.0.0"}]})
+
+    monkeypatch.setattr(app.mon, "_http_get", fake_get)
     d = client.get("/api/update/check").get_json()
     assert d["available"] is True
     assert d["current"] == app.APP_VERSION and d["latest"] == "9.9.9"
     assert d["notes"] == "big release"
+    # каталог будущего тега — только предпросмотр (тот же raw-хост по HTTPS)
+    assert urls == [f"{app.cfg.UPDATE_RAW_BASE}/{app.cfg.UPDATE_REPO}/v9.9.9/ext/catalog.json"]
+    assert d["extensions"] == {
+        "new": [{"id": "demo", "title": "Демо", "version": "1.0.0"}],
+        "updated": [{"id": "clients", "title": "Устройства и XKeen",
+                     "from": "1.1.0", "to": "1.2.0"}],
+    }
 
 
 def test_check_cache_and_force(client, app, monkeypatch):
@@ -3994,6 +4012,8 @@ def test_check_cache_and_force(client, app, monkeypatch):
         calls["n"] += 1
         return {"tag": "v9.9.9", "notes": "", "url": ""}
     monkeypatch.setattr(app.upd, "_latest_release", latest)
+    monkeypatch.setattr(app.mon, "_http_get",
+                        lambda url, timeout=6.0: '{"api": 1, "extensions": []}')
     assert client.get("/api/update/check").get_json().get("cached") is None
     d = client.get("/api/update/check").get_json()
     assert d["cached"] is True          # второй вызов — из кэша, без сети
@@ -4006,10 +4026,13 @@ def test_check_failsoft_on_network_error(client, app, monkeypatch):
     def dead():
         raise RuntimeError("GitHub unreachable")
     monkeypatch.setattr(app.upd, "_latest_release", dead)
+    monkeypatch.setattr(app.mon, "_http_get",
+                        lambda url, timeout=6.0: pytest.fail("каталог не должен качаться"))
     r = client.get("/api/update/check")
     assert r.status_code == 200         # недоступный GitHub — не ошибка панели
     d = r.get_json()
     assert d["available"] is False and d["latest"] is None and d["error"]
+    assert d["extensions"] is None
     # ошибки тоже кэшируются (коротким TTL), чтобы не долбить сеть
     assert client.get("/api/update/check").get_json()["cached"] is True
 
@@ -4017,7 +4040,124 @@ def test_check_failsoft_on_network_error(client, app, monkeypatch):
 def test_check_same_version_is_not_available(client, app, monkeypatch):
     monkeypatch.setattr(app.upd, "_latest_release",
                         lambda: {"tag": "v" + app.APP_VERSION, "notes": "", "url": ""})
-    assert client.get("/api/update/check").get_json()["available"] is False
+    monkeypatch.setattr(app.mon, "_http_get",
+                        lambda url, timeout=6.0: pytest.fail("каталог не должен качаться"))
+    d = client.get("/api/update/check").get_json()
+    assert d["available"] is False and d["extensions"] is None
+
+
+@pytest.mark.parametrize("kind", ["network", "bad_json", "bad_shape", "bad_utf8"])
+def test_check_survives_broken_extension_catalog(client, app, monkeypatch, kind):
+    monkeypatch.setattr(app.mon, "_EXPENSIVE_SEM", threading.BoundedSemaphore(1))
+    monkeypatch.setattr(app.upd, "_latest_release",
+                        lambda: {"tag": "v9.9.9", "notes": "big release", "url": "u"})
+    seen = []
+
+    def fake_get(url, timeout=6.0):
+        seen.append(url)
+        if kind == "network":
+            raise RuntimeError("timeout")
+        if kind == "bad_utf8":
+            raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+        return "{not json" if kind == "bad_json" else '{"api": 1}'
+
+    monkeypatch.setattr(app.mon, "_http_get", fake_get)
+    r = client.get("/api/update/check")
+    assert r.status_code == 200
+    d = r.get_json()
+    assert (d["available"], d["latest"], d["notes"], d["extensions"]) == \
+        (True, "9.9.9", "big release", None)
+    assert seen == [f"{app.cfg.UPDATE_RAW_BASE}/{app.cfg.UPDATE_REPO}/v9.9.9/ext/catalog.json"]
+    # семафор дорогих внешних запросов освобождён (иначе следующие — 429)
+    assert app.mon._EXPENSIVE_SEM.acquire(blocking=False)
+    app.mon._EXPENSIVE_SEM.release()
+
+
+def test_ui_update_notes_show_extension_changes(app, tmp_path):
+    html = UI_HTML.read_text(encoding="utf-8")
+    dlg = html.split('<dialog id="notesDlg"', 1)[1].split("</dialog>", 1)[0]
+    assert 'id="notesExt" hidden' in dlg and 'id="notesExtList"' in dlg
+    js = UI_JS.read_text(encoding="utf-8")
+    escaper = re.search(r"^function escapeHtml\(.*$", js, re.M).group(0)
+    script = """
+const els = {};
+const $ = (id) => els[id] || (els[id] = {hidden: false, textContent: '', innerHTML: '', title: '',
+  shown: 0, showModal() { this.shown++; }});
+let upd = null;
+""" + escaper + "\n" + _ui_fn(js, "renderNotesExtensions") + _ui_fn(js, "showNotes") + """
+const out = {};
+const snap = () => ({hidden: els.notesExt.hidden, html: els.notesExtList.innerHTML,
+                     title: els.notesTitle.textContent, notes: els.notesBody.textContent,
+                     url: els.notesUrl.innerHTML, shown: els.notesDlg.shown});
+upd = {latest: '9.9.9', notes: 'big', url: 'https://example/x?a=1&b=2',
+  extensions: {new: [{id: 'demo', title: 'Демо <b>', version: '1.0.0'}],
+               updated: [{id: 'clients', title: 'Устройства & XKeen', from: '1.1.0', to: '1.2.0'},
+                         {id: 'old', title: 'Old', from: '', to: '2.0.0'}]}};
+showNotes();
+out.changes = snap();
+upd = {latest: '9.9.9', notes: 'big', url: '', extensions: {new: [], updated: []}};
+showNotes();
+out.empty = snap();
+upd = {latest: '9.9.9', notes: 'big', url: '', extensions: null};
+showNotes();
+out.missing = snap();
+console.log(JSON.stringify(out));
+"""
+    out = _ui_node(tmp_path, script)
+    assert out["changes"]["hidden"] is False
+    items = out["changes"]["html"]
+    assert '<li>Новое расширение: «Демо &lt;b&gt;» (demo)</li>' in items
+    assert '<li>Обновление: «Устройства &amp; XKeen» 1.1.0 → 1.2.0</li>' in items
+    assert '<li>Обновление: «Old» — → 2.0.0</li>' in items
+    assert "Демо <b>" not in items and "&amp;b=2" in out["changes"]["url"]
+    assert out["changes"]["title"] == "NaivePanel v9.9.9" and out["changes"]["shown"] == 1
+    assert out["empty"]["hidden"] is True and out["empty"]["html"] == ""
+    assert out["empty"]["shown"] == 2
+    assert out["missing"]["hidden"] is True and out["missing"]["html"] == ""
+    assert out["missing"]["shown"] == 3
+
+
+def test_ui_nav_flag_extensions_reflects_update_preview(app, tmp_path):
+    html = _ui_html()
+    script = """
+const els = {};
+const el = (id) => els[id] || (els[id] = {hidden: true, title: '', innerHTML: '',
+  q: {'.nav-flag-txt': {textContent: ''}, '.sr-only': {textContent: ''}},
+  setAttribute(k, v) { this[k] = v; },
+  querySelector(s) { return this.q[s]; }});
+const $ = el;
+const escapeHtml = (s) => s;
+let upd = null, nv = null, lastStatus = null, offline = false, lastNavStatusHtml = '';
+""" + _ui_fn(html, "navFlag") + _ui_fn(html, "renderNavFlags") + """
+const out = {};
+const snap = (name) => { renderNavFlags(); const e = el('navFlagExtensions');
+  out[name] = [e.hidden, e.q['.nav-flag-txt'].textContent, e.title, e.q['.sr-only'].textContent]; };
+snap('none');
+upd = {available: true, extensions: null}; snap('no_ext_data');
+upd = {available: true, extensions: {new: [], updated: []}}; snap('empty_changes');
+upd = {available: true, extensions: {new: [{id: 'demo', title: 'Демо', version: '1.0.0'}],
+                                      updated: []}};
+snap('new_extension');
+upd = {available: true, extensions: {new: [],
+                                      updated: [{id: 'clients', title: 't', from: '1', to: '2'}]}};
+snap('updated_extension');
+upd = {available: false, extensions: {new: [{id: 'demo'}], updated: []}};
+snap('not_available');
+upd = {error: 'no net', available: false, extensions: {new: [{id: 'demo'}], updated: []}};
+snap('check_error');
+upd = {available: true, extensions: {new: [{id: 'demo'}], updated: []}};
+offline = true; snap('offline'); offline = false;
+console.log(JSON.stringify(out));
+"""
+    out = _ui_node(tmp_path, script)
+    visible = [False, "расширения", "в новом релизе есть расширения",
+               " — в новом релизе есть расширения"]
+    assert out["none"][0] is True
+    assert out["no_ext_data"][0] is True and out["empty_changes"][0] is True
+    assert out["new_extension"] == visible
+    assert out["updated_extension"] == visible
+    assert out["not_available"][0] is True and out["check_error"][0] is True
+    assert out["offline"] == visible
 
 
 # --- self-update: /api/update/apply ----------------------------------------------
@@ -5626,33 +5766,32 @@ def test_ui_has_naive_binary_controls(app):
 
 def test_ui_system_sections_split_by_component_and_rollback_shared(app, tmp_path):
     """«Система» делится по компонентам; откат панели и naive — общая
-    секция «Бэкапы и откат», её строка показывает бэкапы обоих. Хвост
-    «Системы» — слот расширений и блок «Расширения»; «Роутер / SSH» —
-    карточка расширения ssh в этом слоте (test_ext_ssh.py), не секция ядра."""
+    секция «Бэкапы и откат», её строка показывает бэкапы обоих. Расширения
+    и их блок управления живут в отдельном разделе «Расширения»."""
     html = _ui_html()
     system = html.split('id="sec-system"', 1)[1].split('</section>', 1)[0]
     heads = ('<h2 class="sect">Прокси (naive)</h2>',
              '<h2 class="sect">Панель</h2>',
-             '<h2 class="sect">Бэкапы и откат</h2>',
-             '<h2 class="sect">Расширения</h2>')
+             '<h2 class="sect">Бэкапы и откат</h2>')
     for head in heads:
         assert head in system, head
     assert [system.index(h) for h in heads] == sorted(system.index(h) for h in heads)
-    rollback = system.split(heads[2], 1)[1].split(heads[3], 1)[0]
+    rollback = system.split(heads[2], 1)[1]
     assert 'id="rbInfo"' in rollback and 'data-action="rollbackOpen"' in rollback
     panel = system.split(heads[1], 1)[1].split(heads[2], 1)[0]
     assert 'id="sysinfo"' in panel and 'id="updInfo"' in panel
     assert 'data-action="rollbackOpen"' not in panel
     assert "Бинарник naive</h2>" not in system
-    # слот расширений — после секций ядра и до блока «Расширения»; список в
-    # блоке рисует app.js, шаблон оставляет пустые места
-    slot = '<div data-ext-slot="system"></div>'
-    assert system.index(heads[2]) < system.index(slot) < system.index(heads[3])
-    assert '<div id="extBlock" hidden>' in system
-    for empty in ('<div class="ext-list" id="extInfo"></div>', 'id="extOp" role="status" hidden',
-                  'id="extOpLog" hidden', 'id="extCatalogError" role="status" hidden'):
-        assert empty in system, empty
+    assert 'data-ext-slot="system"' not in system and 'id="extBlock"' not in system
     assert "Роутер / SSH" not in system
+    # блок «Расширения» — в собственном разделе, не в «Системе»
+    ext = html.split('id="sec-extensions"', 1)[1].split('</section>', 1)[0]
+    assert '<div id="extBlock" hidden>' in ext
+    for empty in ('<div class="ext-list" id="extInfo"></div>',
+                  '<div class="ext-list" id="extAvail"></div>',
+                  'id="extOp" role="status" hidden',
+                  'id="extOpLog" hidden', 'id="extCatalogError" role="status" hidden'):
+        assert empty in ext, empty
 
     script = """
 const els = {};
@@ -6710,8 +6849,9 @@ def test_membership_focus_falls_back_to_row_menu(app):
 
 def test_ui_phone_nav_shows_all_sections(app):
     """≤1023px лента делит ширину поровну, ≤800px отступы ужаты и подпись 12px:
-    при 375px помещаются все пять разделов — без обрезанного «На» и без
-    нижней панели вкладок. Цель 44px сохраняется."""
+    «Расширения» на 375px видны целиком; при нехватке ширины лента из шести
+    разделов прокручивается горизонтально, пункты не скрываются и не
+    переносятся. Цель 44px сохраняется."""
     css = UI_CSS.read_text(encoding="utf-8")
     compact = "\n".join(re.findall(
         r"@media \(max-width:1023px\) \{([\s\S]*?)\n  \}", css))
@@ -6786,12 +6926,14 @@ def test_ui_nav_flags_and_status_line(app, tmp_path):
     nav = UI_HTML.read_text(encoding="utf-8").split('<nav id="secNav"', 1)[1].split("</nav>", 1)[0]
     for marker in ('<span class="nav-flag" id="navFlagSystem" hidden',
                    '<span class="nav-flag warn" id="navFlagPresets" hidden',
+                   '<span class="nav-flag" id="navFlagExtensions" hidden',
                    'class="nav-flag-txt" aria-hidden="true"',
                    'class="nav-flag-dot" aria-hidden="true"', 'class="sr-only">',
                    '<p id="navStatus" class="nav-status" hidden'):
         assert marker in nav, marker
     assert nav.index('data-view="system"') < nav.index('id="navFlagSystem"')
     assert nav.index('data-view="presets"') < nav.index('id="navFlagPresets"')
+    assert nav.index('data-view="extensions"') < nav.index('id="navFlagExtensions"')
     css = UI_CSS.read_text(encoding="utf-8")
     mobile = "\n".join(re.findall(r"@media \(max-width:800px\) \{.*?\n  \}", css, re.S))
     assert ".nav-flag-txt { display:none; }" in mobile
@@ -6919,8 +7061,9 @@ def test_ui_failure_results_link_to_log_and_active_preset_opens_editor(app):
 
 def test_ui_keyboard_skip_and_section_shortcuts(app, tmp_path):
     """Кнопка «Перейти к содержанию» — первый Tab (кнопка, не якорь: hash
-    уходит в роутер). Alt+1…5 — разделы через hash (dirty-guard как у клика);
-    в поле и при открытом диалоге — null. Tab из заголовка диалога минует ✕."""
+    уходит в роутер). Alt+1…6 — разделы через hash (dirty-guard как у клика);
+    Alt+1…5 сохраняют прежние разделы, Alt+6 — «Расширения». В поле и при
+    открытом диалоге — null. Tab из заголовка диалога минует ✕."""
     html = _ui_html()
     body = UI_HTML.read_text(encoding="utf-8").split("<body>", 1)[1].lstrip()
     assert body.startswith('<button type="button" class="skip" data-action="skipToContent">'
@@ -6931,20 +7074,22 @@ def test_ui_keyboard_skip_and_section_shortcuts(app, tmp_path):
     css = UI_CSS.read_text(encoding="utf-8")
     assert ".skip:focus { transform:none; }" in css
     script = """
-const VIEWS = ['overview', 'presets', 'diagnostics', 'system', 'settings'];
+const VIEWS = ['overview', 'presets', 'diagnostics', 'system', 'settings', 'extensions'];
 let dialogOpen = false;
 const document = {querySelector: () => (dialogOpen ? {} : null)};
 const ev = (over) => Object.assign({altKey: true, ctrlKey: false, metaKey: false, shiftKey: false,
   code: 'Digit1', target: {tagName: 'BODY'}}, over);
 """ + _ui_fn(html, "viewShortcut") + """
 console.log(JSON.stringify([viewShortcut(ev({})), viewShortcut(ev({code: 'Digit3'})),
-  viewShortcut(ev({code: 'Digit5'})), viewShortcut(ev({code: 'Digit6'})), viewShortcut(ev({code: 'Digit0'})),
+  viewShortcut(ev({code: 'Digit5'})), viewShortcut(ev({code: 'Digit6'})), viewShortcut(ev({code: 'Digit7'})),
+  viewShortcut(ev({code: 'Digit0'})),
   viewShortcut(ev({altKey: false})), viewShortcut(ev({ctrlKey: true})), viewShortcut(ev({shiftKey: true})),
   viewShortcut(ev({target: {tagName: 'INPUT'}})), viewShortcut(ev({target: {tagName: 'TEXTAREA'}})),
   (dialogOpen = true, viewShortcut(ev({})))]));
 """
     assert _ui_node(tmp_path, script) == [
-        "overview", "diagnostics", "settings", None, None, None, None, None, None, None, None]
+        "overview", "diagnostics", "settings", "extensions", None, None,
+        None, None, None, None, None, None]
     keydown = html.split("document.addEventListener('keydown'", 1)[1]
     assert "viewShortcut(e)" in keydown and "location.hash = '#' + view" in keydown
     for marker in ("skipCloseOnTab($('editorTitle'), () => $('btnListenerEdit'))",
@@ -9177,6 +9322,7 @@ def test_update_check_force_storm_is_coalesced(client, app, monkeypatch):
         return {"tag": "v9.9.9", "notes": "", "url": ""}
 
     monkeypatch.setattr(app.upd, "_latest_release", slow_release)
+    monkeypatch.setattr(app.ext, "release_changes", lambda tag: {"new": [], "updated": []})
     out = []
 
     def check():
@@ -9482,6 +9628,7 @@ def test_panel_package_updates_extraction(app, env, monkeypatch):
     app.upd._update_check_cache.clear()
     monkeypatch.setattr(app.upd, "_latest_release",
                         lambda: {"tag": "v0.99.0", "notes": "n", "url": "u"})
+    monkeypatch.setattr(app.ext, "release_changes", lambda tag: None)
     r = app.app.test_client().get("/api/update/check", headers=CSRF)
     assert r.status_code == 200
     d = r.get_json()

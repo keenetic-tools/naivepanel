@@ -26,8 +26,8 @@ if TYPE_CHECKING:
 EXT = {
     "id": "ssh",
     "title": "SSH роутера",
-    "version": "1.0.0",
-    "api": 1,
+    "version": "1.1.0",
+    "api": 2,
     "conf": ("NAIVEPANEL_SSH_INIT",),
 }
 

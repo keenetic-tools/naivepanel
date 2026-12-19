@@ -962,19 +962,22 @@ def api_update_check():
                 rel = upd._latest_release()
             except RuntimeError as exc:
                 out = {"current": cfg.APP_VERSION, "latest": None, "available": False,
-                       "error": str(exc), "checked_at": checked}
+                       "error": str(exc), "extensions": None, "checked_at": checked}
                 # at = момент заполнения, не входа в лок: сосед по залпу,
                 # пришедший позже входа, должен увидеть at >= своего прихода
                 upd._update_check_cache.update({"at": time.monotonic(),
                                             "ttl": cfg._UPDATE_ERR_TTL, "data": out})
                 return jsonify(out)
             latest = rel["tag"].lstrip("vV")
+            available = upd._ver_key(latest) > upd._ver_key(cfg.APP_VERSION)
             out = {
                 "current": cfg.APP_VERSION,
                 "latest": latest,
-                "available": upd._ver_key(latest) > upd._ver_key(cfg.APP_VERSION),
+                "available": available,
                 "notes": rel["notes"],
                 "url": rel["url"],
+                # предпросмотр расширений нового тега; без новой версии — без сети
+                "extensions": ext.release_changes(rel["tag"]) if available else None,
                 "checked_at": checked,
             }
             upd._update_check_cache.update({"at": time.monotonic(),
@@ -1164,9 +1167,12 @@ def api_extensions_install(ext_id: str):
     Установщик исполняется от root — тот же гейт, что у обновления панели.
     """
     sec._require_local_or_auth()
-    if ext.catalog_entry(ext_id) is None:
+    entry = ext.catalog_entry(ext_id)
+    if entry is None:
         abort(404, description="extension is not in the catalog of this release")
-    if ext_id in ext.installed_ids():
+    current = next((e for e in ext.loaded() if e.id == ext_id), None)
+    if (ext_id in ext.installed_ids() and current is not None
+            and current.state == ext.STATE_OK and current.version == entry["version"]):
         abort(409, description="extension is already installed")
     if not cfg._TAG_RE.match(f"v{cfg.APP_VERSION}"):
         abort(409, description="extension install or remove needs a released vX.Y.Z build")

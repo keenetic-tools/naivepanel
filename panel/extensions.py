@@ -53,7 +53,8 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("naivepanel")
 
-API_VERSION = 1
+API_VERSION = 2
+CATALOG_API_VERSION = 1
 PACKAGE_DIR = Path(__file__).resolve().parent
 _ENTRY_RE = re.compile(r"^ext_([a-z0-9]+)\.py$")
 _ID_RE = re.compile(r"^[a-z0-9]+$")
@@ -325,22 +326,18 @@ def _text(value: Any, limit: int) -> str:
     return value.strip()[:limit] if isinstance(value, str) else ""
 
 
-def catalog() -> tuple[list[dict[str, Any]], str | None]:
-    """Расширения этого релиза из ext-catalog.json: (записи, ошибка или None).
+def parse_catalog(raw: str) -> tuple[list[dict[str, Any]], str | None]:
+    """Разобрать ext/catalog.json: (записи, ошибка или None).
 
-    Файл ставится вместе с ядром и проверен установщиком той же подписью, что
-    и ядро. Здесь он всё равно читается как данные: любая ошибка формы даёт
-    пустой каталог с причиной — панель предлагает только то, что описано
-    правильно, и никогда не падает на содержимом файла.
+    Формат каталога версионируется отдельно от api расширений
+    (CATALOG_API_VERSION): смена контракта расширений не ломает каталог.
     """
     try:
-        data = json.loads(cfg.EXT_CATALOG.read_text(encoding="utf-8"))
-    except OSError:
-        return [], "catalog file is missing"
+        data = json.loads(raw)
     except ValueError:
         return [], "catalog file is not valid JSON"
     if isinstance(data, dict) and (type(data.get("api")) is not int
-                                   or data.get("api") != API_VERSION):
+                                   or data.get("api") != CATALOG_API_VERSION):
         return [], f"catalog has unsupported api: {data.get('api')!r}"
     items = data.get("extensions") if isinstance(data, dict) else None
     if not isinstance(items, list):
@@ -354,11 +351,33 @@ def catalog() -> tuple[list[dict[str, Any]], str | None]:
             return [], f"catalog has a bad or duplicate id: {ext_id!r}"
         if not isinstance(title, str) or not title.strip():
             return [], f"catalog entry {ext_id!r} has no title"
+        version = item.get("version") if isinstance(item, dict) else None
+        if (not isinstance(version, str) or not version.strip()
+                or len(version.strip()) > 32):
+            return [], f"catalog entry {ext_id!r} has bad version: {version!r}"
         seen.add(ext_id)
         out.append({"id": ext_id, "title": _text(title, 80),
+                    "version": version.strip(),
                     "summary": _text(item.get("summary"), 200),
                     "requires": _text(item.get("requires"), 120)})
     return out, None
+
+
+def catalog() -> tuple[list[dict[str, Any]], str | None]:
+    """Расширения этого релиза из ext-catalog.json: (записи, ошибка или None).
+
+    Файл ставится вместе с ядром и проверен установщиком той же подписью, что
+    и ядро. Здесь он всё равно читается как данные: любая ошибка формы даёт
+    пустой каталог с причиной — панель предлагает только то, что описано
+    правильно, и никогда не падает на содержимом файла.
+    """
+    try:
+        raw = cfg.EXT_CATALOG.read_text(encoding="utf-8")
+    except OSError:
+        return [], "catalog file is missing"
+    except UnicodeError:                 # битые байты UTF-8 — как нечитаемый JSON
+        return [], "catalog file is not valid JSON"
+    return parse_catalog(raw)
 
 
 def catalog_entry(ext_id: str) -> dict[str, Any] | None:
@@ -475,19 +494,73 @@ def op_view() -> dict[str, Any] | None:
 
 
 def overview() -> dict[str, Any]:
-    """Всё для блока «Расширения»: что стоит, что можно поставить, идущая операция."""
+    """Всё для блока «Расширения»: что стоит, что можно поставить, что пора
+    обновить/починить, идущая операция."""
     entries, error = catalog()
     installed = set(installed_ids())
+    loaded_by_id = {ext.id: ext for ext in _LOADED}
+    updates: list[dict[str, Any]] = []
+    if not error:
+        for entry in entries:
+            if entry["id"] not in installed:
+                continue
+            ext = loaded_by_id.get(entry["id"])
+            if ext is not None and ext.state == STATE_OK \
+                    and ext.version == entry["version"]:
+                continue
+            updates.append({
+                "id": entry["id"],
+                "title": entry["title"],
+                "version": entry["version"],
+                "installed_version": ext.version if ext is not None else "",
+                "state": ext.state if ext is not None else STATE_ERROR,
+            })
     return {"installed": api_list(),
             "available": [entry for entry in entries if entry["id"] not in installed],
+            "updates": updates,
             "catalog_error": error,
             "operation": op_view()}
 
 
+def release_changes(tag: str) -> dict[str, Any] | None:
+    """Что изменится для расширений в релизе `tag` — предпросмотр для UI.
+
+    Каталог будущего тега читается по HTTPS как данные и только показывается:
+    ставить/обновлять по нему нельзя (это делает подписанный каталог уже
+    установленной панели). Сеть или форма каталога недоступны — None, проверка
+    обновления панели от этого не ломается.
+    """
+    url = f"{cfg.UPDATE_RAW_BASE}/{cfg.UPDATE_REPO}/{tag}/ext/catalog.json"
+    try:
+        raw = mon._http_get(url)
+    except (RuntimeError, OSError, UnicodeError):
+        return None
+    entries, error = parse_catalog(raw)
+    if error:
+        return None
+    installed = set(installed_ids())
+    loaded_by_id = {ext.id: ext for ext in _LOADED}
+    new: list[dict[str, Any]] = []
+    updated: list[dict[str, Any]] = []
+    for entry in entries:
+        ext_id = entry["id"]
+        if ext_id not in installed:
+            new.append({"id": ext_id, "title": entry["title"], "version": entry["version"]})
+            continue
+        ext = loaded_by_id.get(ext_id)
+        if ext is not None and ext.state == STATE_OK and ext.version == entry["version"]:
+            continue
+        updated.append({"id": ext_id, "title": entry["title"],
+                        "from": ext.version if ext is not None else "",
+                        "to": entry["version"]})
+    return {"new": new, "updated": updated}
+
+
 __all__ = [
-    "API_VERSION", "PACKAGE_DIR", "ExtContext", "ExtError", "Extension",
-    "STATE_ERROR", "STATE_INCOMPATIBLE", "STATE_OK",
+    "API_VERSION", "CATALOG_API_VERSION", "PACKAGE_DIR", "ExtContext", "ExtError",
+    "Extension", "STATE_ERROR", "STATE_INCOMPATIBLE", "STATE_OK",
     "api_list", "catalog", "catalog_entry", "claimed_conf", "entry_files",
     "installed_ids", "load_all", "loaded", "op_read", "op_state", "op_view",
-    "op_waiter", "op_write", "overview", "ui_list",
+    "op_waiter", "op_write", "overview", "parse_catalog", "release_changes",
+    "ui_list",
 ]
