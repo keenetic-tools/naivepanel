@@ -1585,8 +1585,18 @@ const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve();
 
 def test_docker_e2e_covers_installing_extensions_from_the_ui():
     e2e = (APP_DIR / "docker-e2e.sh").read_text(encoding="utf-8")
-    # каталог — в docroot фейкового raw.githubusercontent.com, как и наборы расширений
-    assert 'cp "$REPO_DIR/ext/catalog.json" "$WWW/ext/catalog.json"' in e2e
+    # каталог — в docroot фейкового raw.githubusercontent.com, как и наборы расширений;
+    # каталог $WWW/ext должен существовать до cp (иначе пустой релиз падает на cp)
+    mkdir = 'mkdir -p "$WWW/templates" "$WWW/panel" "$WWW/ext"'
+    cp = 'cp "$REPO_DIR/ext/catalog.json" "$WWW/ext/catalog.json"'
+    assert mkdir in e2e and cp in e2e and e2e.index(mkdir) < e2e.index(cp)
+    # метка следующего релиза дописывается в ext_clients.js один раз ДО пересчёта
+    # сумм всех расширений: иначе на втором ext/*/SHA256SUMS (ssh) она допишется
+    # второй раз, а суммы clients останутся от первой версии файла
+    marker = '// e2e: next release'
+    sums_loop = 'for ext_sums in sorted(root.glob("ext/*/SHA256SUMS")):'
+    assert e2e.index(marker) < e2e.index(sums_loop)
+    assert e2e[e2e.index(sums_loop):e2e.index("PY\nfor release in", e2e.index(sums_loop))].count(marker) == 0
     start = e2e.index('echo "==> extensions: install and remove from the panel UI"')
     block = e2e[start:e2e.index('echo "extensions: install and remove from the UI: OK"', start)]
     for needle in ("/api/extensions/ssh/install", "/api/extensions/ssh/remove",
@@ -1596,6 +1606,10 @@ def test_docker_e2e_covers_installing_extensions_from_the_ui():
     assert block.count('assert d["operation"]["phase"] == "done"') == 2
     assert "installer exit code: 0" in block and "extension.install" in block \
         and "extension.remove" in block
+    # панель поднимается раньше, чем установщик допишет exit-код (smoke/reminders):
+    # журнал ждём циклом, а не одним grep сразу после ext_wait
+    assert "wait_log 'installer exit code: 0'" in block
+    assert "if grep -q \"\\$1\" /opt/var/log/naivepanel-update.log" in e2e
     # расширение ssh в контейнере честно отвечает и перезапускает заданный init-скрипт
     assert "/api/ext/ssh/restart" in block and 'NAIVEPANEL_SSH_INIT="/tmp/ssh-init-stub"' in block
     # к сценариям апгрейда и self-update расширение clients остаётся единственным

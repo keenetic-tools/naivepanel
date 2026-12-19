@@ -16,8 +16,8 @@
 set -eu
 
 REPO_DIR=$(cd "$(dirname "$0")" && pwd)
-REF=v0.41.0
-NEXT_REF=v0.41.1
+REF=v0.42.0
+NEXT_REF=v0.42.1
 BASE_IMAGE="${BASE_IMAGE:-debian:bookworm-slim}"
 AUTH_FLAG=""
 MODE_FLAGS="--yes"
@@ -51,7 +51,7 @@ trap 'rm -rf "$WORK"' EXIT
 # --- docroot: содержимое «raw.githubusercontent.com» из рабочей копии ------
 
 WWW="$WORK/www/keenetic-tools/naivepanel/$REF"
-mkdir -p "$WWW/templates" "$WWW/panel"
+mkdir -p "$WWW/templates" "$WWW/panel" "$WWW/ext"
 cp "$REPO_DIR/install.sh" "$REPO_DIR/SHA256SUMS" "$REPO_DIR/SHA256SUMS.minisig" \
    "$REPO_DIR/naivepanel.py" \
    "$REPO_DIR/S99naivepanel" "$REPO_DIR/S99naiveproxy" "$WWW/"
@@ -95,7 +95,7 @@ for root in (current, next_release):
                   flags=re.M)
     if root == next_release:
         config = root / "panel/config.py"
-        config.write_text(re.sub(r'^APP_VERSION = .*$', 'APP_VERSION = "0.41.1"',
+        config.write_text(re.sub(r'^APP_VERSION = .*$', 'APP_VERSION = "0.42.1"',
                                  config.read_text(encoding="utf-8"), flags=re.M),
                           encoding="utf-8")
         text = text.replace("set -u\n", """set -u
@@ -116,12 +116,14 @@ fi
     sums.write_text("\n".join(lines) + "\n", encoding="utf-8")
     # суммы расширений пересчитываются тем же способом; в следующем релизе
     # скрипт расширения чуть иной — по этой метке E2E проверит, что self-update
-    # обновил расширение вместе с панелью
+    # обновил расширение вместе с панелью. Метка дописывается один раз до цикла:
+    # иначе на втором ext/*/SHA256SUMS она попала бы в файл повторно уже после
+    # пересчёта сумм clients
+    if root == next_release:
+        js = root / "panel/static/ext_clients.js"
+        js.write_text(js.read_text(encoding="utf-8") + "\n// e2e: next release\n",
+                      encoding="utf-8")
     for ext_sums in sorted(root.glob("ext/*/SHA256SUMS")):
-        if root == next_release:
-            js = root / "panel/static/ext_clients.js"
-            js.write_text(js.read_text(encoding="utf-8") + "\n// e2e: next release\n",
-                          encoding="utf-8")
         lines = []
         for line in ext_sums.read_text(encoding="utf-8").splitlines():
             name = line.split(maxsplit=1)[1]
@@ -337,6 +339,17 @@ ext_wait() {  # \$1=ожидалось «id:state,…» из installed (пуст
   done
   [ "\$ext_w" = "1" ] || { echo "FAIL: \$2"; cat /tmp/ext-list.json 2>/dev/null; echo; tail -n 40 /opt/var/log/naivepanel.log; exit 1; }
 }
+wait_log() {  # \$1=regex, \$2=текст отказа — дождаться строки в журнале установщика
+  log_w=0
+  for i in \$(seq 1 30); do
+    if grep -q "\$1" /opt/var/log/naivepanel-update.log 2>/dev/null; then
+      log_w=1
+      break
+    fi
+    sleep 1
+  done
+  [ "\$log_w" = "1" ] || { echo "FAIL: \$2"; tail -n 40 /opt/var/log/naivepanel-update.log; exit 1; }
+}
 ext_wait "" "extensions are listed before any install"
 python3 - <<'PY'
 import json
@@ -486,10 +499,11 @@ for f in panel/ext_ssh.py panel/static/ext_ssh.js panel/static/ext_ssh.css; do
 done
 grep -q "== ext install ssh @ $REF, spawn" /opt/var/log/naivepanel-update.log \
   || { echo "FAIL: no UI-install line in the installer log"; exit 1; }
-grep -q '^==> ext ssh: signature verified' /opt/var/log/naivepanel-update.log \
-  && grep -q '^==> ext ssh: installed' /opt/var/log/naivepanel-update.log \
-  && grep -q 'installer exit code: 0' /opt/var/log/naivepanel-update.log \
-  || { echo "FAIL: UI-install installer log"; tail -n 30 /opt/var/log/naivepanel-update.log; exit 1; }
+# панель поднимается раньше, чем установщик допишет exit-код (smoke/reminders):
+# строки журнала ждём циклом, а не одним grep сразу после ext_wait
+wait_log '^==> ext ssh: signature verified' "UI-install: no signature line in installer log"
+wait_log '^==> ext ssh: installed' "UI-install: no installed line in installer log"
+wait_log 'installer exit code: 0' "UI-install: installer exit code not logged"
 echo "extension installed from the UI: \$(cat /tmp/ext-list.json)"
 # SSH-сервера в контейнере нет: расширение честно говорит, что init-скрипта нет
 curl -s http://127.0.0.1:8089/api/ext/ssh > /tmp/ext-ssh.json
@@ -743,7 +757,7 @@ attempt = json.load(open("/tmp/self-update-first.json", encoding="utf-8"))
 assert attempt["started"] is True
 assert attempt["attempt_started"] > 0
 assert attempt["pid"] > 0
-assert attempt["target"] == "v0.41.1"
+assert attempt["target"] == "v0.42.1"
 PY
 phase=""
 for i in \$(seq 1 60); do
@@ -760,13 +774,13 @@ python3 - <<'PY'
 import json
 state = json.load(open("/tmp/self-update-first-state.json", encoding="utf-8"))["state"]
 assert state["exit_code"] == 3, state
-assert state["target"] == "v0.41.1", state
+assert state["target"] == "v0.42.1", state
 assert "code 3" in state["error"], state
 PY
 after=\$(sha256sum /opt/etc/naive/panel/naivepanel.py | cut -d' ' -f1)
 [ "\$before" = "\$after" ] || { echo "FAIL: failed attempt changed panel files"; exit 1; }
 curl -fsS "\$PANEL_URL/api/status" > /tmp/self-update-before-retry.json
-python3 -c 'import json; assert json.load(open("/tmp/self-update-before-retry.json"))["version"] == "0.41.0"'
+python3 -c 'import json; assert json.load(open("/tmp/self-update-before-retry.json"))["version"] == "0.42.0"'
 
 echo "==> self-update: manual retry installs the signed release"
 code=\$(curl -s -o /tmp/self-update-retry.json -w '%{http_code}' \$H -X POST \
@@ -779,14 +793,14 @@ first = json.load(open("/tmp/self-update-first.json", encoding="utf-8"))
 retry = json.load(open("/tmp/self-update-retry.json", encoding="utf-8"))
 assert retry["attempt_started"] >= first["attempt_started"]
 assert retry["pid"] != first["pid"]
-assert retry["target"] == "v0.41.1"
+assert retry["target"] == "v0.42.1"
 PY
 updated=0
 for i in \$(seq 1 120); do
   if curl -fsS --connect-timeout 2 --max-time 3 "\$PANEL_URL/api/status" \
       > /tmp/self-update-status.json 2>/dev/null; then
     version=\$(python3 -c 'import json; print(json.load(open("/tmp/self-update-status.json"))["version"])')
-    if [ "\$version" = "0.41.1" ]; then
+    if [ "\$version" = "0.42.1" ]; then
       updated=1
       break
     fi
@@ -794,7 +808,7 @@ for i in \$(seq 1 120); do
   sleep 1
 done
 [ "\$updated" = "1" ] || {
-  echo "FAIL: signed retry did not bring up v0.41.1"
+  echo "FAIL: signed retry did not bring up v0.42.1"
   cat /opt/var/log/naivepanel-update.log /opt/var/log/naivepanel.log; exit 1
 }
 curl -fsS "\$PANEL_URL/api/update/log?lines=60" > /tmp/self-update-final.json
@@ -802,11 +816,11 @@ python3 - <<'PY'
 import json
 state = json.load(open("/tmp/self-update-final.json", encoding="utf-8"))["state"]
 assert state["phase"] == "done", state
-assert state["target"] == "v0.41.1", state
+assert state["target"] == "v0.42.1", state
 PY
 grep -q 'release signature verified' /opt/var/log/naivepanel-update.log \
   || { echo "FAIL: retry did not verify the release signature"; exit 1; }
-echo "self-update: signed retry succeeded (v0.41.1, state done)"
+echo "self-update: signed retry succeeded (v0.42.1, state done)"
 # self-update передал установщику список расширений (install.sh --ext clients):
 # расширение обновилось тем же тегом — в его скрипте метка следующего релиза
 grep -q '==> ext clients: installed' /opt/var/log/naivepanel-update.log \
