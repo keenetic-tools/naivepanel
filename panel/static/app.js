@@ -227,6 +227,7 @@ let extData = null;               // последний GET /api/extensions
 let extRendered = '';             // чем отрисован #extInfo: без изменений не перерисовывать
 let extBusy = false;              // летит POST install/remove
 let extTimer = null;              // опрос, пока идёт запущенная отсюда операция
+const extSelected = new Set();    // id, отмеченные чекбоксами строк: до перезагрузки страницы
 const EXT_OP_KEY = 'np.ext-op';             // {op, id, title, started, at}
 const EXT_RESULT_KEY = 'np.ext-op-result';  // {op, title} — итог после reload
 
@@ -254,7 +255,8 @@ function extButton(action, id, label, title, disabled, danger) {
   // «Удалить» — контурный ghost danger: серьёзное, но за подтверждением (как
   // «Удалить» пресета); сплошной danger — только кнопка в диалоге
   return '<button type="button" class="ghost' + (danger ? ' danger' : '') + ' ext-btn" data-action="'
-    + action + '" data-arg="' + escapeHtml(id) + '" title="' + escapeHtml(title) + '"'
+    + action + '"' + (id ? ' data-arg="' + escapeHtml(id) + '"' : '')
+    + ' title="' + escapeHtml(title) + '"'
     + (disabled ? ' disabled' : '') + '>' + escapeHtml(label) + '</button>';
 }
 
@@ -284,6 +286,29 @@ function extTitleButton(e, title, locked, missing) {
     + escapeHtml(title) + '</button>';
 }
 
+// Чекбокс строки: отметив два и больше, под списком получают кнопки
+// «… выбранные (N)» — один запуск установщика и один рестарт панели на весь
+// список. Клик по нему — нативный input без data-action: делегированный клик
+// его не трогает, отметку слушает change на #extBlock.
+function extPick(e, title, locked) {
+  return '<label class="ext-pick' + (locked ? ' off' : '') + '"'
+    + ' title="' + escapeHtml(locked ? 'Недоступно, пока идёт операция или нет связи с панелью'
+      : 'Отметьте два и больше — под списком появятся кнопки «… выбранные»') + '">'
+    + '<input type="checkbox" data-ext-pick="' + escapeHtml(e.id) + '"'
+    + ' aria-label="' + escapeHtml('Выбрать расширение «' + title + '»') + '"'
+    + (extSelected.has(e.id) ? ' checked' : '') + (locked ? ' disabled' : '') + '></label>';
+}
+
+// «Название», «Название» — по id из реестра (d — рисуемый ответ; без него — extData)
+function extNames(ids, d) {
+  return ids.map((id) => '«' + extTitle(id, d) + '»').join(', ');
+}
+
+// id операции: пакетная несёт список, запись до пакетных — один id
+function extOpIds(op) {
+  return (op.ids && op.ids.length) ? op.ids : [op.id];
+}
+
 function extOpError(op) {
   const m = /^installer exited with code (\d+)$/.exec(op.error || '');
   if (m) return 'установщик завершился с кодом ' + m[1] + '.';
@@ -294,13 +319,15 @@ function extOpError(op) {
 }
 
 function extOpText(op, d) {
-  const title = extTitle(op.id, d);
+  const ids = extOpIds(op);
+  const what = ids.length > 1 ? 'расширения ' + extNames(ids, d)
+    : 'расширение «' + extTitle(op.id, d) + '»';
   if (op.phase === 'running') {
-    return (op.op === 'install' ? 'Устанавливаю расширение «' : 'Удаляю расширение «')
-      + title + '»… Панель перезапустится, страница перезагрузится сама.';
+    return (op.op === 'install' ? 'Устанавливаю ' : 'Удаляю ') + what
+      + '… Панель перезапустится, страница перезагрузится сама.';
   }
-  return 'Не удалось ' + (op.op === 'install' ? 'установить' : 'удалить') + ' расширение «'
-    + title + '»: ' + (extOpError(op) || 'причина неизвестна');
+  return 'Не удалось ' + (op.op === 'install' ? 'установить' : 'удалить') + ' ' + what
+    + ': ' + (extOpError(op) || 'причина неизвестна');
 }
 
 function extRefreshHub() {
@@ -329,17 +356,24 @@ function renderExtensions(d) {
     + '+open:' + openers;
   if (key !== extRendered) {
     extRendered = key;
+    // отметка чекбокса перерисовки не вызывает, но данные могут обновиться, пока
+    // он в фокусе: фокус возвращаем на тот же чекбокс, а не на body
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    const pickId = active && active.dataset ? active.dataset.extPick : '';
     // всё берём из рисуемого ответа, а не из extData: так же рисует extStart
     const running = !!(d.operation && d.operation.phase === 'running');
     const disabled = extBusy || running || offline;
     const updates = new Map((d.updates || []).map((u) => [u.id, u]));
+    // отметки, чьих строк больше нет (расширение поставили из другой вкладки), не держим
+    const listed = new Set([...(d.installed || []), ...(d.available || [])].map((e) => e.id));
+    for (const id of extSelected) if (!listed.has(id)) extSelected.delete(id);
     let installedHtml = '';
     for (const e of d.installed || []) {
       const up = updates.get(e.id);
       const title = e.title || e.id;
       const meta = extStateText(e) + (up ? ' → ' + up.version : '');
       installedHtml += '<div class="ext-item"' + (e.error ? ' title="' + escapeHtml(e.error) + '"' : '') + '>'
-        + extTitleButton(e, title, disabled)
+        + extPick(e, title, disabled) + extTitleButton(e, title, disabled)
         + '<span class="ext-meta"><span' + (e.state !== 'ok' ? ' class="ext-bad"' : '') + '>'
         + escapeHtml(meta) + '</span>'
         + (up ? extButton('extInstall', e.id, 'Обновить',
@@ -352,7 +386,8 @@ function renderExtensions(d) {
     for (const e of d.available || []) {
       const title = e.title || e.id;
       availHtml += '<div class="ext-item">'
-        + '<span>' + extTitleButton(e, title, disabled, true)
+        + extPick(e, title, disabled)
+        + '<span class="ext-main">' + extTitleButton(e, title, disabled, true)
         + (e.summary ? '<small class="ext-summary">' + escapeHtml(e.summary) + '</small>' : '')
         + (e.requires ? '<small class="ext-summary">Требуется: ' + escapeHtml(e.requires) + '</small>' : '')
         + '</span>'
@@ -381,7 +416,35 @@ function renderExtensions(d) {
     log.hidden = !(showOp && op.phase === 'failed' && op.log_tail);
     if (!log.hidden) log.textContent = op.log_tail;
     $('extBlock').hidden = !installedHtml && !availHtml && !d.catalog_error && !showOp;
+    renderExtBatch(d);
+    if (pickId) {
+      const box = $('extBlock').querySelector('[data-ext-pick="' + pickId + '"]');
+      if (box && !box.disabled) box.focus();
+    }
   }
+}
+
+// Кнопки «… выбранные (N)» — под своим списком, и только когда отмечено два и
+// больше: одно расширение ставится и снимается кнопкой своей строки. В
+// «Установленных» обновление предлагают только отмеченным, у кого оно есть.
+function renderExtBatch(d) {
+  const locked = extBusy || !!(d.operation && d.operation.phase === 'running') || offline;
+  const picked = (list) => (list || []).filter((e) => extSelected.has(e.id)).map((e) => e.id);
+  const avail = picked(d.available), inst = picked(d.installed);
+  const hasUpdate = new Set((d.updates || []).map((u) => u.id));
+  const update = inst.filter((id) => hasUpdate.has(id));
+  const run = 'одним запуском установщика: ';
+  const row = (id, html) => { const box = $(id); box.innerHTML = html; box.hidden = !html; };
+  row('extBatchAvail', avail.length > 1
+    ? extButton('extBatchInstall', '', 'Установить выбранные (' + avail.length + ')',
+                'Установить отмеченные расширения ' + run + extNames(avail, d), locked) : '');
+  row('extBatchInstalled',
+    (update.length > 1
+      ? extButton('extBatchUpdate', '', 'Обновить выбранные (' + update.length + ')',
+                  'Обновить отмеченные расширения ' + run + extNames(update, d), locked) : '')
+    + (inst.length > 1
+      ? extButton('extBatchRemove', '', 'Удалить выбранные (' + inst.length + ')',
+                  'Удалить отмеченные расширения ' + run + extNames(inst, d), locked, true) : ''));
 }
 
 async function loadExtensions() {
@@ -416,7 +479,9 @@ function extSyncOperation() {
   if (op.phase === 'running') return;
   extForget(EXT_OP_KEY);
   if (op.phase === 'done') {
-    extStore(EXT_RESULT_KEY, {op: op.op, title: mine.title});
+    // названия — из памятки: тост показывается при загрузке страницы, до того,
+    // как реестр расширений получен
+    extStore(EXT_RESULT_KEY, {op: op.op, title: mine.title, titles: mine.titles || [mine.title]});
     location.reload();              // у расширения свои скрипт и стили — нужна свежая страница
   }
 }
@@ -425,19 +490,32 @@ function extShowResult() {
   const done = extStore(EXT_RESULT_KEY);
   if (!done) return;
   extForget(EXT_RESULT_KEY);
+  // записи до пакетных операций — с одним названием
+  const titles = done.titles || [done.title];
+  const many = titles.length > 1;
+  const what = (many ? 'Расширения ' : 'Расширение ') + titles.map((t) => '«' + t + '»').join(', ');
   flash(done.op === 'install'
-    ? 'Расширение «' + done.title + '» установлено'
-    : 'Расширение «' + done.title + '» удалено', true);
+    ? what + (many ? ' установлены' : ' установлено')
+    : what + (many ? ' удалены' : ' удалено'), true);
 }
 
-async function extStart(op, id, title, action, verb) {
+async function extStart(op, ids, action, verb) {
+  // одно расширение — роут своего id; два и больше — пакетный роут: один
+  // установщик, одно подтверждение, один рестарт панели
+  const many = ids.length > 1;
+  const titles = ids.map((id) => extTitle(id));
+  const what = many ? 'расширения ' + extNames(ids) : 'расширение «' + titles[0] + '»';
+  const opId = ids.join(',');      // как панель записывает id операции — по нему ищем итог
   extBusy = true;
   renderExtensions(extData || {installed: [], available: [], updates: []});
   try {
-    const d = await jpost('/api/extensions/' + encodeURIComponent(id) + '/' + op, null);
-    extStore(EXT_OP_KEY, {op, id, title, started: d.started_at, at: Date.now()});
+    const d = many
+      ? await jpost('/api/extensions/' + op, {ids})
+      : await jpost('/api/extensions/' + encodeURIComponent(ids[0]) + '/' + op, null);
+    extStore(EXT_OP_KEY, {op, id: opId, title: titles.join(', '), titles,
+                          started: d.started_at, at: Date.now()});
     const word = verb === 'update' ? 'Обновляю' : op === 'install' ? 'Устанавливаю' : 'Удаляю';
-    flash(word + ' расширение «' + title + '»…', true, 6000);
+    flash(word + ' ' + what + '…', true, 6000);
     extWatch();
   } catch (e) {
     flash(e.message, false);
@@ -445,7 +523,9 @@ async function extStart(op, id, title, action, verb) {
     extBusy = false;
     await loadExtensions();
     // список перерисован — вернуть фокус на ту же кнопку (неудачная операция)
-    const btn = $('extInfo').querySelector('[data-action="' + action + '"][data-arg="' + id + '"]');
+    const btn = many
+      ? $('extBlock').querySelector('[data-action="' + action + '"]')
+      : $('extInfo').querySelector('[data-action="' + action + '"][data-arg="' + ids[0] + '"]');
     if (btn && !btn.disabled) btn.focus();
   }
 }
@@ -457,7 +537,7 @@ async function extInstall(id) {
     if (!(await askConfirm('Обновить расширение «' + title + '» до версии ' + up.version + '?\n'
                            + 'Установщик скачает подписанный набор расширения и перезапустит панель.',
                            {ok: 'Обновить'}))) return;
-    await extStart('install', id, title, 'extInstall', 'update');
+    await extStart('install', [id], 'extInstall', 'update');
     return;
   }
   const entry = ((extData && extData.available) || []).find((e) => e.id === id);
@@ -468,7 +548,7 @@ async function extInstall(id) {
   lines.push('Установщик скачает подписанный набор расширения и перезапустит панель.');
   if (!(await askConfirm('Установить расширение «' + title + '»?\n' + lines.join('\n'),
                          {ok: 'Установить'}))) return;
-  await extStart('install', id, title, 'extInstall');
+  await extStart('install', [id], 'extInstall');
 }
 
 async function extRemove(id) {
@@ -476,7 +556,43 @@ async function extRemove(id) {
   if (!(await askConfirm('Удалить расширение «' + title + '»?\n'
                          + 'Его функции исчезнут из панели. Установщик снимет файлы расширения '
                          + 'и перезапустит панель.', {ok: 'Удалить', danger: true}))) return;
-  await extStart('remove', id, title, 'extRemove');
+  await extStart('remove', [id], 'extRemove');
+}
+
+// --- отмеченные: один запуск установщика и одно подтверждение на весь список --
+
+async function extBatchInstall() {
+  const list = ((extData && extData.available) || []).filter((e) => extSelected.has(e.id));
+  if (list.length < 2) return;
+  const lines = ['Установить расширения — ' + list.length + '?'];
+  for (const e of list) {
+    lines.push('«' + (e.title || e.id) + '»');
+    if (e.summary) lines.push(e.summary);
+    if (e.requires) lines.push('Требуется: ' + e.requires + '.');
+  }
+  lines.push('Установщик скачает подписанные наборы расширений и один раз перезапустит панель.');
+  if (!(await askConfirm(lines.join('\n'), {ok: 'Установить'}))) return;
+  await extStart('install', list.map((e) => e.id), 'extBatchInstall');
+}
+
+async function extBatchUpdate() {
+  const ups = ((extData && extData.updates) || []).filter((u) => extSelected.has(u.id));
+  if (ups.length < 2) return;
+  const lines = ['Обновить расширения — ' + ups.length + '?']
+    .concat(ups.map((u) => '«' + (u.title || u.id) + '» → ' + u.version));
+  lines.push('Установщик скачает подписанные наборы расширений и один раз перезапустит панель.');
+  if (!(await askConfirm(lines.join('\n'), {ok: 'Обновить'}))) return;
+  await extStart('install', ups.map((u) => u.id), 'extBatchUpdate', 'update');
+}
+
+async function extBatchRemove() {
+  const list = ((extData && extData.installed) || []).filter((e) => extSelected.has(e.id));
+  if (list.length < 2) return;
+  if (!(await askConfirm('Удалить расширения — ' + list.length + '?\n'
+                         + list.map((e) => '«' + (e.title || e.id) + '»').join(', ')
+                         + '\nИх функции исчезнут из панели. Установщик снимет файлы расширений '
+                         + 'и один раз перезапустит панель.', {ok: 'Удалить', danger: true}))) return;
+  await extStart('remove', list.map((e) => e.id), 'extBatchRemove');
 }
 
 function ruError(msg, status) {
@@ -504,6 +620,17 @@ function ruError(msg, status) {
     return 'Не удалось подготовить установщик: ' + msg.slice('cannot prepare installer'.length).trim();
   if (typeof msg === 'string' && msg.startsWith('cannot spawn installer'))
     return 'Не удалось запустить установщик: ' + msg.slice('cannot spawn installer'.length).trim();
+  // пакет расширений отказывает целиком и называет виновного
+  const extOne = typeof msg === 'string'
+    && /^extension '([a-z0-9]+)' (is not in the catalog of this release|is already installed|is not installed)$/.exec(msg);
+  if (extOne) {
+    const why = {'is not in the catalog of this release': 'нет в каталоге текущего релиза',
+                 'is already installed': 'уже установлено',
+                 'is not installed': 'не установлено'}[extOne[2]];
+    return 'Расширение «' + extOne[1] + '» ' + why + '.';
+  }
+  if (msg === 'expected a JSON body {"ids": ["extension", …]}')
+    return 'Нужен список расширений: {"ids": […]}';
   if (typeof msg === 'string' && /^preset '.+' already exists$/.test(msg))
     return 'Пресет с таким именем уже есть.';
   if (typeof msg === 'string' && /^name '.+' is reserved$/.test(msg))
@@ -3988,6 +4115,9 @@ const ACTIONS = {
   panelRestart: () => panelRestart(),
   extInstall: (arg) => extInstall(arg),
   extRemove: (arg) => extRemove(arg),
+  extBatchInstall: () => extBatchInstall(),
+  extBatchUpdate: () => extBatchUpdate(),
+  extBatchRemove: () => extBatchRemove(),
   extOpen: (arg) => extOpen(arg),
   rtFix: () => runtimeRepair(),
   rtRecheck: () => runtimeRecheck(),
@@ -4043,6 +4173,16 @@ document.addEventListener('click', (e) => {
   const menu = $('presetMenuDlg');
   if (menu.open && el.closest('#presetMenuDlg')) menu.close();
   fn(el.dataset.arg);
+});
+
+// Чекбоксы строк расширений: отметка меняет только кнопки «… выбранные» — сам
+// список не перерисовывается, фокус остаётся на чекбоксе
+$('extBlock').addEventListener('change', (e) => {
+  const box = e.target && e.target.closest ? e.target.closest('[data-ext-pick]') : null;
+  if (!box) return;
+  if (box.checked) extSelected.add(box.dataset.extPick);
+  else extSelected.delete(box.dataset.extPick);
+  renderExtBatch(extData || {installed: [], available: [], updates: []});
 });
 
 $('editor').addEventListener('submit', save);

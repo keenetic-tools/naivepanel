@@ -26,6 +26,10 @@
 #                        e.g. clients). Each ships its own signed SHA256SUMS
 #                        under ext/<id>/ and is kept across plain upgrades
 #   --remove-ext LIST    remove these extensions (comma-separated ids)
+#   --ext-only           with --ext/--remove-ext: touch the extensions only —
+#                        the panel itself is neither downloaded nor rewritten
+#                        (it must already be installed from the same --ref);
+#                        signature check, deps gate and the panel restart stay
 #   --naive-target TGT   openwrt target for the naive binary, overrides
 #                        hardware detection (e.g. aarch64_cortex-a53)
 #   --naive-ref TAG      klzgrad/naiveproxy tag to install (default: latest)
@@ -60,6 +64,7 @@ BIND=""
 HOSTS=""
 EXT=""             # --ext: расширения к установке/обновлению, id через запятую
 REMOVE_EXT=""      # --remove-ext: расширения на удаление
+EXT_ONLY=0         # --ext-only: только расширения, ядро не скачивается и не ставится
 WITH_AUTH=0
 FROM_UPDATE=0
 NO_NAIVE_INIT=0
@@ -114,6 +119,15 @@ ext_ids() {  # $1=список -> stdout: по id в строке
     printf '%s\n' "$1" | tr ',' ' ' | tr -s ' \t' '\n' | grep -v '^$' || true
 }
 
+# ext_list $1=список -> stdout: id через запятую с пробелом — для сообщений.
+ext_list() {
+    ext_out=""
+    for ext_one in $(ext_ids "$1"); do
+        ext_out="${ext_out:+$ext_out, }$ext_one"
+    done
+    printf '%s' "$ext_out"
+}
+
 usage() {
     cat <<'EOF'
 Usage: install.sh [flags]
@@ -124,6 +138,8 @@ Usage: install.sh [flags]
   --ref TAG            git tag/ref to install (default: v0.44.0)
   --ext LIST           also install/update extensions (comma-separated ids)
   --remove-ext LIST    remove these extensions (comma-separated ids)
+  --ext-only           extensions only: no core download/rewrite (needs --ext or
+                       --remove-ext; --ref must match the installed release)
   --naive-target TGT   openwrt target for naive binary (override detection)
   --naive-ref TAG      klzgrad/naiveproxy tag (default: latest release)
   --naive-force        (re)install naive binary even if one exists
@@ -177,6 +193,7 @@ while [ $# -gt 0 ]; do
         --ref)            REF="${2:-}"; shift ;;
         --ext)            EXT="${2:-}"; shift ;;
         --remove-ext)     REMOVE_EXT="${2:-}"; shift ;;
+        --ext-only)       EXT_ONLY=1 ;;
         --naive-target)   NAIVE_TARGET="${2:-}"; shift ;;
         --naive-ref)      NAIVE_REF="${2:-}"; shift ;;
         --naive-force)    NAIVE_FORCE=1 ;;
@@ -202,6 +219,32 @@ for ext_id in $(ext_ids "$EXT"); do
             || die "extension '$ext_id' is in both --ext and --remove-ext"
     done
 done
+
+# --- --ext-only: сверки до любых действий -------------------------------------
+# Режим «только расширения» не ставит и не обновляет ядро — значит, ядро уже
+# стоит и обязано быть того же релиза, из которого берутся расширения: иначе
+# панель и её расширение оказались бы из разных релизов. Флаги, меняющие ядро,
+# init-скрипты или panel.conf, в этом режиме не имеют смысла — отказ, а не
+# молчаливое игнорирование.
+if [ "$EXT_ONLY" = 1 ]; then
+    if [ -z "$(ext_list "$EXT")" ] && [ -z "$(ext_list "$REMOVE_EXT")" ]; then
+        die "--ext-only needs --ext LIST or --remove-ext LIST"
+    fi
+    if [ "$WITH_AUTH" = 1 ] || [ -n "$BIND" ] || [ -n "$HOSTS" ] \
+       || [ -n "$NAIVE_TARGET" ] || [ -n "$NAIVE_REF" ] || [ "$NAIVE_FORCE" = 1 ] \
+       || [ "$SKIP_NAIVE" = 1 ] || [ "$NO_NAIVE_INIT" = 1 ] \
+       || [ "$UNINSTALL" = 1 ] || [ "$PURGE" = 1 ]; then
+        die "--ext-only touches extensions only: --with-auth, --bind, --hosts, --naive-*, --skip-naive, --no-naive-init, --uninstall and --purge cannot be combined with it"
+    fi
+    [ -f "$PANEL_DIR/panel/config.py" ] \
+        || die "--ext-only: no installed panel found at $PANEL_DIR — run the installer without --ext-only first"
+    installed_version=$(sed -n 's/^APP_VERSION = "\([^"]*\)".*/\1/p' \
+        "$PANEL_DIR/panel/config.py" 2>/dev/null | head -n 1)
+    [ -n "$installed_version" ] \
+        || die "--ext-only: cannot read APP_VERSION from $PANEL_DIR/panel/config.py"
+    [ "v$installed_version" = "$REF" ] \
+        || die "--ext-only: the installed panel is v$installed_version, but the extensions would come from $REF — they must be of the same release. Update the panel with a plain run (install.sh --ext clients) or pass --ref v$installed_version"
+fi
 
 # --- validate values (попадают в panel.conf и в Host-allowlist) -------------
 
@@ -260,7 +303,12 @@ command -v opkg >/dev/null 2>&1 || die "opkg not found — is Entware installed 
 if [ "$YES" != 1 ]; then
     # `curl … | sh` feeds the script itself on stdin: a plain `read` would
     # swallow script text instead of the answer, so always ask on the terminal.
-    printf "Install NaivePanel from %s @ %s? [y/N] " "$REPO" "$REF" >&2
+    if [ "$EXT_ONLY" = 1 ]; then
+        printf "Extensions only from %s @ %s: install [%s], remove [%s]? [y/N] " \
+            "$REPO" "$REF" "$(ext_list "$EXT")" "$(ext_list "$REMOVE_EXT")" >&2
+    else
+        printf "Install NaivePanel from %s @ %s? [y/N] " "$REPO" "$REF" >&2
+    fi
     if [ -t 0 ]; then
         read -r ans || true
     elif [ -c /dev/tty ] && : 2>/dev/null </dev/tty; then
@@ -277,7 +325,8 @@ OLD_PANEL_DIR=/opt/naivepanel
 OLD_PANEL_ETC=/opt/etc/naivepanel
 OLD_PROXY_DIR=/opt/etc/naiveproxy
 
-if [ -d "$OLD_PANEL_DIR" ] || [ -d "$OLD_PANEL_ETC" ] || [ -d "$OLD_PROXY_DIR" ]; then
+if [ "$EXT_ONLY" != 1 ] && { [ -d "$OLD_PANEL_DIR" ] || [ -d "$OLD_PANEL_ETC" ] \
+   || [ -d "$OLD_PROXY_DIR" ]; }; then
     info "migrating pre-0.2.0 layout → $NAIVE_ROOT"
     # services hold absolute paths — stop before moving anything
     "$INIT_DIR/S99naivepanel" stop >/dev/null 2>&1 || true
@@ -697,30 +746,14 @@ BASE="https://raw.githubusercontent.com/${REPO}/${REF}"
 STAGE=$(mktemp -d /tmp/naivepanel.XXXXXX) || die "mktemp failed"
 trap 'rm -rf "$STAGE"' EXIT
 
-info "downloading @ $REF"
-fetch "$BASE/SHA256SUMS"              >"$STAGE/SHA256SUMS"          || die "SHA256SUMS"
-# Подпись SHA256SUMS (minisign-формат) — обязательна: без неё установка
-# отклоняется (fail-closed), иначе подмена SHA256SUMS осталась бы незамеченной
-fetch "$BASE/SHA256SUMS.minisig"      >"$STAGE/SHA256SUMS.minisig"  || die "SHA256SUMS.minisig"
-fetch "$BASE/naivepanel.py"           >"$STAGE/naivepanel.py"       || die "naivepanel.py"
-mkdir -p "$STAGE/templates"
-fetch "$BASE/templates/index.html"    >"$STAGE/templates/index.html" || die "templates/index.html"
-fetch "$BASE/S99naivepanel"           >"$STAGE/S99naivepanel"       || die "S99naivepanel"
-fetch "$BASE/S99naiveproxy"           >"$STAGE/S99naiveproxy"       || die "S99naiveproxy"
-# backend-пакет panel/ (ARCH-01): каждый модуль — отдельный файл релиза
-PANEL_PKG="__init__.py config.py listeners.py security.py presets.py service.py connections.py monitor.py updates.py extensions.py app.py"
-mkdir -p "$STAGE/panel"
-for f in $PANEL_PKG; do
-    fetch "$BASE/panel/$f" >"$STAGE/panel/$f" || die "panel/$f"
-done
-# статика UI (ARCH-03): JS/CSS живут отдельно от HTML и кэшируются на год
-mkdir -p "$STAGE/panel/static"
-for f in app.js styles.css; do
-    fetch "$BASE/panel/static/$f" >"$STAGE/panel/static/$f" || die "panel/static/$f"
-done
-# каталог расширений этого релиза: по нему панель предлагает, что поставить из UI
-mkdir -p "$STAGE/ext"
-fetch "$BASE/ext/catalog.json" >"$STAGE/ext/catalog.json" || die "ext/catalog.json"
+# --- общие функции: ядро и режим «только расширения» -----------------------
+# Всё, что нужно обоим потокам, определено до развилки: проверка подписи и сумм
+# (тот же ключ и верификатор для ядра и для наборов расширений), загрузка
+# набора расширения, его установка и перезапуск панели со smoke-проверкой.
+putfile() {  # $1=src $2=dst $3=mode
+    cp -f "$1" "$2" || die "cp $2"
+    chmod "$3" "$2"
+}
 
 # --- verify release signature (SEC-07) ---------------------------------------
 # minisign-совместимая Ed25519-подпись SHA256SUMS. Сначала openssl (быстро),
@@ -853,8 +886,6 @@ PYEOF
     die "release signature verification failed"
 }
 
-verify_release_signature "$STAGE/SHA256SUMS.minisig" "$STAGE/SHA256SUMS"
-info "release signature verified (keyid ${NP_SIGN_KEYID})"
 
 # --- verify checksums: fail-closed (SEC-03) ---------------------------------
 # Контрольные суммы сверяются ПОСЛЕ подписи (SEC-07): SHA256SUMS аутентичен,
@@ -892,7 +923,6 @@ sys.exit(0 if ok else 1)
     fi
 }
 
-verify_checksums "$STAGE" "release"
 
 # --- расширения (--ext): свои подписанные суммы, тот же ключ и верификатор ----
 # Ядро не знает содержимого расширений: у каждого — ext/<id>/SHA256SUMS с
@@ -933,7 +963,11 @@ stage_ext() {  # $1=id — скачать в $STAGE/ext/<id>, проверить
         404)
             # self-update ведёт панель на тег, где этого расширения может не быть
             # (более старый релиз): ядро ставим, файлы расширения оставляем как были
-            if [ "$FROM_UPDATE" = 1 ]; then
+            if [ "$EXT_ONLY" = 1 ]; then
+                # расширение просили явным --ext, ядра в этом запуске нет:
+                # «оставить как было» нечего — отказ с точной причиной
+                :
+            elif [ "$FROM_UPDATE" = 1 ]; then
                 warn "ext $ext_id: not found in $REF — keeping the installed files"
                 return 0
             fi
@@ -960,16 +994,127 @@ stage_ext() {  # $1=id — скачать в $STAGE/ext/<id>, проверить
     verify_checksums "$ext_dir" "ext $ext_id"
     echo "$ext_id" >>"$EXT_STAGE"
 }
+
+# --- расширения: убрать снятые, поставить запрошенные ------------------------
+# Файлы расширения: точка входа panel/ext_<id>.py, вспомогательные
+# panel/ext_<id>_<имя>.py, статика panel/static/ext_<id>.*.
+remove_ext_files() {  # $1=id — всё, что принадлежит расширению, в том числе устаревшее
+    for f in "$PANEL_DIR/panel/ext_$1.py" "$PANEL_DIR/panel/ext_$1"_*.py \
+             "$PANEL_DIR/panel/static/ext_$1".*; do
+        [ -e "$f" ] && rm -rf "$f"
+    done
+    return 0
+}
+
+apply_ext() {
+    for ext_id in $(ext_ids "$REMOVE_EXT"); do
+        remove_ext_files "$ext_id"
+        info "ext $ext_id: removed"
+    done
+    while read -r ext_id; do
+        remove_ext_files "$ext_id"   # файл, исчезнувший из сумм расширения, не остаётся
+        while read -r ext_sum ext_rel; do
+            [ -n "$ext_rel" ] || continue
+            ext_rel=${ext_rel#\*}
+            # суммы сверены в stage_ext; здесь — та же проверка пути и формат строки
+            ext_check_rel "$ext_id" "$ext_rel"
+            printf '%s' "$ext_sum" | grep -Eq '^[0-9a-f]{64}$' \
+                || die "ext $ext_id: malformed SHA256SUMS line: $ext_rel"
+            mkdir -p "$PANEL_DIR/$(dirname "$ext_rel")"
+            putfile "$STAGE/ext/$ext_id/$ext_rel" "$PANEL_DIR/$ext_rel" 0644
+        done <"$STAGE/ext/$ext_id/SHA256SUMS"
+        info "ext $ext_id: installed"
+    done <"$EXT_STAGE"
+}
+
+# --- start + smoke ---------------------------------------------------------
+restart_panel() {
+    # restart (не start): при идемпотентном апгрейде процесс уже живёт со старым
+    # кодом — start вернул бы "already running" и обновление не применилось бы
+    "$INIT_DIR/S99naivepanel" restart || true
+}
+
+smoke_check() {
+    BIND_ADDR="${BIND:-127.0.0.1:8089}"
+    # panel.conf — источник правды о bind (флаг --bind уже учтён выше)
+    if [ -f "$PANEL_CONF" ]; then
+        v=$(sed -n 's/^[[:space:]]*NAIVEPANEL_BIND=//p' "$PANEL_CONF" 2>/dev/null | head -n 1 | tr -d '"')
+        [ -n "$v" ] && BIND_ADDR="$v"
+    fi
+
+    sleep 1
+    if command -v curl >/dev/null 2>&1; then
+        # flask cold start on a slow router can exceed 1s — retry before warning
+        code=""
+        for _ in 1 2 3 4 5; do
+            # таймауты обязательны: bind может указывать на чужой/недоступный
+            # адрес, и дефолтный TCP-таймаут подвесил бы установку на минуты
+            code=$(curl -s --connect-timeout 2 --max-time 3 -o /dev/null -w '%{http_code}' "http://$BIND_ADDR/api/status" 2>/dev/null || true)
+            case "$code" in 200|401) break ;; esac
+            sleep 1
+        done
+        case "$code" in
+            200|401) info "smoke OK — panel answers on http://$BIND_ADDR (HTTP $code)" ;;
+            *) warn "smoke check inconclusive (HTTP ${code:-none}); see /opt/var/log/naivepanel.log" ;;
+        esac
+    else
+        warn "curl not found — skipping smoke check"
+    fi
+}
+
+# --- --ext-only: только расширения поверх установленной панели ----------------
+# Ядро не скачивается и не переписывается: расширения берутся из того же тега,
+# что и стоящая панель (сверено при разборе флагов), поэтому достаточно их
+# собственных подписанных наборов. Гейт зависимостей и рестарт — те же: файлы
+# расширения загружает та же панель, и она же обязана подняться после.
+if [ "$EXT_ONLY" = 1 ]; then
+    info "extensions only @ $REF: install [$(ext_list "$EXT")], remove [$(ext_list "$REMOVE_EXT")] — the panel itself is not touched"
+    for ext_id in $(ext_ids "$EXT"); do
+        stage_ext "$ext_id"
+    done
+    apply_ext
+    restart_panel
+    smoke_check
+    info "done. Extensions only — panel core, init scripts, panel.conf and the naive binary are untouched. Panel: http://$BIND_ADDR"
+    exit 0
+fi
+
+# --- ядро: скачать и проверить ------------------------------------------------
+info "downloading @ $REF"
+fetch "$BASE/SHA256SUMS"              >"$STAGE/SHA256SUMS"          || die "SHA256SUMS"
+# Подпись SHA256SUMS (minisign-формат) — обязательна: без неё установка
+# отклоняется (fail-closed), иначе подмена SHA256SUMS осталась бы незамеченной
+fetch "$BASE/SHA256SUMS.minisig"      >"$STAGE/SHA256SUMS.minisig"  || die "SHA256SUMS.minisig"
+fetch "$BASE/naivepanel.py"           >"$STAGE/naivepanel.py"       || die "naivepanel.py"
+mkdir -p "$STAGE/templates"
+fetch "$BASE/templates/index.html"    >"$STAGE/templates/index.html" || die "templates/index.html"
+fetch "$BASE/S99naivepanel"           >"$STAGE/S99naivepanel"       || die "S99naivepanel"
+fetch "$BASE/S99naiveproxy"           >"$STAGE/S99naiveproxy"       || die "S99naiveproxy"
+# backend-пакет panel/ (ARCH-01): каждый модуль — отдельный файл релиза
+PANEL_PKG="__init__.py config.py listeners.py security.py presets.py service.py connections.py monitor.py updates.py extensions.py app.py"
+mkdir -p "$STAGE/panel"
+for f in $PANEL_PKG; do
+    fetch "$BASE/panel/$f" >"$STAGE/panel/$f" || die "panel/$f"
+done
+# статика UI (ARCH-03): JS/CSS живут отдельно от HTML и кэшируются на год
+mkdir -p "$STAGE/panel/static"
+for f in app.js styles.css; do
+    fetch "$BASE/panel/static/$f" >"$STAGE/panel/static/$f" || die "panel/static/$f"
+done
+# каталог расширений этого релиза: по нему панель предлагает, что поставить из UI
+mkdir -p "$STAGE/ext"
+fetch "$BASE/ext/catalog.json" >"$STAGE/ext/catalog.json" || die "ext/catalog.json"
+
+verify_release_signature "$STAGE/SHA256SUMS.minisig" "$STAGE/SHA256SUMS"
+info "release signature verified (keyid ${NP_SIGN_KEYID})"
+
+verify_checksums "$STAGE" "release"
+
 for ext_id in $(ext_ids "$EXT"); do
     stage_ext "$ext_id"
 done
 
 # --- install files ---------------------------------------------------------
-
-putfile() {  # $1=src $2=dst $3=mode
-    cp -f "$1" "$2" || die "cp $2"
-    chmod "$3" "$2"
-}
 
 mkdir -p "$PANEL_DIR/templates" "$NAIVEPROXY_DIR/conf.d"
 
@@ -996,34 +1141,9 @@ done
 # каталог расширений — рядом с panel.conf: панель читает его для блока «Расширения»
 putfile "$STAGE/ext/catalog.json" "$PANEL_DIR/ext-catalog.json" 0644
 
-# --- расширения: убрать снятые, поставить запрошенные ------------------------
-# Файлы расширения: точка входа panel/ext_<id>.py, вспомогательные
-# panel/ext_<id>_<имя>.py, статика panel/static/ext_<id>.*.
-remove_ext_files() {  # $1=id — всё, что принадлежит расширению, в том числе устаревшее
-    for f in "$PANEL_DIR/panel/ext_$1.py" "$PANEL_DIR/panel/ext_$1"_*.py \
-             "$PANEL_DIR/panel/static/ext_$1".*; do
-        [ -e "$f" ] && rm -rf "$f"
-    done
-    return 0
-}
-for ext_id in $(ext_ids "$REMOVE_EXT"); do
-    remove_ext_files "$ext_id"
-    info "ext $ext_id: removed"
-done
-while read -r ext_id; do
-    remove_ext_files "$ext_id"   # файл, исчезнувший из сумм расширения, не остаётся
-    while read -r ext_sum ext_rel; do
-        [ -n "$ext_rel" ] || continue
-        ext_rel=${ext_rel#\*}
-        # суммы сверены в stage_ext; здесь — та же проверка пути и формат строки
-        ext_check_rel "$ext_id" "$ext_rel"
-        printf '%s' "$ext_sum" | grep -Eq '^[0-9a-f]{64}$' \
-            || die "ext $ext_id: malformed SHA256SUMS line: $ext_rel"
-        mkdir -p "$PANEL_DIR/$(dirname "$ext_rel")"
-        putfile "$STAGE/ext/$ext_id/$ext_rel" "$PANEL_DIR/$ext_rel" 0644
-    done <"$STAGE/ext/$ext_id/SHA256SUMS"
-    info "ext $ext_id: installed"
-done <"$EXT_STAGE"
+# расширения — после ядра: их файлы ядро не трогает
+apply_ext
+
 putfile "$STAGE/S99naivepanel" "$INIT_DIR/S99naivepanel" 0755
 
 if [ "$NO_NAIVE_INIT" = 1 ]; then
@@ -1218,39 +1338,11 @@ if [ "$WITH_AUTH" = 1 ]; then
     chmod 0600 "$PANEL_DIR/admin.pass"
 fi
 
-# --- start + smoke ---------------------------------------------------------
-
-# restart (не start): при идемпотентном апгрейде процесс уже живёт со старым
-# кодом — start вернул бы "already running" и обновление не применилось бы
-"$INIT_DIR/S99naivepanel" restart || true
+restart_panel
 # при апгрейде/миграции поднимаем и proxy, если активная конфигурация уже есть
 [ -f "$NAIVEPROXY_DIR/config.json" ] && "$INIT_DIR/S99naiveproxy" start >/dev/null 2>&1 || true
 
-BIND_ADDR="${BIND:-127.0.0.1:8089}"
-# panel.conf — источник правды о bind (флаг --bind уже учтён выше)
-if [ -f "$PANEL_CONF" ]; then
-    v=$(sed -n 's/^[[:space:]]*NAIVEPANEL_BIND=//p' "$PANEL_CONF" 2>/dev/null | head -n 1 | tr -d '"')
-    [ -n "$v" ] && BIND_ADDR="$v"
-fi
-
-sleep 1
-if command -v curl >/dev/null 2>&1; then
-    # flask cold start on a slow router can exceed 1s — retry before warning
-    code=""
-    for _ in 1 2 3 4 5; do
-        # таймауты обязательны: bind может указывать на чужой/недоступный
-        # адрес, и дефолтный TCP-таймаут подвесил бы установку на минуты
-        code=$(curl -s --connect-timeout 2 --max-time 3 -o /dev/null -w '%{http_code}' "http://$BIND_ADDR/api/status" 2>/dev/null || true)
-        case "$code" in 200|401) break ;; esac
-        sleep 1
-    done
-    case "$code" in
-        200|401) info "smoke OK — panel answers on http://$BIND_ADDR (HTTP $code)" ;;
-        *) warn "smoke check inconclusive (HTTP ${code:-none}); see /opt/var/log/naivepanel.log" ;;
-    esac
-else
-    warn "curl not found — skipping smoke check"
-fi
+smoke_check
 
 info "done. Panel: http://$BIND_ADDR"
 echo ""

@@ -1098,20 +1098,21 @@ def _download_installer(tag: str) -> str:
         abort(502, description=f"cannot download install.sh@{tag}: {exc}")
 
 
-def _spawn_ext_installer(op: str, ext_id: str) -> dict[str, Any]:
-    """Отсоединённо запустить установщик текущего релиза ради одного расширения.
+def _spawn_ext_installer(op: str, ids: list[str]) -> dict[str, Any]:
+    """Отсоединённо запустить установщик текущего релиза ради расширений.
 
-    Установка — `install.sh --yes --from-update --ref <свой тег> --ext <id>`,
-    удаление — `--remove-ext <id>`. Установщик тот же, что и для обновления
-    панели: скачивает набор расширения, сверяет его подпись тем же ключом и в
-    конце сам делает `S99naivepanel restart` — процесс панели умирает посреди
-    операции, поэтому ребёнок живёт в новой сессии (как /api/update/apply), а
-    результат закрывает уже перезапущенная панель (extensions.op_state). Оба
-    флага и id идут через окружение: busybox Keenetic не передаёт позиционные
-    аргументы после `sh -c`. До подмены файлов установщик проверяет зависимости
-    свежим интерпретатором и не перезапускает панель в сломанный рантайм.
+    Установка — `install.sh --yes --from-update --ext-only --ref <свой тег>
+    --ext <id,id,…>`, удаление — `--remove-ext <id,…>`: весь список — один
+    запуск, одна перезагрузка панели. Режим --ext-only не скачивает и не
+    переписывает ядро — только подписанные наборы расширений (тот же ключ, что
+    у ядра), гейт зависимостей свежим интерпретатором и `S99naivepanel restart`.
+    Процесс панели умирает посреди операции, поэтому ребёнок живёт в новой
+    сессии (как /api/update/apply), а результат закрывает уже перезапущенная
+    панель (extensions.op_state). Флаг и id идут через окружение: busybox
+    Keenetic не передаёт позиционные аргументы после `sh -c`.
     """
     tag = f"v{cfg.APP_VERSION}"
+    ext_id = ",".join(ids)             # в записи операции, журнале и NP_EXT_ID
     installer = _download_installer(tag)
     with upd._UPDATE_LAUNCH_LOCK:
         update = upd._update_state()
@@ -1133,10 +1134,11 @@ def _spawn_ext_installer(op: str, ext_id: str) -> dict[str, Any]:
         env = {**os.environ, "NP_STAGE": str(stage), "NP_TAG": tag,
                "NP_LOG": str(cfg.UPDATE_LOG), "NP_EXT_ID": ext_id,
                "NP_EXT_FLAG": "--ext" if op == "install" else "--remove-ext"}
+        record = {"op": op, "id": ext_id, "ids": ids, "target": tag}
         try:
             proc = subprocess.Popen(  # nosec B603
                 ["/bin/sh", "-c",
-                 '/bin/sh "$NP_STAGE" --yes --from-update --ref "$NP_TAG" '
+                 '/bin/sh "$NP_STAGE" --yes --from-update --ext-only --ref "$NP_TAG" '
                  '"$NP_EXT_FLAG" "$NP_EXT_ID" '
                  '>>"$NP_LOG" 2>&1; '
                  'rc=$?; echo "installer exit code: $rc" >>"$NP_LOG"; exit "$rc"'],
@@ -1145,57 +1147,90 @@ def _spawn_ext_installer(op: str, ext_id: str) -> dict[str, Any]:
                 start_new_session=True,
             )
         except OSError as exc:
-            ext.op_write({"phase": "failed", "op": op, "id": ext_id, "target": tag,
-                          "finished": time.time(),
+            ext.op_write({**record, "phase": "failed", "finished": time.time(),
                           "error": f"cannot spawn installer: {exc}"})
             abort(500, description=f"cannot spawn installer: {exc}")
         started = time.time()
-        ext.op_write({"phase": "running", "op": op, "id": ext_id, "target": tag,
-                      "started": started, "pid": proc.pid,
+        ext.op_write({**record, "phase": "running", "started": started, "pid": proc.pid,
                       "panel_pid": os.getpid(), "boot_id": upd._boot_id()})
         ext.op_waiter(proc, started)
-    return {"started": True, "op": op, "id": ext_id, "target": tag,
-            "started_at": started, "pid": proc.pid, "log": str(cfg.UPDATE_LOG)}
+    return {"started": True, **record, "started_at": started, "pid": proc.pid,
+            "log": str(cfg.UPDATE_LOG)}
+
+
+def _ext_refusal(ext_id: str, many: bool, reason: str) -> str:
+    """Текст отказа: в пакете — с именем виновного расширения, для одного — как раньше."""
+    return f"extension '{ext_id}' {reason}" if many else f"extension {reason}"
+
+
+def _ext_ids_from_body() -> list[str]:
+    """ids пакетного запроса — непустой список [a-z0-9]+ без повторов (порядок сохранён)."""
+    body = request.get_json(silent=True)
+    ids = body.get("ids") if isinstance(body, dict) else None
+    if (not isinstance(ids, list) or not ids
+            or not all(isinstance(i, str) and ext._ID_RE.match(i) for i in ids)):
+        abort(400, description='expected a JSON body {"ids": ["extension", …]}')
+    return list(dict.fromkeys(ids))
+
+
+def _ext_operation(op: str, ids: list[str]) -> dict[str, Any]:
+    """Установить или снять список расширений одним запуском установщика.
+
+    Ставится только то, что описано в подписанном каталоге релиза; сам набор
+    установщик проверяет подписью тем же ключом, что и ядро, и исполняется от
+    root — тот же гейт, что у обновления панели. Гейты проверяются для всего
+    списка до запуска: отказ называет виновный id, ничего не запускается.
+    """
+    installed = set(ext.installed_ids())
+    loaded = {e.id: e for e in ext.loaded()}
+    many = len(ids) > 1
+    for ext_id in ids:
+        if op == "install":
+            entry = ext.catalog_entry(ext_id)
+            if entry is None:
+                abort(404, description=_ext_refusal(ext_id, many,
+                                                    "is not in the catalog of this release"))
+            current = loaded.get(ext_id)
+            if (ext_id in installed and current is not None
+                    and current.state == ext.STATE_OK and current.version == entry["version"]):
+                abort(409, description=_ext_refusal(ext_id, many, "is already installed"))
+        elif ext_id not in installed:
+            abort(404, description=_ext_refusal(ext_id, many, "is not installed"))
+    if not cfg._TAG_RE.match(f"v{cfg.APP_VERSION}"):
+        abort(409, description="extension install or remove needs a released vX.Y.Z build")
+    d = _spawn_ext_installer(op, ids)
+    app.logger.warning("extension %s %s@%s triggered by %s", op, d["id"], d["target"],
+                       request.remote_addr)
+    sec._audit(f"extension.{op}", id=d["id"], ids=ids)
+    return d
+
+
+@app.route("/api/extensions/install", methods=["POST"])
+def api_extensions_install_batch():
+    """Поставить несколько расширений одним запуском установщика: `{"ids": […]}`."""
+    sec._require_local_or_auth()
+    return jsonify(_ext_operation("install", _ext_ids_from_body())), 202
+
+
+@app.route("/api/extensions/remove", methods=["POST"])
+def api_extensions_remove_batch():
+    """Снять несколько расширений одним запуском установщика: `{"ids": […]}`."""
+    sec._require_local_or_auth()
+    return jsonify(_ext_operation("remove", _ext_ids_from_body())), 202
 
 
 @app.route("/api/extensions/<ext_id>/install", methods=["POST"])
 def api_extensions_install(ext_id: str):
-    """Поставить расширение из каталога этого релиза — установщиком, как self-update.
-
-    Ставится только то, что описано в подписанном каталоге релиза; сам набор
-    расширения установщик проверяет подписью тем же ключом, что и ядро.
-    Установщик исполняется от root — тот же гейт, что у обновления панели.
-    """
+    """Поставить расширение из каталога этого релиза — установщиком, как self-update."""
     sec._require_local_or_auth()
-    entry = ext.catalog_entry(ext_id)
-    if entry is None:
-        abort(404, description="extension is not in the catalog of this release")
-    current = next((e for e in ext.loaded() if e.id == ext_id), None)
-    if (ext_id in ext.installed_ids() and current is not None
-            and current.state == ext.STATE_OK and current.version == entry["version"]):
-        abort(409, description="extension is already installed")
-    if not cfg._TAG_RE.match(f"v{cfg.APP_VERSION}"):
-        abort(409, description="extension install or remove needs a released vX.Y.Z build")
-    d = _spawn_ext_installer("install", ext_id)
-    app.logger.warning("extension install %s@%s triggered by %s", ext_id, d["target"],
-                       request.remote_addr)
-    sec._audit("extension.install", id=ext_id)
-    return jsonify(d), 202
+    return jsonify(_ext_operation("install", [ext_id])), 202
 
 
 @app.route("/api/extensions/<ext_id>/remove", methods=["POST"])
 def api_extensions_remove(ext_id: str):
     """Удалить расширение его установщиком — файлы снимает, панель перезапускает."""
     sec._require_local_or_auth()
-    if ext_id not in ext.installed_ids():
-        abort(404, description="extension is not installed")
-    if not cfg._TAG_RE.match(f"v{cfg.APP_VERSION}"):
-        abort(409, description="extension install or remove needs a released vX.Y.Z build")
-    d = _spawn_ext_installer("remove", ext_id)
-    app.logger.warning("extension remove %s@%s triggered by %s", ext_id, d["target"],
-                       request.remote_addr)
-    sec._audit("extension.remove", id=ext_id)
-    return jsonify(d), 202
+    return jsonify(_ext_operation("remove", [ext_id])), 202
 
 
 @app.route("/api/update/apply", methods=["POST"])

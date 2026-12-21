@@ -176,6 +176,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return
         super().do_GET()
 
+    # журнал запросов: по нему проверяем, что режим «только расширения» не
+    # запросил ни одного файла ядра
+    def log_request(self, code='-', size='-'):
+        with open("/tmp/raw-requests.log", "a", encoding="utf-8") as fh:
+            fh.write(f"{code} {self.path}\n")
+
     def log_message(self, *args):
         pass
 
@@ -450,11 +456,13 @@ code=\$(curl -s -o /dev/null -w '%{http_code}' \$H http://127.0.0.1:8089/api/ext
 [ "\$code" = "404" ] || { echo "FAIL: removed extension still answers (HTTP \$code, expect 404)"; exit 1; }
 echo "extension removed, core intact, its routes gone: OK"
 # и обратно: дальнейшие сценарии (апгрейд, self-update) ждут расширение установленным
+t0=\$(date +%s)
 curl -fsSL https://raw.githubusercontent.com/keenetic-tools/naivepanel/$REF/install.sh \
   | sh -s -- --yes --skip-naive --ext clients >/tmp/ext-reinstall.log 2>&1 \
   || { echo "FAIL: install.sh --ext clients (reinstall)"; cat /tmp/ext-reinstall.log; exit 1; }
 ext_wait "clients:ok" "extension did not come back after the reinstall"
-echo "extension reinstalled: OK"
+# время полного установщика ради одного расширения — для сравнения с --ext-only
+echo "extension reinstalled: OK (full installer for one extension, console: \$(( \$(date +%s) - t0 )) s)"
 
 echo "==> extensions: a network error is not a missing extension"
 # Сервер обрывает соединение на пути расширения neterr: это не 404. Установщик
@@ -494,7 +502,7 @@ code=\$(curl -s -o /tmp/ext-ui.json -w '%{http_code}' \$H -X POST http://127.0.0
 python3 - <<'PY'
 import json
 d = json.load(open("/tmp/ext-ui.json", encoding="utf-8"))
-assert d["started"] is True and (d["op"], d["id"]) == ("install", "ssh"), d
+assert d["started"] is True and (d["op"], d["id"], d["ids"]) == ("install", "ssh", ["ssh"]), d
 assert d["target"] == "$REF" and d["pid"] > 0, d
 PY
 ext_wait "clients:ok,ssh:ok" "panel did not come back after the UI install"
@@ -581,6 +589,156 @@ fi
 # ключ расширения больше никем не читается — убираем за собой
 sed -i '/^NAIVEPANEL_SSH_INIT=/d' /opt/etc/naive/panel/panel.conf
 echo "extensions: install and remove from the UI: OK"
+
+echo "==> extensions: batch operations and --ext-only"
+# Установка из UI больше не переписывает ядро: панель запускает установщик своего
+# тега с --ext-only — скачиваются только подписанные наборы расширений, а гейт
+# зависимостей и рестарт панели остаются. Режим проверяем из консоли (отказы и
+# честный прогон по журналу запросов фейкового raw-сервера) и пакетными
+# операциями из UI: один POST со списком id — один установщик, одно закрытие.
+U=https://raw.githubusercontent.com/keenetic-tools/naivepanel/$REF/install.sh
+refuse() {  # \$1=ожидаемая строка \$2=журнал — команда обязана была отказать
+  grep -q "\$1" "\$2" && echo "refused as expected: \$1" \
+    || { echo "FAIL: unexpected outcome (expected: \$1)"; cat "\$2"; exit 1; }
+}
+core_before=\$(/usr/bin/stat -c %Y /opt/etc/naive/panel/panel/app.py)
+init_before=\$(/usr/bin/stat -c %Y /opt/etc/init.d/S99naivepanel)
+if curl -fsSL "\$U" | sh -s -- --yes --ext-only >/tmp/ext-only-empty.log 2>&1; then
+  echo "FAIL: --ext-only without --ext/--remove-ext accepted"; cat /tmp/ext-only-empty.log; exit 1
+fi
+refuse "ext-only needs --ext LIST or --remove-ext LIST" /tmp/ext-only-empty.log
+if curl -fsSL "\$U" | sh -s -- --yes --ext-only --ext ssh --bind 127.0.0.1:8089 >/tmp/ext-only-bind.log 2>&1; then
+  echo "FAIL: --ext-only with --bind accepted"; cat /tmp/ext-only-bind.log; exit 1
+fi
+refuse "ext-only touches extensions only" /tmp/ext-only-bind.log
+if curl -fsSL "\$U" | sh -s -- --yes --ext-only --ext ssh --ref "$NEXT_REF" >/tmp/ext-only-ref.log 2>&1; then
+  echo "FAIL: --ext-only with a ref of another release accepted"; cat /tmp/ext-only-ref.log; exit 1
+fi
+refuse "the installed panel is v0.44.0, but the extensions would come from $NEXT_REF" /tmp/ext-only-ref.log
+[ -f /opt/etc/naive/panel/panel/ext_clients.py ] && [ ! -e /opt/etc/naive/panel/panel/ext_ssh.py ] \
+  || { echo "FAIL: a refused --ext-only run touched extension files"; exit 1; }
+echo "ext-only refusals (no list, clashing flag, foreign ref): OK"
+
+# честный прогон из консоли: одно расширение, ядро не запрашивается и не переписывается
+req0=\$(wc -l </tmp/raw-requests.log 2>/dev/null || echo 0)
+t0=\$(date +%s)
+curl -fsSL "\$U" | sh -s -- --yes --ext-only --ext ssh >/tmp/ext-only.log 2>&1 \
+  || { echo "FAIL: install.sh --ext-only --ext ssh"; cat /tmp/ext-only.log; exit 1; }
+echo "ext-only for one extension (console): \$(( \$(date +%s) - t0 )) s"
+grep -q '^==> ext ssh: signature verified' /tmp/ext-only.log \
+  && grep -q '^==> ext ssh: installed' /tmp/ext-only.log \
+  && grep -q '^==> done. Extensions only' /tmp/ext-only.log \
+  || { echo "FAIL: no ext-only lines in the installer log"; cat /tmp/ext-only.log; exit 1; }
+if grep -q 'downloading @' /tmp/ext-only.log; then
+  echo "FAIL: --ext-only downloaded the core"; cat /tmp/ext-only.log; exit 1
+fi
+ext_wait "clients:ok,ssh:ok" "panel did not come back after --ext-only --ext ssh"
+tail -n +\$((req0 + 1)) /tmp/raw-requests.log | grep ' /keenetic-tools/naivepanel/' | sort >/tmp/ext-only-got
+{
+  for f in install.sh ext/ssh/SHA256SUMS ext/ssh/SHA256SUMS.minisig \
+           panel/ext_ssh.py panel/static/ext_ssh.js panel/static/ext_ssh.css; do
+    echo "200 /keenetic-tools/naivepanel/$REF/\$f"
+  done
+} | sort >/tmp/ext-only-want
+cmp -s /tmp/ext-only-got /tmp/ext-only-want \
+  || { echo "FAIL: --ext-only requested something beyond the installer and the extension set:"; \
+       cat /tmp/ext-only-got; exit 1; }
+echo "ext-only requested (fake raw server log):"
+cat /tmp/ext-only-got
+[ "\$(/usr/bin/stat -c %Y /opt/etc/naive/panel/panel/app.py)" = "\$core_before" ] \
+  && [ "\$(/usr/bin/stat -c %Y /opt/etc/init.d/S99naivepanel)" = "\$init_before" ] \
+  && echo "core file and init script were not rewritten by --ext-only: OK" \
+  || { echo "FAIL: --ext-only rewrote the core or the init script"; exit 1; }
+
+# пакет из UI — удаление: один POST со списком id на оба расширения
+code=\$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+  -d '{"ids":["clients","ssh"]}' http://127.0.0.1:8089/api/extensions/remove)
+[ "\$code" = "403" ] || { echo "FAIL: batch removal answered \$code without CSRF (expect 403)"; exit 1; }
+# весь список проверяется до запуска: один виновный — отказ с его именем
+code=\$(curl -s -o /tmp/ext-ui.json -w '%{http_code}' -H 'Content-Type: application/json' \
+  -d '{"ids":["ssh","nosuch"]}' \$H -X POST http://127.0.0.1:8089/api/extensions/remove)
+[ "\$code" = "404" ] && grep -q "extension 'nosuch' is not installed" /tmp/ext-ui.json \
+  || { echo "FAIL: batch with a missing extension answered \$code: \$(cat /tmp/ext-ui.json)"; exit 1; }
+code=\$(curl -s -o /tmp/ext-ui.json -w '%{http_code}' -H 'Content-Type: application/json' \
+  -d '{"ids":["clients","ssh"]}' \$H -X POST http://127.0.0.1:8089/api/extensions/remove)
+[ "\$code" = "202" ] || { echo "FAIL: batch removal answered \$code (expect 202): \$(cat /tmp/ext-ui.json)"; exit 1; }
+python3 - <<'PY'
+import json
+d = json.load(open("/tmp/ext-ui.json", encoding="utf-8"))
+assert d["started"] is True and (d["op"], d["id"], d["ids"]) == ("remove", "clients,ssh", ["clients", "ssh"]), d
+PY
+ext_wait "" "panel did not come back after the batch removal"
+python3 - <<'PY'
+import json
+d = json.load(open("/tmp/ext-list.json", encoding="utf-8"))
+assert d["installed"] == [] and [e["id"] for e in d["available"]] == ["clients", "ssh"], d
+assert d["operation"]["phase"] == "done", d
+assert (d["operation"]["op"], d["operation"]["id"]) == ("remove", "clients,ssh"), d
+assert d["operation"]["ids"] == ["clients", "ssh"], d
+events = [json.loads(l) for l in open("/opt/etc/naive/panel/audit.jsonl", encoding="utf-8") if l.strip()]
+assert [e for e in events if e["event"] == "extension.remove" and e["ids"] == ["clients", "ssh"]], events[-5:]
+PY
+for f in panel/ext_clients.py panel/static/ext_clients.js panel/static/ext_clients.css \
+         panel/ext_ssh.py panel/static/ext_ssh.js panel/static/ext_ssh.css; do
+  [ ! -e "/opt/etc/naive/panel/\$f" ] || { echo "FAIL: \$f survived the batch removal"; exit 1; }
+done
+grep -q '^==> ext clients: removed' /opt/var/log/naivepanel-update.log \
+  && grep -q '^==> ext ssh: removed' /opt/var/log/naivepanel-update.log \
+  || { echo "FAIL: no removal lines for the batch in the installer log"; exit 1; }
+[ "\$(grep -c '== ext remove clients,ssh @ ' /opt/var/log/naivepanel-update.log)" = "1" ] \
+  || { echo "FAIL: batch removal is not a single installer run"; exit 1; }
+wait_log 'installer exit code: 0' "batch removal: installer exit code not logged"
+echo "batch removal from the UI — one installer run, both extensions gone: OK"
+
+# пакет из UI — установка обоих: один установщик, 11 запросов к релизу, ни одного файла ядра
+req2=\$(wc -l </tmp/raw-requests.log)
+t0=\$(date +%s)
+code=\$(curl -s -o /tmp/ext-ui.json -w '%{http_code}' -H 'Content-Type: application/json' \
+  -d '{"ids":["clients","ssh"]}' \$H -X POST http://127.0.0.1:8089/api/extensions/install)
+[ "\$code" = "202" ] || { echo "FAIL: batch install answered \$code (expect 202): \$(cat /tmp/ext-ui.json)"; exit 1; }
+ext_wait "clients:ok,ssh:ok" "panel did not come back after the batch install"
+echo "batch install of two extensions from the UI: \$(( \$(date +%s) - t0 )) s (until both are loaded)"
+python3 - <<'PY'
+import json
+d = json.load(open("/tmp/ext-list.json", encoding="utf-8"))
+assert [e["id"] for e in d["installed"]] == ["clients", "ssh"] and d["available"] == [], d
+assert all(e["state"] == "ok" for e in d["installed"]), d
+assert d["operation"]["phase"] == "done", d
+assert (d["operation"]["op"], d["operation"]["id"]) == ("install", "clients,ssh"), d
+assert d["operation"]["ids"] == ["clients", "ssh"], d
+events = [json.loads(l) for l in open("/opt/etc/naive/panel/audit.jsonl", encoding="utf-8") if l.strip()]
+assert [e for e in events if e["event"] == "extension.install" and e["ids"] == ["clients", "ssh"]], events[-5:]
+PY
+tail -n +\$((req2 + 1)) /tmp/raw-requests.log | grep ' /keenetic-tools/naivepanel/' | sort >/tmp/ext-batch-got
+{
+  echo "200 /keenetic-tools/naivepanel/$REF/install.sh"
+  for ext_id in clients ssh; do
+    for f in ext/\$ext_id/SHA256SUMS ext/\$ext_id/SHA256SUMS.minisig panel/ext_\$ext_id.py \
+             panel/static/ext_\$ext_id.js panel/static/ext_\$ext_id.css; do
+      echo "200 /keenetic-tools/naivepanel/$REF/\$f"
+    done
+  done
+} | sort >/tmp/ext-batch-want
+cmp -s /tmp/ext-batch-got /tmp/ext-batch-want \
+  || { echo "FAIL: batch install requested something beyond the installer and the two extension sets:"; \
+       cat /tmp/ext-batch-got; exit 1; }
+[ "\$(/usr/bin/stat -c %Y /opt/etc/naive/panel/panel/app.py)" = "\$core_before" ] \
+  || { echo "FAIL: the UI install rewrote the core"; exit 1; }
+grep -q '== ext install clients,ssh @ ' /opt/var/log/naivepanel-update.log \
+  || { echo "FAIL: no batch-install line in the installer log"; exit 1; }
+wait_log '^==> ext ssh: installed' "batch install: no installed line for ssh in installer log"
+wait_log 'installer exit code: 0' "batch install: installer exit code not logged"
+echo "batch install from the UI: one installer run, 11 requests, no core file: OK"
+echo "extensions: batch operations and --ext-only: OK"
+
+# обратно к состоянию, которого ждут сценарии апгрейда и self-update: только clients
+t0=\$(date +%s)
+curl -fsSL "\$U" | sh -s -- --yes --ext-only --remove-ext ssh >/tmp/ext-only-rm.log 2>&1 \
+  || { echo "FAIL: install.sh --ext-only --remove-ext ssh"; cat /tmp/ext-only-rm.log; exit 1; }
+grep -q '^==> ext ssh: removed' /tmp/ext-only-rm.log \
+  || { echo "FAIL: no removal line in the ext-only log"; cat /tmp/ext-only-rm.log; exit 1; }
+ext_wait "clients:ok" "panel did not come back after --ext-only --remove-ext ssh"
+echo "ext-only removal of one extension (console): \$(( \$(date +%s) - t0 )) s"
 
 echo "==> SEC-04/05: panel.conf mode + stale-pid safety"
 # /usr/bin/stat — именно GNU-стат Debian: /opt/bin/stat ссылается на busybox

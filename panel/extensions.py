@@ -414,10 +414,12 @@ def op_write(st: dict[str, Any]) -> None:
 
 
 def _op_went_well(st: dict[str, Any]) -> bool:
+    """Файлы сходятся с операцией: для пакета — по каждому id (id — все через запятую)."""
     installed = set(installed_ids())
+    ids = st.get("ids") or [st.get("id")]
     if st.get("op") == "install":
-        return st.get("id") in installed
-    return st.get("id") not in installed
+        return all(ext_id in installed for ext_id in ids)
+    return not any(ext_id in installed for ext_id in ids)
 
 
 def op_state() -> dict[str, Any]:
@@ -487,7 +489,10 @@ def op_view() -> dict[str, Any] | None:
     if not st.get("phase"):
         return None
     view = {key: st.get(key) for key in
-            ("phase", "op", "id", "target", "started", "finished", "exit_code", "error", "stale")}
+            ("phase", "op", "id", "ids", "target", "started", "finished", "exit_code", "error",
+             "stale")}
+    # запись, сделанная до пакетных операций, жила с одним id: список — из него
+    view["ids"] = list(st.get("ids") or ([st["id"]] if st.get("id") else []))
     if st.get("phase") == "failed":
         view["log_tail"] = mon._tail_path(cfg.UPDATE_LOG, 12)
     return view

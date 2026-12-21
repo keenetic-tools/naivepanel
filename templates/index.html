@@ -248,12 +248,16 @@
          как загрузилось, что есть в каталоге релиза, что пора обновить. Блок
          скрыт, пока рисовать нечего. Карточки расширений в ядро не вставляются:
          их интерфейс — собственный диалог, открываемый кнопкой-названием
-         расширения (выключена, пока оно не установлено или не загрузилось). -->
+         расширения (выключена, пока оно не установлено или не загрузилось).
+         Чекбокс в строке — для «… выбранные (N)» под своим списком: два и
+         больше расширений одним запуском установщика. -->
     <div id="extBlock" hidden>
       <h2 class="sect" id="extInstalledHead" hidden>Установленные</h2>
       <div class="ext-list" id="extInfo"></div>
+      <div class="ext-batch" id="extBatchInstalled" hidden></div>
       <h2 class="sect" id="extAvailHead" hidden>Доступные в этом релизе</h2>
       <div class="ext-list" id="extAvail"></div>
+      <div class="ext-batch" id="extBatchAvail" hidden></div>
       <p class="hint" id="extCatalogError" role="status" hidden></p>
       <p class="hint" id="extOp" role="status" hidden></p>
       <pre class="ext-log" id="extOpLog" hidden></pre>

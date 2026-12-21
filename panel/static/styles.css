@@ -174,9 +174,14 @@
      карточек расширений в ядровых разделах нет — их интерфейс живёт в собственных
      диалогах, открываемых кнопкой-названием расширения. */
   .ext-list { font-size:var(--fs-12); color:var(--mut); }
-  .ext-item { display:flex; justify-content:space-between; align-items:center; gap:var(--sp-3);
+  /* чекбокс и название — слева в одну линию (space-between уводил название к
+     правому краю, когда перенос убирал meta на вторую строку); meta прижата
+     вправо своим margin-left:auto, на телефоне занимает строку целиком */
+  .ext-item { display:flex; justify-content:flex-start; align-items:center; gap:var(--sp-3);
               flex-wrap:wrap; min-height:32px; padding:var(--sp-1) 0; }
-  .ext-item > span:first-child { color:var(--fg); min-width:0; }
+  /* название и описания — рядом с чекбоксом (flex:1), а не под ним отдельной
+     строкой: без роста блок шире остатка строки переносился целиком */
+  .ext-item .ext-main { color:var(--fg); min-width:0; flex:1 1 0; align-self:flex-start; }
   .ext-item .ext-bad { color:var(--err); }
   /* название расширения — контурная кнопка открытия: крупнее и заметнее
      действий строки, текст слева; не установлено/не загрузилось — disabled */
@@ -185,6 +190,15 @@
   .ext-item .ext-meta { display:flex; align-items:center; gap:var(--sp-3); flex-wrap:wrap; margin-left:auto; }
   .ext-item .ext-summary { display:block; color:var(--mut); font-size:var(--fs-12); font-weight:400; margin-top:2px; }
   .ext-item .ext-btn { padding:3px 12px; font-size:var(--fs-12); font-weight:600; min-height:28px; }
+  /* чекбокс строки — отметка для «… выбранные»: кликабельна вся площадка
+     label (на телефоне — 44×44), сам □ по левому краю списка */
+  .ext-item .ext-pick { display:flex; align-items:center; justify-content:center; flex:none;
+                        align-self:flex-start; width:24px; height:28px; margin:0 -4px; cursor:pointer; }
+  .ext-item .ext-pick input { width:16px; height:16px; margin:0; padding:0; cursor:pointer; }
+  .ext-item .ext-pick.off { cursor:default; opacity:.55; }
+  /* «… выбранные (N)» — под своим списком, только пока отмечено два и больше */
+  .ext-batch { display:flex; flex-wrap:wrap; align-items:center; gap:var(--sp-2); margin:var(--sp-2) 0 0; }
+  .ext-batch .ext-btn { padding:3px 12px; font-size:var(--fs-12); font-weight:600; min-height:32px; }
   #extOp, #extCatalogError { margin:var(--sp-2) 0 0; font-size:var(--fs-12); color:var(--mut); }
   #extOp.ext-bad { color:var(--err); }
   .ext-log { margin:var(--sp-2) 0 0; padding:var(--sp-2) var(--sp-3); max-height:132px; overflow:auto;
@@ -194,6 +208,11 @@
   @media (max-width:800px) {
     .ext-item .ext-meta { width:100%; justify-content:space-between; }
     .ext-item .ext-btn, .ext-item .ext-title { min-height:44px; }
+    /* площадка чекбокса — 44×44 (□ 20px): отрицательные поля держат его левый
+       край на краю списка, а не уводят строку вправо */
+    .ext-item .ext-pick { width:44px; height:44px; margin:0 -10px 0 -12px; }
+    .ext-item .ext-pick input { width:20px; height:20px; }
+    .ext-batch .ext-btn { min-height:44px; }
   }
   /* ✕ закрытия редактора и диалога локального входа — компактная кнопка
      в конце заголовка (без этих правил кнопка рисуется первичной зелёной) */

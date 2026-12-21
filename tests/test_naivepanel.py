@@ -1204,6 +1204,8 @@ _LAN_SENSITIVE = [
     ("post", "/api/update/apply"),
     ("post", "/api/extensions/ssh/install"),     # установщик исполняется от root
     ("post", "/api/extensions/ssh/remove"),
+    ("post", "/api/extensions/install"),         # пакет — тем же установщиком
+    ("post", "/api/extensions/remove"),
     ("post", "/api/naive/update"),
 ]
 
