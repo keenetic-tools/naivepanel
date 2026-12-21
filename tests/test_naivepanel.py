@@ -6520,6 +6520,7 @@ let lastPresets = [{name:'home', proxy:'https://u:p@h:443'}], renders = 0, flash
 const els = {};
 const $ = (id) => els[id] || (els[id] = {textContent: id === 'btnPingAll' ? 'Проверить пинг' : '', disabled: false});
 function escapeHtml(s) { return String(s); }
+let presetDataShown = true;   // данные пресетов показаны: бейджи — в открытом виде
 function flash(m, ok) { flashes.push([m, !!ok]); }
 function renderPresets() { renders++; }
 async function jpost(url) {
@@ -6626,6 +6627,7 @@ async function jpost(url) {
     {name:'__proto__', host:'p', port:443, ok:false, ms:null, error:'down'}]};
   return {ok: true, ms: 9};
 }
+let presetDataShown = true;   // данные пресетов показаны: бейджи — в открытом виде
 """ + _ui_fn(html, "emptyCheckMap") + """
 let presetPings = emptyCheckMap(), presetE2e = emptyCheckMap();
 """ + _ui_fn(html, "fmtCheckTime") + _ui_fn(html, "checkBadge") \
@@ -6731,6 +6733,7 @@ async function jpost(url) {
   return responses[name];
 }
 function escapeHtml(s) { return String(s); }
+let presetDataShown = true;   // данные пресетов показаны: бейджи — в открытом виде
 """ + _ui_fn(html, "fmtCheckTime") + _ui_fn(html, "checkBadge") \
         + _ui_fn(html, "presetCheckBadges") + _ui_fn(html, "presetE2E") + """
 (async () => {
@@ -6881,6 +6884,7 @@ const $ = el;
 let lastPresets = ['home', 'eu', 'us'].map((name) => ({name, proxy: 'https://u:p@' + name}));
 let foChainArr = ['home', 'eu', 'us'], foBusy = false, e2eProbeBusy = null;
 const FO_CHAIN_MAX = 8, isActivePreset = () => false, presetMeta = () => 'meta', escapeHtml = (s) => s;
+const presetDataHtml = (t) => t;   // маскировка данных — отдельный тест
 let reorder = true;
 const canReorderChain = () => reorder;
 """ + _ui_fn(html, "chainAvailable") + _ui_fn(html, "openPresetMenu") + """
@@ -10828,9 +10832,182 @@ def test_editor_sessions_start_with_a_masked_empty_password():
     # перенос «показано» между пресетами: каждая сессия начинается с чистого поля
     assert "resetPwField()" in _ui_fn(html, "selectPreset")
     assert "resetPwField()" in _ui_fn(html, "newPreset")
-    # плейсхолдер-точки выглядели как замаскированный пароль в пустом поле
-    assert "••••••••" not in html
+    # плейсхолдер-точки выглядели как замаскированный пароль в пустом поле (точки
+    # в роли маски данных пресетов — другое: их рисует app.js, не placeholder)
+    assert 'placeholder="•' not in html
+    pw = re.search(r'<input[^>]*id="f_password"[^>]*>', html).group(0)
+    assert "placeholder" not in pw
     assert "«показать» запрашивает его у панели" in html
+
+
+def test_preset_data_is_masked_by_default_with_one_eye_toggle(app):
+    """Имя пользователя и адрес пресетов — чувствительные данные: по умолчанию
+    скрыты точками, один «глаз» (шапка «Пресетов» и адрес на «Обзоре» — одно
+    состояние) показывает и прячет их. Выбор не запоминается, редактор не
+    маскируется."""
+    tpl = UI_HTML.read_text(encoding="utf-8")
+    core = UI_JS.read_text(encoding="utf-8")
+    # кнопки-«глаз»: в шапке «Пресетов» (контурная) и у адреса активного пресета
+    # на «Обзоре» (тихая, без рамки — рядом с текстом статуса, не в группе кнопок)
+    eye = re.search(r"eye: '(<svg.*?</svg>)'", core).group(1)
+    for btn_id, cls, where in (("btnPresetData", "ghost iconbtn", '<div class="presets-head-actions">'),
+                               ("btnPresetDataOv", "ghost quiet iconbtn",
+                                '<span class="active-host"><span id="activeHost"></span>')):
+        m = re.search(rf'<button type="button" class="{cls}"\s+data-action="togglePresetData"\s+'
+                      rf'id="{btn_id}"[^>]*>(<svg.*?</svg>)</button>', tpl, re.S)
+        assert m, btn_id
+        assert 'aria-pressed="false"' in m.group(0)
+        assert 'aria-label="Показать имена пользователей и адреса пресетов"' in m.group(0)
+        assert m.group(1) == eye                       # стартовая иконка — та же, что ставит JS
+        assert where in tpl[max(0, m.start() - 400):m.start()], btn_id   # своя кнопка в своём месте
+    # нажатая тихая кнопка подсвечивается акцентом (иначе quiet перебивает общее правило)
+    assert 'button.ghost.quiet[aria-pressed="true"] { color:var(--acc); }' in UI_CSS.read_text(encoding="utf-8")
+    actions = re.search(r"const ACTIONS = \{.*?\n\};", core, re.S).group(0)
+    assert "togglePresetData: () => togglePresetData()" in actions
+    block = core[core.index("// --- Скрытые данные пресетов"):core.index("function proxyHost(")]
+    assert "let presetDataShown = false;" in block        # каждая загрузка страницы — скрыто
+    assert "Storage" not in block                          # выбор не запоминается между сессиями
+    assert "const MASK_USER = '••••', MASK_HOST = '••••••••••••';" in block   # длина фиксированная
+    # всё, где имя/адрес показывались открытыми, идёт через маску: строка и её
+    # всплывашка, меню ⋯, всплывашка бейджа пинга, адрес на «Обзоре»
+    row = _ui_fn(core, "renderPresetRow")
+    assert "presetDataHtml(presetMeta(p))" in row
+    assert "presetDataShown ? masked : 'Имя пользователя и адрес скрыты — показывает «глаз» в шапке'" in row
+    assert "$('pmMeta').innerHTML = presetDataHtml(" in _ui_fn(core, "openPresetMenu")
+    assert "maskHost(p.host + ':' + p.port)" in _ui_fn(core, "presetCheckBadges")
+    assert "maskHost(h)" in _ui_fn(core, "renderActivePreset")
+    toggle = _ui_fn(core, "togglePresetData")
+    assert "renderActivePreset(lastStatus);" in toggle and "if (lastPresets.length) renderPresets(lastPresets);" in toggle
+    buttons = _ui_fn(core, "renderPresetDataButtons")
+    for needle in ("'btnPresetData', 'btnPresetDataOv'", "IC.eyeOff : IC.eye", "aria-pressed", "aria-label"):
+        assert needle in buttons, needle
+    # поиск по-прежнему матчит по адресу (значения остаются в ответе API)
+    assert "(p.name + ' ' + (p.proxy || '')).toLowerCase().includes(q)" in core
+    # редактор не маскируется: upstream и username — обычные текстовые поля
+    for field in ("f_upstream", "f_username"):
+        tag = re.search(rf'<input[^>]*id="{field}"[^>]*>', tpl).group(0)
+        assert 'type="password"' not in tag, field
+    assert ".active-host { display:flex; align-items:center;" in UI_CSS.read_text(encoding="utf-8")
+
+
+def test_ui_preset_data_masking_behaviour(app, tmp_path):
+    """Скрытые данные не попадают в разметку — ни текстом, ни во всплывашки
+    строки, бейджа пинга и меню ⋯; «глаз» показывает и прячет их, оба «глаза» —
+    одно состояние. Порт, протокол и имя пресета остаются; пароль скрыт всегда."""
+    html = _ui_all()
+    fns = "".join(_ui_fn(html, n) for n in (
+        "maskHost", "presetDataHtml", "renderPresetDataButtons", "togglePresetData", "proxyHost",
+        "renderActivePreset", "presetMeta", "isActivePreset", "canReorderChain", "chainDndEnabled",
+        "chainAvailable", "fmtCheckTime", "checkBadge", "presetCheckBadges", "renderPresetRow",
+        "openPresetMenu"))
+    script = """
+const IC = {more: 'MORE', up: 'UP', down: 'DOWN', eye: 'EYE', eyeOff: 'EYEOFF'};
+const escapeHtml = (s) => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;',
+  '"':'&quot;',"'":'&#39;'}[c]));
+const els = {};
+const el = (id) => els[id] || (els[id] = {textContent: '', innerHTML: '', title: '', attrs: {},
+                                         setAttribute(k, v) { this.attrs[k] = v; },
+                                         removeAttribute(k) { delete this.attrs[k]; }});
+const $ = el;
+els.presetMenuDlg = {open: false, showModal() { this.open = true; }};
+let lastStatus = null, lastPresets = [], foChainArr = [], foBusy = false, current = null, activeName = null;
+let presetPings = {}, presetE2e = {}, e2eProbeBusy = null, checksEpoch = 0, pingBusy = false;
+let renders = 0;
+function renderPresets() { renders++; }
+const FO_CHAIN_MAX = 8;
+""" + fns + """
+const home = {name: 'home', proxy: 'https://myuser:secret@proxy.example.com:443', username: 'myuser', active: true};
+const v6 = {name: 'v6', proxy: 'https://user@[2001:db8::1]:8443', username: 'user'};
+const quic = {name: 'q', proxy: 'quic://user@edge.example.net:443', username: 'user'};
+const bare = {name: 'bare', proxy: 'example.org', username: ''};
+const xss = {name: 'x', proxy: 'https://<b>@host:1', username: '<b>'};
+const all = [home, v6, quic, bare, xss];
+lastPresets = all;
+lastStatus = {current: 'home', failover: {enabled: false, chain: []}};
+presetPings = {home: {host: 'proxy.example.com', port: 443, ok: true, ms: 24, error: null, at: 1}};
+const out = {};
+const metas = () => all.map(presetMeta);
+const buttons = () => ['btnPresetData', 'btnPresetDataOv'].map((id) =>
+  [$(id).innerHTML, $(id).attrs['aria-pressed'], $(id).attrs['aria-label'], $(id).title]);
+out.initial = presetDataShown;
+out.metasHidden = metas();
+out.rowsHidden = all.map(renderPresetRow);
+renderActivePreset(lastStatus);
+out.hostHidden = $('activeHost').innerHTML;
+out.pingHidden = presetCheckBadges('home');
+openPresetMenu('home');
+out.menuHidden = $('pmMeta').innerHTML;
+const renders0 = renders;
+togglePresetData();
+out.shown = {state: presetDataShown, buttons: buttons(), renders: renders - renders0};
+out.metasShown = metas();
+out.rowsShown = [home, quic, bare, xss].map(renderPresetRow);
+renderActivePreset(lastStatus);
+out.hostShown = $('activeHost').innerHTML;
+out.pingShown = presetCheckBadges('home');
+openPresetMenu('home');
+out.menuShown = $('pmMeta').innerHTML;
+togglePresetData();
+out.hiddenAgain = {state: presetDataShown, buttons: buttons(), meta: presetMeta(home),
+                   row: renderPresetRow(home), renders: renders - renders0};
+lastPresets = []; renders = 0;
+togglePresetData();
+out.emptyList = renders;                // список ещё не приехал (skel) — не заменяем пустым состоянием
+lastStatus = {current: null, failover: {}};
+renderActivePreset(lastStatus);
+out.noActive = $('activeHost').innerHTML;
+out.mask = [maskHost('proxy.example.com:443'), maskHost('[2001:db8::1]:8443'), maskHost('example.org'),
+            maskHost('host:path'), maskHost(''), maskHost(null)];
+console.log(JSON.stringify(out));
+"""
+    out = _ui_node(tmp_path, script)
+    dots = "••••••••••••"
+    assert out["initial"] is False
+    # имя и хост — точками фиксированной длины; порт, протокол и «есть имя» остаются
+    assert out["metasHidden"] == [f"•••• · {dots}:443", f"•••• · {dots}:8443", f"quic · •••• · {dots}:443",
+                                  dots, f"•••• · {dots}:1"]
+    # presetMeta — сырой текст (экранирует presetDataHtml): имя и хост открыты
+    assert out["metasShown"] == ["myuser · proxy.example.com:443", "user · [2001:db8::1]:8443",
+                                 "quic · user · edge.example.net:443", "example.org", "<b> · host:1"]
+    # в разметке скрытого состояния чувствительных значений нет нигде — ни в тексте, ни во всплывашках
+    secret = ("myuser", "proxy.example.com", "secret", "edge.example.net", "example.org", "<b>")
+    for row_html in out["rowsHidden"]:
+        assert not any(s in row_html for s in secret), row_html
+        assert "имя пользователя и адрес скрыты" in row_html and 'aria-hidden="true"' in row_html
+        assert 'title="Имя пользователя и адрес скрыты — показывает «глаз» в шапке"' in row_html
+    hidden_span = re.search(r'(<span class="proxy" title="[^"]*"><span aria-hidden="true">[^<]*</span>'
+                            r'<span class="sr-only">[^<]*</span></span>)', out["rowsHidden"][0]).group(1)
+    assert hidden_span == (
+        '<span class="proxy" title="Имя пользователя и адрес скрыты — показывает «глаз» в шапке">'
+        f'<span aria-hidden="true">•••• · {dots}:443</span><span class="sr-only">имя пользователя и адрес скрыты</span></span>')
+    # показанное состояние: имя и хост открыты, креды URI в title — по-прежнему
+    # закрыты (вся пара user:pass); всё через escapeHtml
+    shown_span = re.search(r'(<span class="proxy" title="[^"]*">[^<]*</span>)', out["rowsShown"][0]).group(1)
+    assert shown_span == ('<span class="proxy" title="https://***@proxy.example.com:443">'
+                          'myuser · proxy.example.com:443</span>')
+    assert "secret" not in out["rowsShown"][0] and "<b>" not in out["rowsShown"][3]
+    assert "&lt;b&gt; · host:1" in out["rowsShown"][3]
+    # «Обзор»: адрес активного пресета — точками или открытым
+    assert out["hostHidden"] == f'<span aria-hidden="true">{dots}:443</span><span class="sr-only">адрес скрыт</span>'
+    assert out["hostShown"] == "proxy.example.com:443"
+    # всплывашка бейджа пинга и подзаголовок меню ⋯ следуют за «глазом»
+    assert f"TCP {dots}:443 · 24 мс" in out["pingHidden"] and "proxy.example.com" not in out["pingHidden"]
+    assert "TCP proxy.example.com:443 · 24 мс" in out["pingShown"]
+    assert out["menuHidden"] == (f'<span aria-hidden="true">•••• · {dots}:443 · активен сейчас</span>'
+                                 '<span class="sr-only">имя пользователя и адрес скрыты</span>')
+    assert out["menuShown"] == "myuser · proxy.example.com:443 · активен сейчас"
+    # оба «глаза» — одно состояние: иконка, aria-pressed и подпись меняются вместе
+    show_tip = "Показать имена пользователей и адреса пресетов"
+    hide_tip = "Скрыть имена пользователей и адреса пресетов"
+    assert out["shown"] == {"state": True, "renders": 1,
+                            "buttons": [["EYEOFF", "true", hide_tip, hide_tip]] * 2}
+    assert out["hiddenAgain"]["state"] is False and out["hiddenAgain"]["renders"] == 2
+    assert out["hiddenAgain"]["buttons"] == [["EYE", "false", show_tip, show_tip]] * 2
+    assert out["hiddenAgain"]["meta"] == f"•••• · {dots}:443"
+    assert "proxy.example.com" not in out["hiddenAgain"]["row"]
+    assert out["emptyList"] == 0 and out["noActive"] == ""
+    # порт остаётся (и у IPv6 в скобках), всё остальное — точки одной длины
+    assert out["mask"] == [f"{dots}:443", f"{dots}:8443"] + [dots] * 4
 
 
 def test_p0_preset_row_two_lines_and_menu(app):
@@ -10895,6 +11072,10 @@ function escapeHtml(s) { return String(s); }
 let lastPresets = [], foChainArr = [], foBusy = false, current = null, activeName = null;
 let presetPings = {}, presetE2e = {}, pingBusy = false, e2eProbeBusy = null;
 let FO_CHAIN_MAX = 8;
+// presetDataShown/maskHost приходят вместе с chainAvailable (однострочник:
+// выделение захватывает и следующий за ним блок); данные пресетов остаются
+// скрытыми, маскировка — отдельный тест
+const presetDataHtml = (t) => t;
 const $ = () => ({value:''});
 """ + _ui_fn(html, "proxyHost") + _ui_fn(html, "presetMeta") \
         + _ui_fn(html, "isActivePreset") + _ui_fn(html, "canReorderChain") \

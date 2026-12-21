@@ -1552,14 +1552,24 @@ def test_ui_manager_strings(app):
     assert "const EXT_OP_KEY = 'np.ext-op';" in manager and "const EXT_RESULT_KEY = 'np.ext-op-result';" in manager
     assert "started: d.started_at, at: Date.now()}" in manager       # возраст — по своим часам
     assert "Date.now() - mine.at > 20 * 60 * 1000" in manager
-    for needle in ("extButton('extOpen', e.id, 'Открыть',",
-                   "extButton('extInstall', e.id, 'Обновить',",
+    for needle in ("extButton('extInstall', e.id, 'Обновить',",
                    "extButton('extInstall', e.id, 'Установить',",
                    "extButton('extRemove', e.id, 'Удалить',",
-                   "EXT_OPENERS.has(e.id)",
                    "$('extInstalledHead').hidden",
                    "$('extAvailHead').hidden"):
         assert needle in manager, needle
+    # название расширения — сама кнопка открытия диалога: отдельной «Открыть» нет.
+    # Включена при state=ok и зарегистрированном opener, иначе выключена и
+    # объясняет почему; data-action получает только умеющая открываться
+    title_btn = re.search(r"function extTitleButton\(.*?\n\}", manager, re.S).group(0)
+    assert "!missing && e.state === 'ok' && EXT_OPENERS.has(e.id)" in title_btn
+    assert 'class="ghost ext-title"' in title_btn and "(on ? '' : ' disabled')" in title_btn
+    assert "extButton('extOpen'" not in manager                  # отдельной «Открыть» больше нет
+    assert "extTitleButton(e, title, disabled)" in manager            # установленные
+    assert "extTitleButton(e, title, disabled, true)" in manager      # доступные: не установлено
+    for tip in ("Не установлено — нажмите «Установить»", "Не загрузилось: ошибка",
+                "Не загрузилось: не подходит к этой версии панели", "У расширения нет открываемого окна"):
+        assert tip in title_btn, tip
     assert "extInstall: (arg) => extInstall(arg)" in core and "extRemove: (arg) => extRemove(arg)" in core
     assert "extOpen: (arg) => extOpen(arg)" in core
     # реестр читается в каждом цикле обновления; итог запущенной операции —
@@ -1599,9 +1609,10 @@ def test_ui_manager_strings(app):
 
 
 def test_ui_async_opener_redraws_the_hub_and_rollback_hides_open(app, tmp_path):
-    """Хаб рисует «Открыть» только при живом opener. Асинхронный setup может
-    зарегистрировать его после await (кнопка должна появиться), а отказ setup
-    после NP.open — снять opener и убрать «Открыть» без ручной перерисовки."""
+    """Хаб даёт кнопке-названию data-action только при живом opener. Асинхронный
+    setup может зарегистрировать его после await (кнопка должна включиться), а
+    отказ setup после NP.open — снять opener и выключить название без ручной
+    перерисовки."""
     node = shutil.which("node")
     if not node:
         pytest.skip("node недоступен — JS-поведение не проверить")
@@ -1746,42 +1757,59 @@ let EXT_OPENED_ID = null;
   const info = els.extInfo = el('extInfo');
   const avail = els.extAvail = el('extAvail');
   const allHtml = () => info.innerHTML + avail.innerHTML;
-  const disabled = () => (allHtml().match(/ disabled/g) || []).length;
+  // действия строки (extButton) и кнопки-названия считаем отдельно: названия
+  // выключены у всех, кто не умеет открываться, и в действиях не участвуют
+  const disabled = () => (allHtml().match(/ext-btn" data-action="[^"]+" data-arg="[^"]+" title="[^"]*" disabled/g) || []).length;
+  const offTitles = () => (allHtml().match(/class="ghost ext-title"[^>]* disabled/g) || []).length;
   const has = (needle) => allHtml().indexOf(needle) >= 0;
   renderExtensions(d);
   out.rows = {
     block: els.extBlock.hidden, op: els.extOp.hidden, log: els.extOpLog.hidden, cat: els.extCatalogError.hidden,
     instHead: els.extInstalledHead.hidden, availHead: els.extAvailHead.hidden,
     n: (allHtml().match(/class="ext-item"/g) || []).length,
-    ok: has('<span>Устройства и XKeen</span><span class="ext-meta"><span>clients 1.0.0 → 1.1.0</span>'
-            + '<button type="button" class="ghost ext-btn" data-action="extOpen" data-arg="clients" '
-            + 'title="Открыть диалог расширения «Устройства и XKeen»">Открыть</button>'
+    ok: has('<button type="button" class="ghost ext-title" data-action="extOpen" data-arg="clients" '
+            + 'title="Открыть расширение «Устройства и XKeen»">Устройства и XKeen</button>'
+            + '<span class="ext-meta"><span>clients 1.0.0 → 1.1.0</span>'
             + '<button type="button" class="ghost ext-btn" data-action="extInstall" data-arg="clients" '
             + 'title="Обновить расширение «Устройства и XKeen» до версии 1.1.0">Обновить</button>'
             + '<button type="button" class="ghost danger ext-btn" data-action="extRemove" data-arg="clients" '
             + 'title="Удалить расширение «Устройства и XKeen»">Удалить</button>'),
-    err: has('<div class="ext-item" title="boom &quot;at&quot; import"><span>Half &lt;b&gt;</span>'
+    err: has('<div class="ext-item" title="boom &quot;at&quot; import">'
+             + '<button type="button" class="ghost ext-title" title="Не загрузилось: ошибка — причину видно '
+             + 'в строке состояния" disabled>Half &lt;b&gt;</button>'
              + '<span class="ext-meta"><span class="ext-bad">broken 0.1.0 — не загружено: ошибка</span>'
              + '<button type="button" class="ghost danger ext-btn" data-action="extRemove" data-arg="broken"'),
-    inc: has('<span class="ext-bad">old 9.0.0 — не загружено: не подходит к этой версии панели</span>'),
-    avail: has('<div class="ext-item"><span>SSH роутера<small class="ext-summary">Перезапуск SSH.</small>'
+    inc: has('<button type="button" class="ghost ext-title" title="Не загрузилось: не подходит к этой версии панели" '
+             + 'disabled>Old</button><span class="ext-meta"><span class="ext-bad">old 9.0.0 — не загружено: '
+             + 'не подходит к этой версии панели</span>'),
+    avail: has('<div class="ext-item"><span>'
+               + '<button type="button" class="ghost ext-title" title="Не установлено — нажмите «Установить»" disabled>'
+               + 'SSH роутера</button><small class="ext-summary">Перезапуск SSH.</small>'
                + '<small class="ext-summary">Требуется: Keenetic</small></span><span class="ext-meta"><span>ssh 1.1.0</span>'
                + '<button type="button" class="ghost ext-btn" data-action="extInstall" data-arg="ssh" '
                + 'title="Установить расширение «SSH роутера»">Установить</button>'),
-    bare: has('<span>Голое<small class="ext-summary">&lt;img src=x onerror=1&gt;</small></span>'
+    bare: has('<span><button type="button" class="ghost ext-title" title="Не установлено — нажмите «Установить»" disabled>'
+              + 'Голое</button><small class="ext-summary">&lt;img src=x onerror=1&gt;</small></span>'
               + '<span class="ext-meta"><span>bare 1.0.0</span>'),
     noOpenForBroken: !has('data-action="extOpen" data-arg="broken"'),
     noUpdateForOthers: !has('data-action="extInstall" data-arg="ssh" title="Обновить'),
-    disabled: disabled(),
+    disabled: disabled(), offTitles: offTitles(),
   };
   out.xss = allHtml().includes('<img');
   renderExtensions(d);
   out.noRedraw = info.setCount === 1 && avail.setCount === 1;   // данных не менялось — DOM не трогаем
-  offline = true; renderExtensions(d); out.offline = disabled();
+  // загружено (state=ok), но скрипт не зарегистрировал диалог: название
+  // выключено и говорит об этом — кликать не на что
+  renderExtensions({...d, installed: [{id: 'silent', title: 'Silent', version: '1.0.0', state: 'ok', error: null}]});
+  out.noDialog = [has('<button type="button" class="ghost ext-title" title="У расширения нет открываемого окна" disabled>'
+                      + 'Silent</button>'), !has('data-action="extOpen"'), offTitles()];
+  renderExtensions(d);
+  offline = true; renderExtensions(d); out.offline = [disabled(), offTitles()];
   offline = false; renderExtensions(d);
   const running = {phase: 'running', op: 'install', id: 'ssh', started: 1.5};
   renderExtensions({...d, operation: running});
-  out.running = {disabled: disabled(), op: els.extOp.hidden, text: els.extOp.textContent,
+  out.running = {disabled: disabled(), offTitles: offTitles(), op: els.extOp.hidden,
+                 text: els.extOp.textContent,
                  bad: els.extOp.classes['ext-bad'], log: els.extOpLog.hidden};
   renderExtensions({...d, operation: {phase: 'failed', op: 'remove', id: 'gone', started: 1,
     error: 'installer exited with code 3', log_tail: 'a\\ninstaller exit code: 3\\n'}});
@@ -1874,11 +1902,11 @@ let EXT_OPENED_ID = null;
   postReply = new Promise((r) => { release = r; });
   const started = extRemove('clients');
   await flush();
-  out.busy = disabled();
+  out.busy = [disabled(), offTitles()];
   release({started_at: 9});
   await started;
   const removeMarker = JSON.parse(store[EXT_OP_KEY]);
-  out.afterStart = [disabled(), removeMarker, timers.map((t) => t[1]), Date.now() - removeMarker.at];
+  out.afterStart = [disabled(), offTitles(), removeMarker, timers.map((t) => t[1]), Date.now() - removeMarker.at];
   timers.length = 0;                                   // таймер запущенной выше операции не нужен
   // сервер отвечает, а операции уже нет (запись истекла): памятка снята, опрос кончился
   gets.data = {installed: [], available: [], operation: null};
@@ -1901,7 +1929,7 @@ let EXT_OPENED_ID = null;
   await timers.shift()[0]();
   out.stale = [extStore(EXT_OP_KEY), timers.length];
 
-  // возврат фокуса на «Открыть» после close диалога расширения: хаб мог
+  // возврат фокуса на кнопку-название после close диалога расширения: хаб мог
   // перерисоваться (offline/loadExtensions), поэтому ищем кнопку заново
   EXT_OPENED_ID = 'ssh';
   focusTargets.length = 0;
@@ -1923,14 +1951,16 @@ let EXT_OPENED_ID = null;
     rows = out["rows"]
     assert (rows["block"], rows["op"], rows["log"], rows["cat"]) == (False, True, True, True)
     assert (rows["instHead"], rows["availHead"]) == (False, False)
-    assert rows["n"] == 5 and rows["disabled"] == 0
-    # установленные — с версией/обновлением и кнопками; сломанные — с причиной;
-    # доступные — с описанием/версией и «Установить»; всё через escapeHtml
+    assert rows["n"] == 5 and (rows["disabled"], rows["offTitles"]) == (0, 4)
+    # установленные — название-кнопка, версия/обновление и действия; сломанные —
+    # с выключенным названием и причиной; доступные — с выключенным названием,
+    # описанием/версией и «Установить»; всё через escapeHtml
     assert rows["ok"] and rows["err"] and rows["inc"] and rows["avail"] and rows["bare"]
     assert rows["noOpenForBroken"] and rows["noUpdateForOthers"]
     assert out["xss"] is False
-    assert out["noRedraw"] and out["offline"] == 7               # 7 кнопок: без связи выключены
-    assert out["running"] == {"disabled": 7, "op": False,
+    assert out["noDialog"] == [True, True, 3]            # ok без диалога: выключено, без data-action
+    assert out["noRedraw"] and out["offline"] == [6, 5]   # 6 действий + название clients: без связи выключены
+    assert out["running"] == {"disabled": 6, "offTitles": 5, "op": False,
                               "text": "Устанавливаю расширение «SSH роутера»… Панель перезапустится, "
                                       "страница перезагрузится сама.",
                               "bad": False, "log": True}
@@ -1987,11 +2017,11 @@ let EXT_OPENED_ID = null;
                        {"ok": "Удалить", "danger": True}]
     assert toasts == [["Доступ запрещён.", False]] and marker is None and ntimers == 0
     # пока летит POST — кнопки выключены; после ответа — снова активны
-    assert out["busy"] == 7
-    disabled0, marker, delays, age = out["afterStart"]
+    assert out["busy"] == [6, 5]
+    disabled0, off0, marker, delays, age = out["afterStart"]
     marker.pop("at")
-    assert (disabled0, marker, delays) == (0, {"op": "remove", "id": "clients",
-                                               "title": "Устройства и XKeen", "started": 9}, [2000])
+    assert (disabled0, off0, marker, delays) == (0, 4, {"op": "remove", "id": "clients",
+                                                         "title": "Устройства и XKeen", "started": 9}, [2000])
     assert 0 <= age < 60000
     assert out["noOp"] == [None, 0]
     assert out["fresh"] == 1

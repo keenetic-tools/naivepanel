@@ -142,6 +142,9 @@
   .active-route > span { color:var(--mut); font-size:var(--fs-12); }
   #activePreset { max-width:100%; font-size:var(--fs-18); overflow-wrap:anywhere; }
   #activeHost { max-width:100%; font-family:var(--font-mono); overflow-wrap:anywhere; }
+  /* адрес активного пресета + «глаз» данных пресетов (тот же, что в шапке «Пресетов») */
+  .active-host { display:flex; align-items:center; gap:2px; min-width:0; max-width:100%; }
+  .active-host #activeHost { min-width:0; }
   .status-main { min-width:0; }
   /* «Остановлен»: причина (если панель её знает) и путь к журналу */
   .status-note { margin:var(--sp-2) 0 0; font-size:var(--fs-13); color:var(--mut); }
@@ -167,13 +170,18 @@
   .status-check .spark { grid-column:1 / -1; margin:0; }
   .status-pac .hint { color:var(--mut); font-size:var(--fs-12); }
   .status-pac .sect-row { margin-top:0; }
-  /* «Система» → «Расширения»: что установлено и загрузилось. Сам блок —
-     карточки расширений — вставляют свои скрипты в слот data-ext-slot="system". */
+  /* Раздел «Расширения»: что установлено и загрузилось. Список рисует app.js;
+     карточек расширений в ядровых разделах нет — их интерфейс живёт в собственных
+     диалогах, открываемых кнопкой-названием расширения. */
   .ext-list { font-size:var(--fs-12); color:var(--mut); }
   .ext-item { display:flex; justify-content:space-between; align-items:center; gap:var(--sp-3);
               flex-wrap:wrap; min-height:32px; padding:var(--sp-1) 0; }
   .ext-item > span:first-child { color:var(--fg); min-width:0; }
   .ext-item .ext-bad { color:var(--err); }
+  /* название расширения — контурная кнопка открытия: крупнее и заметнее
+     действий строки, текст слева; не установлено/не загрузилось — disabled */
+  .ext-item .ext-title { min-width:0; max-width:100%; min-height:28px; padding:4px 12px;
+                         font-size:var(--fs-13); font-weight:600; text-align:left; }
   .ext-item .ext-meta { display:flex; align-items:center; gap:var(--sp-3); flex-wrap:wrap; margin-left:auto; }
   .ext-item .ext-summary { display:block; color:var(--mut); font-size:var(--fs-12); font-weight:400; margin-top:2px; }
   .ext-item .ext-btn { padding:3px 12px; font-size:var(--fs-12); font-weight:600; min-height:28px; }
@@ -185,7 +193,7 @@
              border-radius:var(--r-s); }
   @media (max-width:800px) {
     .ext-item .ext-meta { width:100%; justify-content:space-between; }
-    .ext-item .ext-btn { min-height:44px; }
+    .ext-item .ext-btn, .ext-item .ext-title { min-height:44px; }
   }
   /* ✕ закрытия редактора и диалога локального входа — компактная кнопка
      в конце заголовка (без этих правил кнопка рисуется первичной зелёной) */
@@ -307,6 +315,9 @@
                        box-shadow:none; font-weight:500; }
   button.ghost.quiet:hover:not(:disabled) { color:var(--fg); background:none;
                                             border:0; filter:none; }
+  /* нажатый тихий переключатель (иконка «глаза» данных у адреса на «Обзоре»):
+     без рамки акцент виден только цветом — quiet по порядку перебивал бы его */
+  button.ghost.quiet[aria-pressed="true"] { color:var(--acc); }
   button:disabled { opacity:.5; cursor:not-allowed; }
   .iconbtn { padding:4px 9px; border-radius:var(--r-s); }
   /* inline-SVG icon set (UX-06, docs/UI-GUIDELINES.md): stroke наследует

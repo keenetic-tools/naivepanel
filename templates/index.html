@@ -69,7 +69,12 @@
       <div class="active-route">
         <span>Активный пресет</span>
         <a id="activePreset" class="preset-link" title="Открыть пресет в редакторе">—</a>
-        <span id="activeHost"></span>
+        <!-- «глаз» у адреса — без рамки (quiet): он рядом с текстом статуса, а не в
+             группе кнопок; та же иконка и подпись, что у «глаза» в шапке «Пресетов» -->
+        <span class="active-host"><span id="activeHost"></span><button type="button" class="ghost quiet iconbtn"
+                data-action="togglePresetData" id="btnPresetDataOv" aria-pressed="false"
+                aria-label="Показать имена пользователей и адреса пресетов"
+                title="Показать имена пользователей и адреса пресетов"><svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 8s2.5-4.5 6.5-4.5 6.5 4.5 6.5 4.5-2.5 4.5-6.5 4.5-6.5-4.5-6.5-4.5z"/><circle cx="8" cy="8" r="2.2"/></svg></button></span>
         <a id="foWarn" class="route-warn" href="#presets" hidden
            title="Автофейловер включён, но активный пресет в цепочку не входит: при его сбое переключения на резерв не будет">вне цепочки фейловера — открыть «Пресеты»</a>
       </div>
@@ -110,6 +115,12 @@
     <div class="view-header presets-header">
       <h2 data-view-title tabindex="-1">Пресеты и фейловер</h2>
       <div class="presets-head-actions">
+        <!-- «глаз» данных пресетов: имя пользователя и адрес по умолчанию
+             скрыты точками (в строках, на «Обзоре», в меню ⋯ и всплывашках);
+             та же кнопка стоит у адреса активного пресета — состояние одно -->
+        <button type="button" class="ghost iconbtn" data-action="togglePresetData" id="btnPresetData"
+                aria-pressed="false" aria-label="Показать имена пользователей и адреса пресетов"
+                title="Показать имена пользователей и адреса пресетов"><svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 8s2.5-4.5 6.5-4.5 6.5 4.5 6.5 4.5-2.5 4.5-6.5 4.5-6.5-4.5-6.5-4.5z"/><circle cx="8" cy="8" r="2.2"/></svg></button>
         <button type="button" class="ghost" data-action="pingAll" id="btnPingAll"
                 title="TCP-доступность upstream всех пресетов с роутера (без TLS и кредов, таймаут 3с)">Проверить пинг</button>
         <button data-action="newPreset" id="btnNewPreset">+ Новый</button>
@@ -236,7 +247,8 @@
          отдельным разделом. Список рисует app.js по /api/extensions: что стоит и
          как загрузилось, что есть в каталоге релиза, что пора обновить. Блок
          скрыт, пока рисовать нечего. Карточки расширений в ядро не вставляются:
-         их интерфейс — собственный диалог, открываемый кнопкой «Открыть». -->
+         их интерфейс — собственный диалог, открываемый кнопкой-названием
+         расширения (выключена, пока оно не установлено или не загрузилось). -->
     <div id="extBlock" hidden>
       <h2 class="sect" id="extInstalledHead" hidden>Установленные</h2>
       <div class="ext-list" id="extInfo"></div>

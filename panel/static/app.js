@@ -69,7 +69,7 @@ const ERROR_RU = {
 const EXT_ERRORS = [];              // {id, map, fn}: технические ключи → русский текст
 const EXT_HOOKS = {refresh: [], offline: []};   // хуки расширений: {id, title, fn}
 const EXT_OPENERS = new Map();      // id → guarded open-fn диалога расширения (для хаба)
-let EXT_OPENED_ID = null;           // id диалога, открытого из хаба: вернуть фокус на «Открыть»
+let EXT_OPENED_ID = null;           // id диалога, открытого из хаба: вернуть фокус на кнопку-название
 const EXT_FAILED = new Set();       // кому тост об ошибке уже показали (по одному на сессию)
 
 function extFailed(id, title, err) {
@@ -142,7 +142,8 @@ function NaivePanelExt(def) {
       host.insertAdjacentHTML('beforeend', html);
       return host;
     },
-    // функция открытия собственного диалога расширения из хаба «Открыть»
+    // функция открытия собственного диалога расширения: без неё кнопка-название
+    // расширения в хабе остаётся выключенной
     open(fn) {
       alive();
       if (typeof fn !== 'function')
@@ -201,7 +202,7 @@ function NaivePanelExt(def) {
 }
 
 function extNotifyOpeners() {
-  // хаб показывает «Открыть» по EXT_OPENERS: смена реестра перерисовывает его
+  // хаб включает кнопку-название по EXT_OPENERS: смена реестра перерисовывает его
   if (typeof extRefreshHub === 'function') extRefreshHub();
 }
 
@@ -263,6 +264,26 @@ function extStateText(e) {
        : e.state === 'incompatible' ? ' — не загружено: не подходит к этой версии панели' : '');
 }
 
+// Название расширения — и есть кнопка открытия его диалога: отдельной «Открыть»
+// нет. Включена, только когда расширение установлено, загрузилось (state=ok)
+// и его скрипт зарегистрировал диалог (NP.open); у неустановленного в списке
+// «Доступные» стоит выключенной — после установки включается на том же месте.
+// Выключенная объясняет почему во всплывашке; data-action получает только
+// та, что умеет открываться (по ней закрытие диалога возвращает фокус).
+function extTitleButton(e, title, locked, missing) {
+  const open = !missing && e.state === 'ok' && EXT_OPENERS.has(e.id);
+  const tip = missing ? 'Не установлено — нажмите «Установить»'
+    : e.state === 'error' ? 'Не загрузилось: ошибка — причину видно в строке состояния'
+    : e.state === 'incompatible' ? 'Не загрузилось: не подходит к этой версии панели'
+    : !open ? 'У расширения нет открываемого окна'
+    : 'Открыть расширение «' + title + '»';
+  const on = open && !locked;
+  return '<button type="button" class="ghost ext-title"'
+    + (open ? ' data-action="extOpen" data-arg="' + escapeHtml(e.id) + '"' : '')
+    + ' title="' + escapeHtml(tip) + '"' + (on ? '' : ' disabled') + '>'
+    + escapeHtml(title) + '</button>';
+}
+
 function extOpError(op) {
   const m = /^installer exited with code (\d+)$/.exec(op.error || '');
   if (m) return 'установщик завершился с кодом ' + m[1] + '.';
@@ -286,10 +307,10 @@ function extRefreshHub() {
   if (extData) renderExtensions(extData);
 }
 
-// Диалог расширения закрыт (закрытие/Esc/✕): вернуть фокус на «Открыть».
-// Кнопку ищем заново: пока диалог был открыт, хаб мог перерисоваться (offline,
-// loadExtensions), и прежний элемент уже вне DOM — нативный возврат фокуса
-// браузера в этом случае даёт body.
+// Диалог расширения закрыт (закрытие/Esc/✕): вернуть фокус на кнопку-название
+// расширения. Кнопку ищем заново: пока диалог был открыт, хаб мог
+// перерисоваться (offline, loadExtensions), и прежний элемент уже вне DOM —
+// нативный возврат фокуса браузера в этом случае даёт body.
 function extRestoreOpenFocus(dlg) {
   if (!EXT_OPENED_ID || !dlg || dlg.tagName !== 'DIALOG'
       || typeof dlg.closest !== 'function'
@@ -318,12 +339,9 @@ function renderExtensions(d) {
       const title = e.title || e.id;
       const meta = extStateText(e) + (up ? ' → ' + up.version : '');
       installedHtml += '<div class="ext-item"' + (e.error ? ' title="' + escapeHtml(e.error) + '"' : '') + '>'
-        + '<span>' + escapeHtml(title) + '</span>'
+        + extTitleButton(e, title, disabled)
         + '<span class="ext-meta"><span' + (e.state !== 'ok' ? ' class="ext-bad"' : '') + '>'
         + escapeHtml(meta) + '</span>'
-        + (e.state === 'ok' && EXT_OPENERS.has(e.id)
-           ? extButton('extOpen', e.id, 'Открыть',
-                       'Открыть диалог расширения «' + title + '»', disabled) : '')
         + (up ? extButton('extInstall', e.id, 'Обновить',
                           'Обновить расширение «' + title + '» до версии ' + up.version, disabled) : '')
         + extButton('extRemove', e.id, 'Удалить',
@@ -334,7 +352,7 @@ function renderExtensions(d) {
     for (const e of d.available || []) {
       const title = e.title || e.id;
       availHtml += '<div class="ext-item">'
-        + '<span>' + escapeHtml(title)
+        + '<span>' + extTitleButton(e, title, disabled, true)
         + (e.summary ? '<small class="ext-summary">' + escapeHtml(e.summary) + '</small>' : '')
         + (e.requires ? '<small class="ext-summary">Требуется: ' + escapeHtml(e.requires) + '</small>' : '')
         + '</span>'
@@ -536,6 +554,9 @@ const IC = {
   more: '<svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M8 3.2h.01M8 8h.01M8 12.8h.01"/></svg>',
   empty: '<svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.2" y="3.2" width="11.6" height="9.6" rx="2"/><path d="M5 8h6M8 5v6"/></svg>',
   search: '<svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg>',
+  // «глаз» данных пресетов: показано (действие — скрыть) / скрыто (показать)
+  eye: '<svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 8s2.5-4.5 6.5-4.5 6.5 4.5 6.5 4.5-2.5 4.5-6.5 4.5-6.5-4.5-6.5-4.5z"/><circle cx="8" cy="8" r="2.2"/></svg>',
+  eyeOff: '<svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 8s2.5-4.5 6.5-4.5 6.5 4.5 6.5 4.5-2.5 4.5-6.5 4.5-6.5-4.5-6.5-4.5z"/><path d="M2.8 13.2L13.2 2.8"/></svg>',
 };
 
 // Сообщение видно toast'ом (клик — закрыть), а #msg — visually-hidden
@@ -1917,6 +1938,57 @@ let presetPings = emptyCheckMap(), presetE2e = emptyCheckMap();
 let pingBusy = false, e2eProbeBusy = null, checksEpoch = 0;
 function chainAvailable() { return lastPresets.length >= 2; }
 
+// --- Скрытые данные пресетов --------------------------------------------------
+// Имя пользователя и адрес upstream — чувствительные данные: по умолчанию они
+// спрятаны точками — в строках «Пресетов», у активного пресета на «Обзоре», в
+// меню ⋯ и во всех всплывашках (иначе маска бесполезна). Один «глаз» (кнопки
+// в шапке «Пресетов» и рядом с адресом на «Обзоре» — на одно состояние)
+// показывает их и прячет обратно. Состояние живёт до перезагрузки страницы и
+// не запоминается: каждая сессия начинается со скрытого. Редактор не
+// маскируется — править нужно видя значения. Это защита от чужого взгляда и
+// скриншота, не граница безопасности: /api/configs отдаёт значения как прежде,
+// и поиск матчит по ним же.
+let presetDataShown = false;
+const MASK_USER = '••••', MASK_HOST = '••••••••••••';   // длина фиксированная — не выдаёт настоящую
+const PRESET_DATA_TIP = 'имя пользователя и адрес скрыты';
+
+// адрес без порта → точки; порт остаётся различать строки ([::1]:443 тоже)
+function maskHost(hostPort) {
+  const s = String(hostPort || '');
+  const cut = s.lastIndexOf(':');
+  const tail = cut > s.lastIndexOf(']') ? s.slice(cut) : '';
+  return MASK_HOST + (/^:\d+$/.test(tail) ? tail : '');
+}
+
+// Скрытый текст не должен читаться скринридером как «буллет буллет…»:
+// точки уходят в aria-hidden, доступное имя говорит, что данные скрыты.
+function presetDataHtml(text) {
+  return presetDataShown ? escapeHtml(text)
+    : '<span aria-hidden="true">' + escapeHtml(text) + '</span><span class="sr-only">' + PRESET_DATA_TIP + '</span>';
+}
+
+// Оба «глаза» показывают одно состояние: иконка, подпись и акцент нажатого
+// (aria-pressed) — у кнопки в шапке «Пресетов» и у адреса на «Обзоре».
+function renderPresetDataButtons() {
+  const tip = (presetDataShown ? 'Скрыть' : 'Показать') + ' имена пользователей и адреса пресетов';
+  for (const id of ['btnPresetData', 'btnPresetDataOv']) {
+    const b = $(id);
+    b.innerHTML = presetDataShown ? IC.eyeOff : IC.eye;
+    b.setAttribute('aria-pressed', String(presetDataShown));
+    b.setAttribute('aria-label', tip);
+    b.title = tip;
+  }
+}
+
+function togglePresetData() {
+  presetDataShown = !presetDataShown;
+  renderPresetDataButtons();
+  renderActivePreset(lastStatus);
+  // фокус — на «глазе» вне списка: перерисовка строк его не трогает; список,
+  // который ещё не приехал (skel), не заменяем пустым состоянием
+  if (lastPresets.length) renderPresets(lastPresets);
+}
+
 // host:port без схемы и кредов: в строке пресета он должен читаться, а не
 // прятаться за https:// и маской пароля (сам URI остаётся в title).
 function proxyHost(proxy) {
@@ -1934,7 +2006,11 @@ function renderActivePreset(st) {
   // без href ссылка выпадает из таб-порядка и не выглядит кликабельной
   if (name) link.setAttribute('href', '#preset=' + encodeURIComponent(name));
   else link.removeAttribute('href');
-  $('activeHost').textContent = p ? proxyHost(p.proxy) : '';
+  // адрес — открытым или точками, как строки «Пресетов» (тот же «глаз»)
+  const h = p ? proxyHost(p.proxy) : '';
+  $('activeHost').innerHTML = !h ? ''
+    : presetDataShown ? escapeHtml(h)
+    : '<span aria-hidden="true">' + escapeHtml(maskHost(h)) + '</span><span class="sr-only">адрес скрыт</span>';
   // Активный вне ВКЛЮЧЁННОЙ цепочки: автофейловер его не защищает — на Обзоре
   // предупреждение со ссылкой в «Пресеты». Выключенный или пустой фейловер —
   // не ошибка, на свежей установке не шумим.
@@ -1943,12 +2019,15 @@ function renderActivePreset(st) {
   $('foWarn').hidden = !(name && f.enabled && chain.length > 0 && !chain.includes(name));
 }
 
+// строка пресета: протокол · имя пользователя · адрес — или точки вместо
+// имени и адреса, пока «глаз» их не показал
 function presetMeta(p) {
   const m = String(p.proxy || '').match(/^([a-z]+):\/\//i);
   const scheme = m ? m[1].toLowerCase() : '';
   const host = proxyHost(p.proxy);
   const proto = scheme && scheme !== 'https' ? scheme + ' · ' : '';
-  return proto + (p.username ? p.username + ' · ' : '') + host;
+  const user = p.username ? (presetDataShown ? p.username : MASK_USER) + ' · ' : '';
+  return proto + user + (presetDataShown ? host : maskHost(host));
 }
 
 function isActivePreset(p) {
@@ -2034,7 +2113,9 @@ function presetCheckBadges(name) {
   const out = [];
   const p = presetPings[name];
   if (p) {
-    const target = p.host ? p.host + ':' + p.port : 'upstream';
+    // адрес upstream во всплывашке бейджа скрыт вместе с данными пресетов
+    const target = p.host ? (presetDataShown ? p.host + ':' + p.port : maskHost(p.host + ':' + p.port))
+      : 'upstream';
     const when = fmtCheckTime(p.at);
     if (p.ok) {
       out.push(checkBadge(p.ms + ' мс', p.ms + ' мс',
@@ -2124,8 +2205,10 @@ function renderPresetRow(p) {
   const isActive = isActivePreset(p);
   const full = chainOn && !inChain && foChainArr.length >= FO_CHAIN_MAX;
   const name = escapeHtml(p.name);
-  // Маска пароля — только для title; текст строки содержит лишь host/user/scheme.
+  // Маска пароля — только для title показанной строки. Пока данные скрыты
+  // «глазом», title не показывает и их: только пояснение.
   const masked = String(p.proxy || '').replace(/:\/\/[^@]+@/, '://***@');
+  const tip = presetDataShown ? masked : 'Имя пользователя и адрес скрыты — показывает «глаз» в шапке';
   const badge = (full, short, title) => '<span class="badge" title="' + (title || full) + '">'
     + '<span class="badge-full" aria-hidden="true">' + full + '</span>'
     + '<span class="badge-short" aria-hidden="true">' + short + '</span>'
@@ -2159,8 +2242,8 @@ function renderPresetRow(p) {
     + (p.name === current ? ' aria-current="true"' : '') + '>'
     + '<span class="ptop"><span class="name" title="' + name + '">' + name + '</span>'
     + (isActive ? activeBadge : '') + '</span>'
-    + '<span class="pmeta"><span class="proxy" title="' + escapeHtml(masked) + '">'
-    + escapeHtml(presetMeta(p)) + '</span>'
+    + '<span class="pmeta"><span class="proxy" title="' + escapeHtml(tip) + '">'
+    + presetDataHtml(presetMeta(p)) + '</span>'
     + '<span class="pbadges">' + role + presetCheckBadges(p.name) + '</span></span></button>'
     + add
     + '<button class="kebab" type="button" data-action="presetMenu" data-arg="' + name + '"'
@@ -2238,7 +2321,7 @@ function openPresetMenu(name) {
   const n = escapeHtml(name);
   const acts = [];
   $('pmTitle').textContent = name;
-  $('pmMeta').textContent = presetMeta(p) + (isActive ? ' · активен сейчас' : '');
+  $('pmMeta').innerHTML = presetDataHtml(presetMeta(p) + (isActive ? ' · активен сейчас' : ''));
   if (!isActive)
     acts.push('<button type="button" class="ghost" data-action="activate" data-arg="' + n + '">Сделать активным</button>');
   if (chainOn && inChain) {
@@ -3898,6 +3981,7 @@ const ACTIONS = {
   foAll: () => foAll(),
   foSortPing: () => foSortPing(),
   pingAll: () => pingAllPresets(),
+  togglePresetData: () => togglePresetData(),
   presetE2E: (arg) => presetE2E(arg),
   foUp: (arg) => foMove(arg, -1),
   foDown: (arg) => foMove(arg, 1),
