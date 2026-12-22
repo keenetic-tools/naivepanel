@@ -357,7 +357,7 @@ Entware с `opkg`). Скачивает файлы, закреплённые за
 контрольные суммы (`SHA256SUMS`), ставит init-скрипты и запускает панель:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/keenetic-tools/naivepanel/v0.45.0/install.sh | sh -s -- --with-auth
+curl -fsSL https://raw.githubusercontent.com/keenetic-tools/naivepanel/v0.45.1/install.sh | sh -s -- --with-auth
 ```
 
 Запуск через пайп безопасен: подтверждение установки и ввод пароля читаются
@@ -371,7 +371,7 @@ curl -fsSL https://raw.githubusercontent.com/keenetic-tools/naivepanel/v0.45.0/i
 | `--with-auth` | интерактивно создаёт `/opt/etc/naive/panel/admin.pass` (HTTP Basic) |
 | `--bind HOST:PORT` | пишет `NAIVEPANEL_BIND` в `/opt/etc/naive/panel/panel.conf` |
 | `--hosts LIST` | пишет `NAIVEPANEL_HOSTS` в `panel.conf` |
-| `--ref TAG` | устанавливает конкретный тег (по умолчанию `v0.45.0`) |
+| `--ref TAG` | устанавливает конкретный тег (по умолчанию `v0.45.1`) |
 | `--ext LIST` | поставить/обновить расширения (id через запятую; в релизе — `clients` и `ssh`); у каждого свой подписанный набор `ext/<id>/SHA256SUMS`. То же делает панель из раздела «Расширения» |
 | `--remove-ext LIST` | удалить расширения (id через запятую) |
 | `--ext-only` | с `--ext`/`--remove-ext`: только расширения — ядро не скачивается и не переписывается. Панель уже должна стоять из того же `--ref` (иначе отказ до любых действий); проверка подписи набора, гейт зависимостей и рестарт панели остаются. Несовместим с `--with-auth`, `--bind`, `--hosts`, `--naive-*`, `--skip-naive`, `--no-naive-init`, `--uninstall`, `--purge`. Так работает панель, ставя расширения из своего раздела |
@@ -410,7 +410,7 @@ curl -fsSL https://raw.githubusercontent.com/keenetic-tools/naivepanel/v0.45.0/i
 Пример с LAN-доступом:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/keenetic-tools/naivepanel/v0.45.0/install.sh \
+curl -fsSL https://raw.githubusercontent.com/keenetic-tools/naivepanel/v0.45.1/install.sh \
   | sh -s -- --with-auth --bind 192.168.1.1:8089 --hosts '192.168.1.1:8089,router.local:8089'
 ```
 
@@ -1080,7 +1080,7 @@ allowlist (`NAIVEPANEL_HOSTS`) и fail-closed для LAN-bind без парол�
 **Из консоли.**
 
 ```bash
-URL=https://raw.githubusercontent.com/keenetic-tools/naivepanel/v0.45.0/install.sh
+URL=https://raw.githubusercontent.com/keenetic-tools/naivepanel/v0.45.1/install.sh
 # поставить или обновить расширения (вместе с ядром)
 curl -fsSL "$URL" | sh -s -- --ext clients,ssh
 # только расширения, без загрузки ядра — панель уже стоит с этого же тега
