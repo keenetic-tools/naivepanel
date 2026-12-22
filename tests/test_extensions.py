@@ -1225,6 +1225,28 @@ def test_ext_install_and_remove_spawn_the_installer_of_the_current_release(
     assert (_last_audit(app)["event"], _last_audit(app)["id"]) == ("extension.remove", "ssh")
 
 
+def test_ext_installer_spawn_strips_panel_conf_keys(app, env, monkeypatch):
+    """Установщик расширений перезапускает панель: файловые ключи panel.conf не
+    едут к нему через окружение (cfg.child_env) — иначе новая панель сочла бы
+    их env-перекрытиями и «Системные настройки» блокировались бы."""
+    conf = env / "panel.conf"
+    monkeypatch.setenv("NAIVEPANEL_CONF", str(conf))
+    monkeypatch.delenv("NAIVEPANEL_E2E_URL", raising=False)
+    monkeypatch.setenv("NAIVEPANEL_FAILOVER", "0")  # настоящее env-перекрытие остаётся
+    conf.write_text('NAIVEPANEL_E2E_URL="https://ident.me/"\n')
+    m = importlib.reload(app)
+    _catalog(m, _CATALOG)
+    captured, _, _ = _capture_ext_installer(m, monkeypatch)
+    r = m.app.test_client().post("/api/extensions/demo/install", headers=CSRF)
+    assert r.status_code == 202, r.get_json()
+    ((_, kw),) = captured
+    child = kw["env"]
+    assert "NAIVEPANEL_E2E_URL" not in child
+    assert child["NAIVEPANEL_FAILOVER"] == "0"
+    assert (child["NP_EXT_FLAG"], child["NP_EXT_ID"], child["NP_TAG"]) == (
+        "--ext", "demo", TAG)
+
+
 def test_ext_operations_are_gated(app, client, monkeypatch):
     _catalog(app, _CATALOG)
     captured, _, _ = _capture_ext_installer(app, monkeypatch)

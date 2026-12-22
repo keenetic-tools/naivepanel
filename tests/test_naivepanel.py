@@ -11928,6 +11928,164 @@ def test_system_settings_put_rejects_env_override(conf_env, monkeypatch):
     assert conf_env.read_text() == before
 
 
+def _record_spawn_env(m, monkeypatch):
+    """Перехватить Popen: окружение каждого спавна уходит в возвращённый список."""
+    envs = []
+
+    class FakeProc:
+        pid = 424242
+
+        def wait(self):
+            return 0
+
+    def rec(cmd, **kwargs):
+        envs.append(kwargs.get("env") or {})
+        return FakeProc()
+
+    monkeypatch.setattr(m.subprocess, "Popen", rec)
+    return envs
+
+
+def test_conf_env_equal_to_the_file_is_not_an_override(conf_env, monkeypatch):
+    """Ключ в env тем же значением, что в panel.conf, — не перекрытие.
+
+    Так выглядит панель, поднятая перезапуском из панели прежних версий: та
+    применяла panel.conf через os.environ и передала его преемнику. Значение
+    то же, поэтому ключ считается файловым: поле редактируемо, а правка
+    panel.conf применяется после следующего перезапуска из UI.
+    """
+    m = _sys_reload(conf_env, monkeypatch,
+                    'NAIVEPANEL_E2E_URL="https://ident.me/"\n'
+                    'NAIVEPANEL_FAILOVER="1"\n',
+                    env={"NAIVEPANEL_E2E_URL": "https://ident.me/",
+                         "NAIVEPANEL_FAILOVER": "0"})
+    assert "NAIVEPANEL_E2E_URL" in m.cfg._CONF_FILE_KEYS
+    assert "NAIVEPANEL_FAILOVER" not in m.cfg._CONF_FILE_KEYS  # иное значение — настоящее перекрытие
+    c = m.app.test_client()
+    items = {i["key"]: i for i in c.get("/api/system-settings").get_json()["items"]}
+    assert items["NAIVEPANEL_E2E_URL"]["source"] == "panel.conf"
+    assert items["NAIVEPANEL_E2E_URL"]["editable"] is True
+    assert items["NAIVEPANEL_FAILOVER"]["source"] == "env"
+    assert items["NAIVEPANEL_FAILOVER"]["editable"] is False
+    r = c.put("/api/system-settings", headers=CSRF,
+              json={"values": {"NAIVEPANEL_E2E_URL": "https://checkip.amazonaws.com/"}})
+    assert r.status_code == 200, r.get_json()
+    assert 'NAIVEPANEL_E2E_URL="https://checkip.amazonaws.com/"' in conf_env.read_text()
+    # окружение текущего процесса не трогаем: до рестарта работает прежнее значение
+    assert os.environ["NAIVEPANEL_E2E_URL"] == "https://ident.me/"
+
+
+def test_panel_restart_does_not_hand_panel_conf_to_the_successor(conf_env, monkeypatch):
+    """Перезапуск из UI не должен превращать panel.conf в «окружение».
+
+    Панель применяет panel.conf через os.environ, а init-скрипт, запущенный из
+    панели, наследует её окружение: новая панель принимала ключи файла за
+    env-перекрытия — «Системные настройки» блокировались («задано окружением»)
+    после второго перезапуска из UI, а правка panel.conf не применялась.
+    """
+    m = _sys_reload(conf_env, monkeypatch,
+                    'NAIVEPANEL_BIND="127.0.0.1:8089"\n'
+                    'NAIVEPANEL_E2E_URL="https://ident.me/"\n'
+                    'NAIVEPANEL_FAILOVER="1"\n',
+                    env={"NAIVEPANEL_FAILOVER": "0"})
+    assert "NAIVEPANEL_E2E_URL" in os.environ  # панель применяет файл через env
+    envs = _record_spawn_env(m, monkeypatch)
+    m.PANEL_INIT.parent.mkdir(parents=True, exist_ok=True)
+    m.PANEL_INIT.write_text("#!/bin/sh\n")
+    assert m.app.test_client().post("/api/panel/restart", headers=CSRF).status_code == 202
+    (child,) = envs
+    assert child["NP_INIT"] == str(m.PANEL_INIT)
+    # файловые ключи преемник перечитает из panel.conf; настоящее env-перекрытие остаётся
+    assert "NAIVEPANEL_E2E_URL" not in child and "NAIVEPANEL_BIND" not in child
+    assert child["NAIVEPANEL_FAILOVER"] == "0"
+    # второй запуск панели — уже с окружением ребёнка
+    os.environ.clear()
+    os.environ.update(child)
+    m2 = _reload()
+    items = {i["key"]: i for i in
+             m2.app.test_client().get("/api/system-settings").get_json()["items"]}
+    assert items["NAIVEPANEL_E2E_URL"]["source"] == "panel.conf"
+    assert items["NAIVEPANEL_E2E_URL"]["editable"] is True
+    assert items["NAIVEPANEL_FAILOVER"]["source"] == "env"
+    assert m2.cfg.PANEL_BIND == "127.0.0.1:8089"  # сам файл по-прежнему применён
+    # Lex: сохранить из UI → перезапустить из UI. Раньше побеждало застрявшее
+    # в env старое значение, а поле после этого блокировалось навсегда.
+    r = m2.app.test_client().put("/api/system-settings", headers=CSRF,
+                                 json={"values": {"NAIVEPANEL_E2E_URL": "https://checkip.amazonaws.com/"}})
+    assert r.status_code == 200, r.get_json()
+    assert m2.app.test_client().post("/api/panel/restart", headers=CSRF).status_code == 202
+    os.environ.clear()
+    os.environ.update(envs[-1])
+    m3 = _reload()
+    assert m3.cfg.E2E_URL == "https://checkip.amazonaws.com/"
+    it = {i["key"]: i for i in
+          m3.app.test_client().get("/api/system-settings").get_json()["items"]}
+    assert (it["NAIVEPANEL_E2E_URL"]["source"], it["NAIVEPANEL_E2E_URL"]["value"]) == (
+        "panel.conf", "https://checkip.amazonaws.com/")
+    assert it["NAIVEPANEL_E2E_URL"]["editable"] is True
+
+
+def test_notify_telegram_does_not_warn_for_inherited_file_token(conf_env, monkeypatch):
+    """Токен в env тем же значением, что в panel.conf, — файловый (наследие
+    перезапуска из панели прежних версий): удаление не пугает «окружением»,
+    а преемник после рестарта из UI токен из окружения уже не получает."""
+    token = "123456:abcdefghijklmnopqrstuvwxyz"
+    monkeypatch.setenv("NAIVEPANEL_CONF", str(conf_env))
+    monkeypatch.setenv("NAIVEPANEL_TG_TOKEN", token)
+    monkeypatch.setenv("NAIVEPANEL_TG_CHAT", "42")
+    conf_env.write_text(f'NAIVEPANEL_TG_TOKEN="{token}"\nNAIVEPANEL_TG_CHAT="42"\n')
+    m = _reload()
+    envs = _record_spawn_env(m, monkeypatch)
+    m.PANEL_INIT.parent.mkdir(parents=True, exist_ok=True)
+    m.PANEL_INIT.write_text("#!/bin/sh\n")
+    c = m.app.test_client()
+    r = c.delete("/api/notify/telegram", headers=CSRF)
+    assert r.status_code == 200 and r.get_json()["warning"] is None
+    assert "NAIVEPANEL_TG_TOKEN" not in conf_env.read_text()
+    assert c.post("/api/panel/restart", headers=CSRF).status_code == 202
+    (child,) = envs
+    assert "NAIVEPANEL_TG_TOKEN" not in child and "NAIVEPANEL_TG_CHAT" not in child
+
+
+@pytest.mark.parametrize("route", ["apply", "repair", "rollback"])
+def test_installer_and_rollback_spawns_strip_panel_conf_keys(route, env, monkeypatch):
+    """Self-update, ремонт и откат перезапускают панель через init-скрипт:
+    их окружение — то же, что у /api/panel/restart, без файловых ключей."""
+    conf = env / "panel.conf"
+    monkeypatch.setenv("NAIVEPANEL_CONF", str(conf))
+    monkeypatch.setenv("NAIVEPANEL_INIT", str(env / "pinit.sh"))
+    monkeypatch.setenv("NAIVEPROXY_INIT", str(env / "ninit.sh"))
+    monkeypatch.setenv("NAIVEPANEL_FAILOVER", "0")
+    for k in ("NAIVEPANEL_E2E_URL", "NAIVEPANEL_BIND"):
+        monkeypatch.delenv(k, raising=False)
+    conf.write_text('NAIVEPANEL_BIND="127.0.0.1:8089"\n'
+                    'NAIVEPANEL_E2E_URL="https://ident.me/"\n')
+    m = _reload()
+    envs = _record_spawn_env(m, monkeypatch)
+    stub, _ = _stub_init(env, f"strip-init-{route}.txt")
+    monkeypatch.setattr(m.cfg, "PANEL_INIT", stub)
+    c = m.app.test_client()
+    if route == "rollback":
+        _rb_make_panel(m)
+        _rb_make_backup(m, "v0.9.0")
+        r = c.post("/api/rollback", json={"panel": "v0.9.0"}, headers=CSRF)
+    else:
+        _apply_stub(env, monkeypatch, m)
+        if route == "repair":  # ремонт — только released-сборка (установщик того же тега)
+            monkeypatch.setattr(m.cfg, "APP_VERSION", "9.9.9")
+        r = c.post(f"/api/update/{route}", headers=CSRF)
+    assert r.status_code == 202, r.get_json()
+    (child,) = envs
+    assert "NAIVEPANEL_E2E_URL" not in child and "NAIVEPANEL_BIND" not in child
+    assert child["NAIVEPANEL_FAILOVER"] == "0"
+    # остальное окружение ребёнка — как прежде: аргументы установщика через NP_*
+    if route == "rollback":
+        assert child["NP_INIT"] == str(stub)  # роут берёт cfg.PANEL_INIT
+    else:
+        assert child["NP_LOG"] == str(m.UPDATE_LOG) and child["NP_STAGE"] and child["NP_TAG"]
+    assert os.environ["NAIVEPANEL_E2E_URL"] == "https://ident.me/"  # своё окружение не трогаем
+
+
 def test_system_settings_put_cross_field_rules(conf_env, monkeypatch):
     m = _sys_reload(conf_env, monkeypatch)
     c = m.app.test_client()

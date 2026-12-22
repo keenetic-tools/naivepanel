@@ -53,8 +53,10 @@ CONF_KEYS = frozenset({
 })
 
 _CONF_SKIPPED: list[str] = []
-# Ключи, которые реально пришли из panel.conf (а не были уже в env):
-# по ним UI понимает, что env перекроет сохранённое значение после рестарта.
+# Ключи, которые panel.conf задаёт окружению процесса: пришли из файла или
+# уже лежали в env тем же значением. По ним UI отличает настоящее env-перекрытие
+# (env победит сохранённое после рестарта) от файлового ключа, и их же панель
+# не передаёт преемнику (child_env).
 _CONF_FILE_KEYS: set[str] = set()
 # NAIVEPANEL_*-ключи panel.conf, неизвестные ядру: их читают расширения
 # через ExtContext.conf() (panel/extensions.py). В окружение не попадают.
@@ -90,6 +92,14 @@ def _apply_conf_file() -> None:
                 _CONF_RAW[key] = value
         elif key not in os.environ:
             os.environ[key] = value
+            _CONF_FILE_KEYS.add(key)
+        elif os.environ[key] == value:
+            # env совпал с файлом — перекрытия нет: эффективное значение то же.
+            # Так выглядит панель, поднятая перезапуском из панели прежних
+            # версий: та применяла файл через os.environ и передала его
+            # преемнику, и ключ файла выдавался за окружение — «Системные
+            # настройки» были заблокированы («задано окружением») до
+            # перезагрузки роутера.
             _CONF_FILE_KEYS.add(key)
 
 
@@ -413,6 +423,24 @@ def _conf_upsert(updates: dict[str, str | None]) -> None:
                 pass
 
 
+def child_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+    """Окружение для ребёнка, который перезапускает панель: без файловых ключей.
+
+    Таких детей два вида — `S99naivepanel restart` (/api/panel/restart и откат)
+    и `install.sh` (self-update, ремонт, расширения); init-скрипт наследует
+    окружение родителя. Панель применяет panel.conf через os.environ, и без
+    фильтра преемник принимал ключи файла за настоящие env-перекрытия: после
+    перезапуска из UI «Системные настройки» блокировались («задано окружением»),
+    сохранённое значение не применялось (побеждало застрявшее в env старое), а
+    удалённый токен Telegram включался снова. Файловые ключи преемник
+    перечитывает из panel.conf; настоящее окружение (пути, dev-флаги) остаётся.
+    """
+    env = {k: v for k, v in os.environ.items() if k not in _CONF_FILE_KEYS}
+    if extra:
+        env.update(extra)
+    return env
+
+
 # --- Системные настройки в UI: безопасные ручки panel.conf ------------------
 # Реестр — единственный источник схемы для GET/PUT /api/system-settings.
 # Опасные ключи (bind/hosts/pass, пути, init-скрипты, потоки/selfheal,
@@ -662,7 +690,7 @@ def _system_settings_save(values: dict[str, Any]) -> dict[str, Any]:
 
 __all__ = [
     "PANEL_CONF", "CONF_KEYS", "_CONF_SKIPPED", "_CONF_FILE_KEYS", "_CONF_RAW",
-    "_parse_conf", "_apply_conf_file", "_conf_upsert",
+    "_parse_conf", "_apply_conf_file", "_conf_upsert", "child_env",
     "SYSTEM_SETTINGS", "_system_settings_payload",
     "_system_setting_from_raw", "_validate_system_setting",
     "_system_settings_save",

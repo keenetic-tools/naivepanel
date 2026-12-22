@@ -1106,6 +1106,74 @@ grep -q '"state": *"ok"' /tmp/rt-recheck.json \
   && echo "runtime recheck after manual fix: OK" \
   || { echo "FAIL: runtime still not ok after manual fix"; cat /tmp/rt-recheck.json; exit 1; }
 
+echo "==> settings: panel.conf survives panel-initiated restarts"
+# Панель применяет panel.conf через os.environ, а перезапускает себя через
+# init-скрипт — тот наследует окружение. Без фильтра ключи файла возвращались
+# к преемнику как «окружение»: поле блокировалось («задано окружением»), а
+# сохранённое значение не применялось (побеждало застрявшее в env старое).
+code=\$(curl -s -o /tmp/settings-save.json -w '%{http_code}' \$H \
+  -H 'Content-Type: application/json' -X PUT \
+  -d '{"values":{"NAIVEPANEL_LOG_MAX":2097152}}' "\$PANEL_URL/api/system-settings")
+echo "save=\$code (expect 200)"
+[ "\$code" = "200" ] || { cat /tmp/settings-save.json; exit 1; }
+grep -q '^NAIVEPANEL_LOG_MAX="2097152"' /opt/etc/naive/panel/panel.conf \
+  || { echo "FAIL: setting not written to panel.conf"; exit 1; }
+settings_view() {  # источник, значение, editable NAIVEPANEL_LOG_MAX; pending; env-ключи
+  curl -s --max-time 5 "\$PANEL_URL/api/system-settings" | python3 -c 'import json, sys
+d = json.load(sys.stdin)
+envs = sorted(i["key"] for i in d["items"] if i["source"] == "env")
+it = next(i for i in d["items"] if i["key"] == "NAIVEPANEL_LOG_MAX")
+print(it["source"], it["value"], it["editable"], d["restart_pending"], ",".join(envs) or "-")'
+}
+wait_panel_restart() {  # \$1=panel.started до рестарта; 0 — поднялся новый процесс
+  for i in \$(seq 1 60); do
+    after=\$(jfield "\$PANEL_URL/api/status" 'lambda d: d["panel"]["started"]')
+    [ -n "\$after" ] && [ "\$after" != "\$1" ] && return 0
+    sleep 1
+  done
+  return 1
+}
+ui_panel_restart() {  # POST /api/panel/restart и дождаться нового процесса панели
+  before=\$(jfield "\$PANEL_URL/api/status" 'lambda d: d["panel"]["started"]')
+  code=\$(curl -s -o /dev/null -w '%{http_code}' --max-time 60 \$H -X POST \
+    "\$PANEL_URL/api/panel/restart")
+  [ "\$code" = "202" ] || { echo "FAIL: POST /api/panel/restart answered \$code"; return 1; }
+  wait_panel_restart "\$before" || { echo "FAIL: panel did not restart from the UI route"; return 1; }
+}
+panel_env_has() {  # \$1=KEY — есть ли KEY в окружении текущего процесса панели
+  tr '\0' '\n' <"/proc/\$(cat /opt/var/run/naivepanel.pid)/environ" | grep -q "^\$1="
+}
+# (1) наследие прежних версий: панель поднята из окружения, где ключ файла уже
+#     лежит тем же значением (так выглядил каждый преемник старой панели).
+#     Это не перекрытие: источник — panel.conf, поле редактируемо.
+before=\$(jfield "\$PANEL_URL/api/status" 'lambda d: d["panel"]["started"]')
+NAIVEPANEL_LOG_MAX=2097152 /opt/etc/init.d/S99naivepanel restart >/tmp/settings-restart.log 2>&1
+wait_panel_restart "\$before" || { echo "FAIL: panel did not restart"; cat /tmp/settings-restart.log; exit 1; }
+panel_env_has NAIVEPANEL_LOG_MAX \
+  || { echo "FAIL: test setup: inherited key is not in the panel environment"; exit 1; }
+view=\$(settings_view)
+echo "inherited env key: \$view (expect panel.conf 2097152 True False -)"
+[ "\$view" = "panel.conf 2097152 True False -" ] \
+  || { echo "FAIL: file key reported as environment: \$view"; exit 1; }
+# (2) рестарт из UI: преемник не получает ключ файла через окружение
+ui_panel_restart || exit 1
+if panel_env_has NAIVEPANEL_LOG_MAX; then
+  echo "FAIL: panel handed a panel.conf key to its successor"; exit 1
+fi
+echo "panel-initiated restart: file key not forwarded: OK"
+# (3) второе поколение рестартов из UI (здесь поле и блокировалось): сохранённое
+#     значение применяется, pending снимается, источников «env» нет
+code=\$(curl -s -o /dev/null -w '%{http_code}' \$H -H 'Content-Type: application/json' \
+  -X PUT -d '{"values":{"NAIVEPANEL_LOG_MAX":5242880}}' "\$PANEL_URL/api/system-settings")
+[ "\$code" = "200" ] || { echo "FAIL: second save answered \$code"; exit 1; }
+view=\$(settings_view)
+[ "\$view" = "panel.conf 5242880 True True -" ] || { echo "FAIL: pending after save: \$view"; exit 1; }
+ui_panel_restart || exit 1
+view=\$(settings_view)
+echo "after second UI restart: \$view (expect panel.conf 5242880 True False -)"
+[ "\$view" = "panel.conf 5242880 True False -" ] || { echo "FAIL: settings after second restart: \$view"; exit 1; }
+echo "settings across panel-initiated restarts: OK"
+
 echo "==> non-child zombie detection via procfs"
 cat > /tmp/zombie-parent.py <<'PY'
 import os

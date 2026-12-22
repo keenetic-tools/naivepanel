@@ -86,7 +86,9 @@ for f in panel/static/*.js; do node --check "$f"; done
   ставится после успешного E2E (включая сценарий расширений: `--ext clients`,
   установку и удаление `ssh` через `/api/extensions/<id>/install|remove`,
   `--remove-ext`, выживание при апгрейде, обновление при self-update; режим
-  `--ext-only` и пакетные операции — по журналу запросов фейкового raw-сервера).
+  `--ext-only` и пакетные операции — по журналу запросов фейкового raw-сервера;
+  настройки: перезапуск из UI не превращает `panel.conf` в окружение — по
+  `/proc/<pid>/environ` и источникам `/api/system-settings`).
 - Версия — единственный источник `APP_VERSION` в `panel/config.py`. Релиз
   синхронизирует `APP_VERSION`, `install.sh` (`REF` и URL), `README.md`,
   `docker-e2e.sh` (`REF`/`NEXT_REF`), `-dev`-пин в тестах, `SHA256SUMS` и
@@ -102,6 +104,14 @@ for f in panel/static/*.js; do node --check "$f"; done
 
 - Приоритет настроек: `env > panel.conf > default`. Init-скрипты
   перезаписываются установщиком.
+- Панель применяет `panel.conf` через `os.environ` (файловые ключи —
+  `cfg._CONF_FILE_KEYS`; ключ в env тем же значением, что в файле, — тоже
+  файловый). Любой спавн, который может перезапустить панель (`S99naivepanel
+  restart`, `install.sh`: рестарт из UI, откат, self-update, ремонт,
+  расширения), строит окружение через `cfg.child_env()`, а не `{**os.environ}`:
+  init-скрипт наследует окружение, и преемник иначе считает ключи файла
+  env-перекрытиями — «задано окружением» в «Системных настройках», сохранённое
+  значение не применяется. Короткоживущие дети (пробник рантайма) — как прежде.
 - LAN-bind без пароля запрещён; LAN-bind без Waitress требует
   `NAIVEPANEL_DEV_SERVER=1`. Host allowlist включён всегда — reverse proxy
   требует `NAIVEPANEL_HOSTS`.

@@ -871,8 +871,9 @@ def api_panel_restart():
     # Новая сессия → ребёнок переживёт смерть Flask-процесса. Путь — через
     # окружение, не позиционные аргументы -c: busybox на Keenetic их не
     # передаёт (тот же баг, что молча убивал self-update в v0.9.0–v0.9.1).
-    # Команда фиксированная.
-    env = {**os.environ, "NP_INIT": str(cfg.PANEL_INIT)}
+    # Команда фиксированная. Файловые ключи panel.conf ребёнку не передаются
+    # (cfg.child_env): иначе новая панель сочла бы их окружением.
+    env = cfg.child_env({"NP_INIT": str(cfg.PANEL_INIT)})
     subprocess.Popen(  # nosec B603
         ["/bin/sh", "-c", 'sleep 1; exec /bin/sh "$NP_INIT" restart'],
         env=env,
@@ -1042,9 +1043,11 @@ def _spawn_panel_installer(tag: str, repair: bool = False) -> dict[str, Any]:
         # Python); не поднимет — он умирает до подмены файлов.
         # NP_EXT — установленные расширения через запятую: они выходят тем же
         # тегом, что и панель, и обновляются вместе с ней (install.sh --ext).
-        env = {**os.environ,
-               "NP_STAGE": str(stage), "NP_TAG": tag, "NP_LOG": str(cfg.UPDATE_LOG),
-               "NP_EXT": ",".join(ext.installed_ids())}
+        # Установщик перезапускает панель: файловые ключи panel.conf ему не
+        # передаются (cfg.child_env) — преемник перечитает их из файла.
+        env = cfg.child_env({
+            "NP_STAGE": str(stage), "NP_TAG": tag, "NP_LOG": str(cfg.UPDATE_LOG),
+            "NP_EXT": ",".join(ext.installed_ids())})
         try:
             proc = subprocess.Popen(  # nosec B603
                 ["/bin/sh", "-c",
@@ -1131,9 +1134,12 @@ def _spawn_ext_installer(op: str, ids: list[str]) -> dict[str, Any]:
                 encoding="utf-8")
         except OSError as exc:
             abort(500, description=f"cannot prepare installer: {exc}")
-        env = {**os.environ, "NP_STAGE": str(stage), "NP_TAG": tag,
-               "NP_LOG": str(cfg.UPDATE_LOG), "NP_EXT_ID": ext_id,
-               "NP_EXT_FLAG": "--ext" if op == "install" else "--remove-ext"}
+        # Установщик перезапускает панель — файловые ключи panel.conf не едут
+        # к нему через окружение (cfg.child_env)
+        env = cfg.child_env({
+            "NP_STAGE": str(stage), "NP_TAG": tag,
+            "NP_LOG": str(cfg.UPDATE_LOG), "NP_EXT_ID": ext_id,
+            "NP_EXT_FLAG": "--ext" if op == "install" else "--remove-ext"})
         record = {"op": op, "id": ext_id, "ids": ids, "target": tag}
         try:
             proc = subprocess.Popen(  # nosec B603
@@ -1549,8 +1555,9 @@ def api_rollback_post():
         except OSError as exc:
             abort(500, description=f"cannot restore files: {exc}")
         # перезапуск — тот же отсоединённый spawn, что /api/panel/restart:
-        # путь через env (NP_INIT), не позиционные аргументы busybox
-        env = {**os.environ, "NP_INIT": str(cfg.PANEL_INIT)}
+        # путь через env (NP_INIT), не позиционные аргументы busybox; файловые
+        # ключи panel.conf — не через окружение (cfg.child_env)
+        env = cfg.child_env({"NP_INIT": str(cfg.PANEL_INIT)})
         try:
             proc = subprocess.Popen(  # nosec B603
                 ["/bin/sh", "-c", 'sleep 1; exec /bin/sh "$NP_INIT" restart'],
