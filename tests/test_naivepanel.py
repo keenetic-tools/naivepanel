@@ -1206,6 +1206,7 @@ _LAN_SENSITIVE = [
     ("post", "/api/extensions/ssh/remove"),
     ("post", "/api/extensions/install"),         # пакет — тем же установщиком
     ("post", "/api/extensions/remove"),
+    ("post", "/api/extensions/apply"),           # переключатели → один установщик
     ("post", "/api/naive/update"),
 ]
 
@@ -5789,8 +5790,9 @@ def test_ui_system_sections_split_by_component_and_rollback_shared(app, tmp_path
     # блок «Расширения» — в собственном разделе, не в «Системе»
     ext = html.split('id="sec-extensions"', 1)[1].split('</section>', 1)[0]
     assert '<div id="extBlock" hidden>' in ext
-    for empty in ('<div class="ext-list" id="extInfo"></div>',
-                  '<div class="ext-list" id="extAvail"></div>',
+    for empty in ('<div class="ext-list" id="extList"></div>',
+                  'id="btnExtApply" data-action="extApply" disabled',
+                  'id="extApplyBar" hidden',
                   'id="extOp" role="status" hidden',
                   'id="extOpLog" hidden', 'id="extCatalogError" role="status" hidden'):
         assert empty in ext, empty
@@ -10379,7 +10381,8 @@ def test_ui_serious_buttons_outlined_danger(app):
     необратимое весит ровно в тот момент, когда его подтверждают. Триггеры
     за подтверждением — контурный ghost danger («Стоп», «Удалить» пресета,
     «Отключить» TG, оба «Откатить», «Оставить только последнюю», «Сменить»
-    пароль, «Удалить» расширения и открывашки отката/смены пароля). Акцент без
+    пароль, подтверждение выключения расширения и открывашки отката/смены
+    пароля). Акцент без
     класса — системные рестарт-потоки (Перезапуск; «Перезапустить SSH» — та же
     кнопка в расширении ssh, test_ext_ssh.py)."""
     html = _ui_html()
@@ -10406,17 +10409,17 @@ def test_ui_serious_buttons_outlined_danger(app):
     assert 'class="ghost"' in button_tag('id="btnRestart"')
     # акцент (как «Сохранить»): системные рестарт-потоки, без класса вовсе
     assert "class=" not in button_tag('data-action="panelRestart"')
-    # «Удалить» расширения — тот же контурный ghost danger; «Установить» — без
-    # подсветки; сплошной danger — только кнопка подтверждения в диалоге (app.js)
+    # «Применить» расширений — акцентная кнопка без класса danger; сплошной
+    # danger — только кнопка подтверждения в диалоге, когда в наборе есть
+    # выключение (файлы расширения снимаются)
     core = UI_JS.read_text(encoding="utf-8")
     manager = core[core.index("// --- Расширения: что стоит и что можно поставить"):]
     manager = manager[:manager.index("function ruError(msg, status) {")]
-    ext_btn = _ui_fn(manager, "extButton")
-    assert "class=\"ghost' + (danger ? ' danger' : '') + ' ext-btn\"" in ext_btn
-    assert "extButton('extRemove', e.id, 'Удалить'," in manager and "disabled, true)" in manager
-    assert "extButton('extInstall', e.id, 'Установить'," in manager and "disabled)" in manager
-    ext_remove = _ui_fn(manager, "extRemove")
-    assert "danger: true" in ext_remove and "{ok: 'Удалить'" in ext_remove
+    assert 'id="btnExtApply" data-action="extApply" disabled>Применить</button>' in html
+    assert 'class="ghost danger"' not in button_tag('id="btnExtApply"')
+    ext_apply = _ui_fn(manager, "extApply")
+    assert "askConfirm(extConfirmText(ch)," in ext_apply
+    assert "{ok: 'Применить', danger: ch.remove.length > 0}" in ext_apply
     # контурный ghost danger: серьёзное, но обратимое, внутри диалогов,
     # у открывашки отката и у открывашки смены пароля (в тон своему «Сменить»)
     for key in ('id="btnRbDo"', 'id="btnRbBin"', 'data-action="rbKeep"',

@@ -1101,21 +1101,26 @@ def _download_installer(tag: str) -> str:
         abort(502, description=f"cannot download install.sh@{tag}: {exc}")
 
 
-def _spawn_ext_installer(op: str, ids: list[str]) -> dict[str, Any]:
+def _spawn_ext_installer(op: str, install_ids: list[str],
+                         remove_ids: list[str]) -> dict[str, Any]:
     """Отсоединённо запустить установщик текущего релиза ради расширений.
 
-    Установка — `install.sh --yes --from-update --ext-only --ref <свой тег>
-    --ext <id,id,…>`, удаление — `--remove-ext <id,…>`: весь список — один
-    запуск, одна перезагрузка панели. Режим --ext-only не скачивает и не
+    `install_ids` — что поставить/обновить (`--ext`), `remove_ids` — что снять
+    (`--remove-ext`). Для `op="apply"` оба списка уходят в один запуск
+    `install.sh --yes --from-update --ext-only --ref <свой тег>` — один
+    установщик и одна перезагрузка панели. Режим --ext-only не скачивает и не
     переписывает ядро — только подписанные наборы расширений (тот же ключ, что
     у ядра), гейт зависимостей свежим интерпретатором и `S99naivepanel restart`.
     Процесс панели умирает посреди операции, поэтому ребёнок живёт в новой
     сессии (как /api/update/apply), а результат закрывает уже перезапущенная
-    панель (extensions.op_state). Флаг и id идут через окружение: busybox
+    панель (extensions.op_state). Значения идут через окружение: busybox
     Keenetic не передаёт позиционные аргументы после `sh -c`.
     """
     tag = f"v{cfg.APP_VERSION}"
-    ext_id = ",".join(ids)             # в записи операции, журнале и NP_EXT_ID
+    all_ids = install_ids + remove_ids
+    ext_id = ",".join(all_ids)         # в записи операции, журнале и аудите
+    enable_id = ",".join(install_ids)
+    disable_id = ",".join(remove_ids)
     installer = _download_installer(tag)
     with upd._UPDATE_LAUNCH_LOCK:
         update = upd._update_state()
@@ -1129,25 +1134,35 @@ def _spawn_ext_installer(op: str, ids: list[str]) -> dict[str, Any]:
             stage.write_text(installer, encoding="utf-8")
             os.chmod(stage, 0o700)
             cfg.UPDATE_LOG.parent.mkdir(parents=True, exist_ok=True)
+            head = (f"== ext apply enable [{enable_id}] remove [{disable_id}] @ {tag}"
+                    if op == "apply" else f"== ext {op} {ext_id} @ {tag}")
             cfg.UPDATE_LOG.write_text(
-                f"== ext {op} {ext_id} @ {tag}, spawn {time.strftime('%Y-%m-%d %H:%M:%S')}\n",
+                f"{head}, spawn {time.strftime('%Y-%m-%d %H:%M:%S')}\n",
                 encoding="utf-8")
         except OSError as exc:
             abort(500, description=f"cannot prepare installer: {exc}")
         # Установщик перезапускает панель — файловые ключи panel.conf не едут
         # к нему через окружение (cfg.child_env)
         env = cfg.child_env({
-            "NP_STAGE": str(stage), "NP_TAG": tag,
-            "NP_LOG": str(cfg.UPDATE_LOG), "NP_EXT_ID": ext_id,
-            "NP_EXT_FLAG": "--ext" if op == "install" else "--remove-ext"})
-        record = {"op": op, "id": ext_id, "ids": ids, "target": tag}
+            "NP_STAGE": str(stage), "NP_TAG": tag, "NP_LOG": str(cfg.UPDATE_LOG),
+            "NP_EXT_ID": enable_id, "NP_REMOVE_EXT_ID": disable_id})
+        record = ({"op": "apply", "install": install_ids, "remove": remove_ids,
+                   "id": ext_id, "ids": all_ids, "target": tag}
+                  if op == "apply" else
+                  {"op": op, "id": ext_id, "ids": all_ids, "target": tag})
         try:
             proc = subprocess.Popen(  # nosec B603
                 ["/bin/sh", "-c",
+                 'if [ -n "$NP_EXT_ID" ] && [ -n "$NP_REMOVE_EXT_ID" ]; then '
                  '/bin/sh "$NP_STAGE" --yes --from-update --ext-only --ref "$NP_TAG" '
-                 '"$NP_EXT_FLAG" "$NP_EXT_ID" '
-                 '>>"$NP_LOG" 2>&1; '
-                 'rc=$?; echo "installer exit code: $rc" >>"$NP_LOG"; exit "$rc"'],
+                 '--ext "$NP_EXT_ID" --remove-ext "$NP_REMOVE_EXT_ID" >>"$NP_LOG" 2>&1; '
+                 'elif [ -n "$NP_EXT_ID" ]; then '
+                 '/bin/sh "$NP_STAGE" --yes --from-update --ext-only --ref "$NP_TAG" '
+                 '--ext "$NP_EXT_ID" >>"$NP_LOG" 2>&1; '
+                 'else '
+                 '/bin/sh "$NP_STAGE" --yes --from-update --ext-only --ref "$NP_TAG" '
+                 '--remove-ext "$NP_REMOVE_EXT_ID" >>"$NP_LOG" 2>&1; '
+                 'fi; rc=$?; echo "installer exit code: $rc" >>"$NP_LOG"; exit "$rc"'],
                 env=env,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 start_new_session=True,
@@ -1179,6 +1194,46 @@ def _ext_ids_from_body() -> list[str]:
     return list(dict.fromkeys(ids))
 
 
+def _ext_apply_ids_from_body() -> tuple[list[str], list[str]]:
+    """Списки apply-запроса: install/remove — массивы [a-z0-9]+ без повторов."""
+    bad = 'expected a JSON body {"install": ["extension", …], "remove": ["extension", …]}'
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        abort(400, description=bad)
+    lists: dict[str, list[str]] = {}
+    for key in ("install", "remove"):
+        ids = body.get(key, [])
+        if (not isinstance(ids, list)
+                or not all(isinstance(i, str) and ext._ID_RE.match(i) for i in ids)):
+            abort(400, description=bad)
+        lists[key] = list(dict.fromkeys(ids))
+    install_ids, remove_ids = lists["install"], lists["remove"]
+    if not install_ids and not remove_ids:
+        abort(400, description=bad)
+    overlap = next((i for i in install_ids if i in set(remove_ids)), None)
+    if overlap is not None:
+        abort(400, description=f"extension '{overlap}' is in both install and remove")
+    return install_ids, remove_ids
+
+
+def _ext_check_changes(install_ids: list[str], remove_ids: list[str], many: bool) -> None:
+    """Гейты установки/удаления — для всего списка до запуска установщика."""
+    installed = set(ext.installed_ids())
+    loaded = {e.id: e for e in ext.loaded()}
+    for ext_id in install_ids:
+        entry = ext.catalog_entry(ext_id)
+        if entry is None:
+            abort(404, description=_ext_refusal(ext_id, many,
+                                                "is not in the catalog of this release"))
+        current = loaded.get(ext_id)
+        if (ext_id in installed and current is not None
+                and current.state == ext.STATE_OK and current.version == entry["version"]):
+            abort(409, description=_ext_refusal(ext_id, many, "is already installed"))
+    for ext_id in remove_ids:
+        if ext_id not in installed:
+            abort(404, description=_ext_refusal(ext_id, many, "is not installed"))
+
+
 def _ext_operation(op: str, ids: list[str]) -> dict[str, Any]:
     """Установить или снять список расширений одним запуском установщика.
 
@@ -1187,28 +1242,39 @@ def _ext_operation(op: str, ids: list[str]) -> dict[str, Any]:
     root — тот же гейт, что у обновления панели. Гейты проверяются для всего
     списка до запуска: отказ называет виновный id, ничего не запускается.
     """
-    installed = set(ext.installed_ids())
-    loaded = {e.id: e for e in ext.loaded()}
-    many = len(ids) > 1
-    for ext_id in ids:
-        if op == "install":
-            entry = ext.catalog_entry(ext_id)
-            if entry is None:
-                abort(404, description=_ext_refusal(ext_id, many,
-                                                    "is not in the catalog of this release"))
-            current = loaded.get(ext_id)
-            if (ext_id in installed and current is not None
-                    and current.state == ext.STATE_OK and current.version == entry["version"]):
-                abort(409, description=_ext_refusal(ext_id, many, "is already installed"))
-        elif ext_id not in installed:
-            abort(404, description=_ext_refusal(ext_id, many, "is not installed"))
+    install_ids = ids if op == "install" else []
+    remove_ids = ids if op == "remove" else []
+    _ext_check_changes(install_ids, remove_ids, many=len(ids) > 1)
     if not cfg._TAG_RE.match(f"v{cfg.APP_VERSION}"):
         abort(409, description="extension install or remove needs a released vX.Y.Z build")
-    d = _spawn_ext_installer(op, ids)
+    d = _spawn_ext_installer(op, install_ids, remove_ids)
     app.logger.warning("extension %s %s@%s triggered by %s", op, d["id"], d["target"],
                        request.remote_addr)
     sec._audit(f"extension.{op}", id=d["id"], ids=ids)
     return d
+
+
+def _ext_apply() -> dict[str, Any]:
+    """Применить смешанный набор: install (установка/обновление/починка) и remove."""
+    install_ids, remove_ids = _ext_apply_ids_from_body()
+    _ext_check_changes(install_ids, remove_ids,
+                       many=len(install_ids) + len(remove_ids) > 1)
+    if not cfg._TAG_RE.match(f"v{cfg.APP_VERSION}"):
+        abort(409, description="extension install or remove needs a released vX.Y.Z build")
+    d = _spawn_ext_installer("apply", install_ids, remove_ids)
+    app.logger.warning("extension apply install [%s] remove [%s] @%s triggered by %s",
+                       ",".join(install_ids), ",".join(remove_ids), d["target"],
+                       request.remote_addr)
+    sec._audit("extension.apply", install=install_ids, remove=remove_ids,
+               id=d["id"], ids=d["ids"])
+    return d
+
+
+@app.route("/api/extensions/apply", methods=["POST"])
+def api_extensions_apply():
+    """Смешанное применение: `{"install": [...], "remove": [...]}` одним установщиком."""
+    sec._require_local_or_auth()
+    return jsonify(_ext_apply()), 202
 
 
 @app.route("/api/extensions/install", methods=["POST"])
@@ -1664,7 +1730,7 @@ __all__ = [
     "api_configs_update",
     "api_e2e",
     "api_e2e_history",
-    "api_extensions", "api_extensions_install", "api_extensions_remove",
+    "api_extensions", "api_extensions_apply", "api_extensions_install", "api_extensions_remove",
     "api_failover_delete",
     "api_failover_get",
     "api_failover_put",

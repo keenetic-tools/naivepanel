@@ -416,6 +416,9 @@ def op_write(st: dict[str, Any]) -> None:
 def _op_went_well(st: dict[str, Any]) -> bool:
     """Файлы сходятся с операцией: для пакета — по каждому id (id — все через запятую)."""
     installed = set(installed_ids())
+    if st.get("op") == "apply":
+        return (all(ext_id in installed for ext_id in (st.get("install") or []))
+                and not any(ext_id in installed for ext_id in (st.get("remove") or [])))
     ids = st.get("ids") or [st.get("id")]
     if st.get("op") == "install":
         return all(ext_id in installed for ext_id in ids)
@@ -491,8 +494,14 @@ def op_view() -> dict[str, Any] | None:
     view = {key: st.get(key) for key in
             ("phase", "op", "id", "ids", "target", "started", "finished", "exit_code", "error",
              "stale")}
+    if st.get("op") == "apply":
+        view["install"] = list(st.get("install") or [])
+        view["remove"] = list(st.get("remove") or [])
     # запись, сделанная до пакетных операций, жила с одним id: список — из него
-    view["ids"] = list(st.get("ids") or ([st["id"]] if st.get("id") else []))
+    raw_ids = st.get("ids")
+    if not raw_ids and st.get("op") == "apply":
+        raw_ids = list(st.get("install") or []) + list(st.get("remove") or [])
+    view["ids"] = list(raw_ids or ([st["id"]] if st.get("id") else []))
     if st.get("phase") == "failed":
         view["log_tail"] = mon._tail_path(cfg.UPDATE_LOG, 12)
     return view
@@ -503,6 +512,13 @@ def overview() -> dict[str, Any]:
     обновить/починить, идущая операция."""
     entries, error = catalog()
     installed = set(installed_ids())
+    by_id = {} if error else {entry["id"]: entry for entry in entries}
+    installed_items: list[dict[str, Any]] = []
+    for item in api_list():
+        entry = by_id.get(item["id"]) or {}
+        installed_items.append({**item,
+                                "summary": entry.get("summary", ""),
+                                "requires": entry.get("requires", "")})
     loaded_by_id = {ext.id: ext for ext in _LOADED}
     updates: list[dict[str, Any]] = []
     if not error:
@@ -520,7 +536,7 @@ def overview() -> dict[str, Any]:
                 "installed_version": ext.version if ext is not None else "",
                 "state": ext.state if ext is not None else STATE_ERROR,
             })
-    return {"installed": api_list(),
+    return {"installed": installed_items,
             "available": [entry for entry in entries if entry["id"] not in installed],
             "updates": updates,
             "catalog_error": error,

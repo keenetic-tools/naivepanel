@@ -510,8 +510,10 @@ python3 - <<'PY'
 import json
 d = json.load(open("/tmp/ext-list.json", encoding="utf-8"))
 by_id = {e["id"]: e for e in d["installed"]}
-assert by_id["ssh"] == {"id": "ssh", "title": "SSH роутера", "version": "1.1.0",
-                        "state": "ok", "error": None}, d
+assert {k: by_id["ssh"][k] for k in ("id", "title", "version", "state", "error")} == {
+    "id": "ssh", "title": "SSH роутера", "version": "1.1.0", "state": "ok", "error": None}, d
+assert by_id["ssh"]["summary"] == "Состояние SSH-сервера роутера и его перезапуск.", d
+assert by_id["ssh"]["requires"] == "", d
 # операцию закрыл уже перезапущенный процесс панели — по файлам на диске
 assert d["operation"]["phase"] == "done", d
 assert (d["operation"]["op"], d["operation"]["id"]) == ("install", "ssh"), d
@@ -590,6 +592,54 @@ fi
 sed -i '/^NAIVEPANEL_SSH_INIT=/d' /opt/etc/naive/panel/panel.conf
 echo "extensions: install and remove from the UI: OK"
 
+echo "==> extensions: mixed apply (enable ssh, disable clients)"
+# Один POST /api/extensions/apply с двумя списками: один установщик и один
+# рестарт панели. Гейты проверяются до запуска: id в обоих списках — 400.
+code=\$(curl -s -o /tmp/ext-ui.json -w '%{http_code}' -H 'Content-Type: application/json' \
+  -d '{"install":["ssh","clients"],"remove":["clients"]}' \$H -X POST http://127.0.0.1:8089/api/extensions/apply)
+[ "\$code" = "400" ] && grep -q "is in both install and remove" /tmp/ext-ui.json \
+  || { echo "FAIL: conflicting apply answered \$code: \$(cat /tmp/ext-ui.json)"; exit 1; }
+code=\$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+  -d '{"install":["ssh"],"remove":["clients"]}' http://127.0.0.1:8089/api/extensions/apply)
+[ "\$code" = "403" ] || { echo "FAIL: apply answered \$code without CSRF (expect 403)"; exit 1; }
+code=\$(curl -s -o /tmp/ext-ui.json -w '%{http_code}' -H 'Content-Type: application/json' \
+  -d '{"install":["ssh"],"remove":["clients"]}' \$H -X POST http://127.0.0.1:8089/api/extensions/apply)
+[ "\$code" = "202" ] || { echo "FAIL: mixed apply answered \$code (expect 202): \$(cat /tmp/ext-ui.json)"; exit 1; }
+python3 - <<'PY'
+import json
+d = json.load(open("/tmp/ext-ui.json", encoding="utf-8"))
+assert d["started"] is True and d["op"] == "apply", d
+assert (d["install"], d["remove"], d["id"], d["ids"]) == (
+    ["ssh"], ["clients"], "ssh,clients", ["ssh", "clients"]), d
+PY
+ext_wait "ssh:ok" "panel did not come back after the mixed apply"
+python3 - <<'PY'
+import json
+d = json.load(open("/tmp/ext-list.json", encoding="utf-8"))
+assert [e["id"] for e in d["installed"]] == ["ssh"], d
+assert [e["id"] for e in d["available"]] == ["clients"], d
+op = d["operation"]
+assert op["phase"] == "done", d
+assert (op["op"], op["install"], op["remove"], op["ids"]) == (
+    "apply", ["ssh"], ["clients"], ["ssh", "clients"]), op
+events = [json.loads(l) for l in open("/opt/etc/naive/panel/audit.jsonl", encoding="utf-8") if l.strip()]
+assert [e for e in events if e["event"] == "extension.apply"
+        and e["install"] == ["ssh"] and e["remove"] == ["clients"]], events[-5:]
+PY
+for f in panel/ext_ssh.py panel/static/ext_ssh.js panel/static/ext_ssh.css; do
+  [ -f "/opt/etc/naive/panel/\$f" ] || { echo "FAIL: \$f not installed by mixed apply"; exit 1; }
+done
+for f in panel/ext_clients.py panel/static/ext_clients.js panel/static/ext_clients.css; do
+  [ ! -e "/opt/etc/naive/panel/\$f" ] || { echo "FAIL: \$f survived mixed apply"; exit 1; }
+done
+grep -q '^==> ext ssh: installed' /opt/var/log/naivepanel-update.log \
+  && grep -q '^==> ext clients: removed' /opt/var/log/naivepanel-update.log \
+  || { echo "FAIL: mixed apply did not install ssh and remove clients"; tail -n 30 /opt/var/log/naivepanel-update.log; exit 1; }
+[ "\$(grep -cF '== ext apply enable [ssh] remove [clients] @ ' /opt/var/log/naivepanel-update.log)" = "1" ] \
+  || { echo "FAIL: mixed apply is not a single installer run"; exit 1; }
+wait_log 'installer exit code: 0' "mixed apply: installer exit code not logged"
+echo "mixed apply (enable ssh, disable clients): one installer run, both changed: OK"
+
 echo "==> extensions: batch operations and --ext-only"
 # Установка из UI больше не переписывает ядро: панель запускает установщик своего
 # тега с --ext-only — скачиваются только подписанные наборы расширений, а гейт
@@ -615,28 +665,29 @@ if curl -fsSL "\$U" | sh -s -- --yes --ext-only --ext ssh --ref "$NEXT_REF" >/tm
   echo "FAIL: --ext-only with a ref of another release accepted"; cat /tmp/ext-only-ref.log; exit 1
 fi
 refuse "the installed panel is v0.45.1, but the extensions would come from $NEXT_REF" /tmp/ext-only-ref.log
-[ -f /opt/etc/naive/panel/panel/ext_clients.py ] && [ ! -e /opt/etc/naive/panel/panel/ext_ssh.py ] \
+[ -f /opt/etc/naive/panel/panel/ext_ssh.py ] && [ ! -e /opt/etc/naive/panel/panel/ext_clients.py ] \
   || { echo "FAIL: a refused --ext-only run touched extension files"; exit 1; }
 echo "ext-only refusals (no list, clashing flag, foreign ref): OK"
 
-# честный прогон из консоли: одно расширение, ядро не запрашивается и не переписывается
+# честный прогон из консоли: одно расширение (clients; ssh уже стоит после
+# mixed apply), ядро не запрашивается и не переписывается
 req0=\$(wc -l </tmp/raw-requests.log 2>/dev/null || echo 0)
 t0=\$(date +%s)
-curl -fsSL "\$U" | sh -s -- --yes --ext-only --ext ssh >/tmp/ext-only.log 2>&1 \
-  || { echo "FAIL: install.sh --ext-only --ext ssh"; cat /tmp/ext-only.log; exit 1; }
+curl -fsSL "\$U" | sh -s -- --yes --ext-only --ext clients >/tmp/ext-only.log 2>&1 \
+  || { echo "FAIL: install.sh --ext-only --ext clients"; cat /tmp/ext-only.log; exit 1; }
 echo "ext-only for one extension (console): \$(( \$(date +%s) - t0 )) s"
-grep -q '^==> ext ssh: signature verified' /tmp/ext-only.log \
-  && grep -q '^==> ext ssh: installed' /tmp/ext-only.log \
+grep -q '^==> ext clients: signature verified' /tmp/ext-only.log \
+  && grep -q '^==> ext clients: installed' /tmp/ext-only.log \
   && grep -q '^==> done. Extensions only' /tmp/ext-only.log \
   || { echo "FAIL: no ext-only lines in the installer log"; cat /tmp/ext-only.log; exit 1; }
 if grep -q 'downloading @' /tmp/ext-only.log; then
   echo "FAIL: --ext-only downloaded the core"; cat /tmp/ext-only.log; exit 1
 fi
-ext_wait "clients:ok,ssh:ok" "panel did not come back after --ext-only --ext ssh"
+ext_wait "clients:ok,ssh:ok" "panel did not come back after --ext-only --ext clients"
 tail -n +\$((req0 + 1)) /tmp/raw-requests.log | grep ' /keenetic-tools/naivepanel/' | sort >/tmp/ext-only-got
 {
-  for f in install.sh ext/ssh/SHA256SUMS ext/ssh/SHA256SUMS.minisig \
-           panel/ext_ssh.py panel/static/ext_ssh.js panel/static/ext_ssh.css; do
+  for f in install.sh ext/clients/SHA256SUMS ext/clients/SHA256SUMS.minisig \
+           panel/ext_clients.py panel/static/ext_clients.js panel/static/ext_clients.css; do
     echo "200 /keenetic-tools/naivepanel/$REF/\$f"
   done
 } | sort >/tmp/ext-only-want
