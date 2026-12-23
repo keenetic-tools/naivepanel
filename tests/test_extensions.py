@@ -817,7 +817,7 @@ def _installer_piece(tmp_path, names, start, end, prologue="", epilogue=""):
 def _run_piece(path, **env):
     base = {"WITH_AUTH": "0", "BIND": "", "HOSTS": "", "NAIVE_TARGET": "", "NAIVE_REF": "",
             "NAIVE_FORCE": "0", "SKIP_NAIVE": "0", "NO_NAIVE_INIT": "0", "UNINSTALL": "0",
-            "PURGE": "0", "EXT": "", "REMOVE_EXT": "", "EXT_ONLY": "1", "REF": "v0.45.1",
+            "PURGE": "0", "EXT": "", "REMOVE_EXT": "", "EXT_ONLY": "1", "REF": "v0.46.0",
             "PANEL_DIR": str(path.parent / "panel"), "STAGE": str(path.parent)}
     base.update(env)
     r = subprocess.run(["/bin/sh", str(path)], env={**os.environ, **base},
@@ -852,11 +852,11 @@ def test_installer_ext_only_guards_refuse_before_anything_runs(tmp_path):
     (panel / "panel" / "config.py").write_text("# no version here\n", encoding="utf-8")
     assert _run_piece(path, EXT="ssh") == (
         99, f"DIE: --ext-only: cannot read APP_VERSION from {panel}/panel/config.py")
-    (panel / "panel" / "config.py").write_text('APP_VERSION = "0.45.1"\n', encoding="utf-8")
-    other = ("DIE: --ext-only: the installed panel is v0.45.1, but the extensions would come from "
+    (panel / "panel" / "config.py").write_text('APP_VERSION = "0.46.0"\n', encoding="utf-8")
+    other = ("DIE: --ext-only: the installed panel is v0.46.0, but the extensions would come from "
              "{ref} — they must be of the same release. Update the panel with a plain run "
-             "(install.sh --ext clients) or pass --ref v0.45.1")
-    assert _run_piece(path, EXT="ssh", REF="v0.45.2") == (99, other.format(ref="v0.45.2"))
+             "(install.sh --ext clients) or pass --ref v0.46.0")
+    assert _run_piece(path, EXT="ssh", REF="v0.46.1") == (99, other.format(ref="v0.46.1"))
     assert _run_piece(path, EXT="ssh", REF="main") == (99, other.format(ref="main"))
     # тот же релиз — сверка пройдена; без --ext-only блок инертен (панели может не быть)
     for ext, rm in (("ssh", ""), ("", "clients, ssh"), ("ssh", "gone")):
@@ -2808,6 +2808,6 @@ def test_docker_e2e_covers_installing_extensions_from_the_ui():
     assert "ext-only" in block and "/tmp/raw-requests.log" in block
     # отказа режима: без списка, с несовместимым флагом и с чужим тегом
     for needle in ("ext-only needs --ext LIST or --remove-ext LIST", "ext-only touches extensions only",
-                   "the installed panel is v0.45.1, but the extensions would come from $NEXT_REF"):
+                   "the installed panel is v0.46.0, but the extensions would come from $NEXT_REF"):
         assert needle in block, needle
     assert e2e.index('echo "extensions: batch operations and --ext-only: OK"') < e2e.index("==> SEC-04/05")
