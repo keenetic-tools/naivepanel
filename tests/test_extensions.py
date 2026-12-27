@@ -29,7 +29,7 @@ CSRF = {"X-Requested-With": "naivepanel"}
 UI_HTML = APP_DIR / "templates" / "index.html"
 UI_JS = APP_DIR / "panel" / "static" / "app.js"
 SHIPPED_CATALOG = APP_DIR / "ext" / "catalog.json"
-CLIENTS = {"id": "clients", "title": "Устройства и XKeen", "version": "1.1.0",
+CLIENTS = {"id": "clients", "title": "Устройства и XKeen", "version": "1.2.0",
            "state": "ok", "error": None, "summary": "", "requires": ""}
 SSH = {"id": "ssh", "title": "SSH роутера", "version": "1.1.0", "state": "ok", "error": None,
        "summary": "", "requires": ""}
@@ -140,7 +140,7 @@ def test_real_extensions_are_loaded_and_listed(app, client):
     assert app.ext.installed_ids() == ["clients", "ssh"]
     # версии/контракт встроенных расширений подняты (кэш статики + api 2)
     loaded = {e.id: e for e in app.ext.loaded()}
-    assert (loaded["clients"].version, loaded["ssh"].version) == ("1.1.0", "1.1.0")
+    assert (loaded["clients"].version, loaded["ssh"].version) == ("1.2.0", "1.1.0")
     import panel.ext_clients as ext_clients
     import panel.ext_ssh as ext_ssh
     assert (ext_clients.EXT["api"], ext_ssh.EXT["api"]) == (2, 2)
@@ -190,8 +190,8 @@ print(json.dumps("naivepanel" in sys.modules))
 
 def test_page_wires_only_loaded_extensions(app, client):
     html = client.get("/").get_data(as_text=True)
-    assert '<script src="/static/ext_clients.js?v=1.1.0"></script>' in html
-    assert '<link rel="stylesheet" href="/static/ext_clients.css?v=1.1.0">' in html
+    assert '<script src="/static/ext_clients.js?v=1.2.0"></script>' in html
+    assert '<link rel="stylesheet" href="/static/ext_clients.css?v=1.2.0">' in html
     assert '<script src="/static/ext_ssh.js?v=1.1.0"></script>' in html
     assert '<link rel="stylesheet" href="/static/ext_ssh.css?v=1.1.0">' in html
     for name in ("ext_clients.js", "ext_ssh.js"):
@@ -913,7 +913,7 @@ def _catalog(app, entries, raw=None):
 
 
 _CATALOG = [
-    {"id": "clients", "title": "Устройства и XKeen", "version": "1.1.0",
+    {"id": "clients", "title": "Устройства и XKeen", "version": "1.2.0",
      "summary": "Кто ходит через XKeen.", "requires": "Keenetic с XKeen"},
     {"id": "ssh", "title": "SSH роутера", "version": "1.1.0", "summary": "  Перезапуск SSH.  "},
     {"id": "demo", "title": "Демо", "version": "1.0.0", "summary": "<b>черновик</b>",
@@ -1008,7 +1008,7 @@ def test_invalid_utf8_catalog_is_reported_not_500(app, client):
 
 def test_overview_reports_updatable_extensions(app, client):
     entries = [dict(e) for e in _CATALOG]
-    entries[0]["version"] = "1.2.0"               # clients установлен 1.1.0 → есть обновление
+    entries[0]["version"] = "1.2.0"               # clients установлен 1.0.0 → есть обновление
     entries[1]["version"] = "1.1.0"               # ssh 1.1.0, но state=error → переустановка
     _catalog(app, entries)
     loaded = {e.id: e for e in app.ext.loaded()}
@@ -1376,7 +1376,7 @@ def test_panel_update_and_rollback_do_not_race_an_ext_operation(app, client, mon
 
 def test_install_route_allows_update_and_repair(app, client, monkeypatch):
     entries = [dict(e) for e in _CATALOG]
-    entries[0]["version"] = "1.2.0"               # клиент отстал от каталога
+    entries[0]["version"] = "1.3.0"               # клиент отстал от каталога
     _catalog(app, entries)
     captured, _, _ = _capture_ext_installer(app, monkeypatch, rc=0)
     # актуальное установленное расширение повторно не ставится

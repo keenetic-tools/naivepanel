@@ -49,7 +49,6 @@
     'keenetic policy not found': 'В роутере нет политики доступа XKeen — переключать нечего.',
     'xkeen not installed': 'XKeen не установлен.',
     'device not found': 'Устройство не найдено — обновите список.',
-    'device is not registered': 'Устройство не зарегистрировано в Keenetic — политику можно назначить только зарегистрированному.',
     'invalid mac': 'Некорректный MAC-адрес устройства.',
     'enabled must be true or false': 'Нужен флаг enabled (true или false).',
   };
@@ -115,7 +114,8 @@
     return ((clientsData || {}).devices || []).find(x => x.mac === mac) || null;
   }
 
-  function clientLocked(d) { return clientsBusy || NP.isOffline() || !d.registered; }
+  // При включении незарегистрированного панель сначала регистрирует его в Keenetic
+  function clientLocked() { return clientsBusy || NP.isOffline(); }
 
   // Состояние — текстом (не только цветом): акцент — в политике, нейтраль —
   // вне её, красный — доступа нет.
@@ -139,9 +139,10 @@
       + '<span class="client-meta">' + meta + '</span></span>'
       + '<span class="client-badges">' + clientBadges(d) + '</span>'
       + '<input type="checkbox" data-client="' + NP.esc(d.mac) + '"' + (d.in_xkeen ? ' checked' : '')
-      + (clientLocked(d) ? ' disabled' : '')
+      + (clientLocked() ? ' disabled' : '')
       + ' aria-label="' + name + ' — через XKeen"'
-      + (d.registered ? '' : ' title="Политику можно назначить только зарегистрированному устройству"')
+      + (d.registered ? ''
+        : ' title="Не зарегистрировано в Keenetic — при включении панель зарегистрирует устройство"')
       + '></label></li>';
   }
 
@@ -199,9 +200,14 @@
     const want = input.checked;
     if (!d || clientsBusy) { input.checked = !want; return; }
     const name = d.name || d.ip || mac;
-    const ok = await NP.askConfirm(want
-      ? 'Устройство «' + name + '» будет ходить в интернет через XKeen.\nЕго текущие соединения будут перезапущены.'
-      : 'Устройство «' + name + '» будет ходить в интернет напрямую, минуя XKeen.\nЕго текущие соединения будут перезапущены.',
+    const unregistered = !d.registered;
+    const what = want
+      ? (unregistered
+        ? 'Устройство «' + name + '» не зарегистрировано в Keenetic — панель зарегистрирует его и включит XKeen.'
+        : 'Устройство «' + name + '» будет ходить в интернет через XKeen.')
+      : 'Устройство «' + name + '» будет ходить в интернет напрямую, минуя XKeen.';
+    const ok = await NP.askConfirm(
+      what + '\nЕго текущие соединения будут перезапущены.',
       {ok: want ? 'Включить' : 'Выключить'});
     if (!ok) { input.checked = !want; return; }
     clientsBusy = true;
@@ -210,7 +216,9 @@
     let msg = '', okResult = true;
     try {
       await NP.jput(NP.url('/' + encodeURIComponent(mac)), {enabled: want});
-      msg = 'Устройство «' + name + '» ' + (want ? 'ходит через XKeen' : 'ходит напрямую');
+      msg = 'Устройство «' + name + '» ' + (want
+        ? (unregistered ? 'зарегистрировано в Keenetic и ходит через XKeen' : 'ходит через XKeen')
+        : 'ходит напрямую');
     } catch (e) {
       msg = e.message;
       okResult = false;

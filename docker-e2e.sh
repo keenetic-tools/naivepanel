@@ -377,7 +377,7 @@ assert d["installed"] == [] and d["operation"] is None, d
 assert d["catalog_error"] is None, d
 # каталог этого релиза: оба расширения — с версией, названием и описанием
 assert [e["id"] for e in d["available"]] == ["clients", "ssh"], d
-assert [e["version"] for e in d["available"]] == ["1.1.0", "1.1.0"], d
+assert [e["version"] for e in d["available"]] == ["1.2.0", "1.1.0"], d
 assert all(e["title"] and e["summary"] for e in d["available"]), d
 assert d["updates"] == [], d
 PY
@@ -407,7 +407,7 @@ import json
 d = json.load(open("/tmp/ext-list.json", encoding="utf-8"))
 inst = d["installed"][0]
 assert {k: inst[k] for k in ("id", "title", "version", "state", "error")} == {
-    "id": "clients", "title": "Устройства и XKeen", "version": "1.1.0",
+    "id": "clients", "title": "Устройства и XKeen", "version": "1.2.0",
     "state": "ok", "error": None}, d
 assert inst["summary"] == ("Кто из устройств роутера ходит через XKeen: "
                            "переключатель политики доступа Keenetic."), d

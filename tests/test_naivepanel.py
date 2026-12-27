@@ -3991,7 +3991,7 @@ def test_check_reports_available_update(client, app, monkeypatch):
     def fake_get(url, timeout=6.0):
         urls.append(url)
         return json.dumps({"api": 1, "extensions": [
-            {"id": "clients", "title": "Устройства и XKeen", "version": "1.2.0"},
+            {"id": "clients", "title": "Устройства и XKeen", "version": "1.3.0"},
             {"id": "ssh", "title": "SSH роутера", "version": "1.1.0"},
             {"id": "demo", "title": "Демо", "version": "1.0.0"}]})
 
@@ -4005,7 +4005,7 @@ def test_check_reports_available_update(client, app, monkeypatch):
     assert d["extensions"] == {
         "new": [{"id": "demo", "title": "Демо", "version": "1.0.0"}],
         "updated": [{"id": "clients", "title": "Устройства и XKeen",
-                     "from": "1.1.0", "to": "1.2.0"}],
+                     "from": "1.2.0", "to": "1.3.0"}],
     }
 
 

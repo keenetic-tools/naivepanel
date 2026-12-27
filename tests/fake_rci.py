@@ -202,15 +202,38 @@ class FakeRci:
         out = []
         for cmd in (body if isinstance(body, list) else [body]):
             hot = (cmd.get("ip") or {}).get("hotspot") if isinstance(cmd, dict) else None
+            known = (cmd.get("known") or {}).get("host") if isinstance(cmd, dict) else None
             save = ((cmd.get("system") or {}).get("configuration", {}).get("save")
                     if isinstance(cmd, dict) else None)
             if isinstance(hot, dict) and isinstance(hot.get("host"), dict):
                 out.append({"ip": {"hotspot": {"host": self._apply_host(hot["host"])}}})
+            elif isinstance(known, dict):
+                out.append({"known": {"host": self._apply_known_host(known)}})
             elif save is not None:
                 out.append({"system": {"configuration": {"save": self._save()}}})
             else:
                 out.append({"status": [_st("error", "RCI", "unsupported in fake")]})
         self._send(h, 200, out if isinstance(body, list) else out[0])
+
+    def _apply_known_host(self, host: dict[str, Any]) -> dict[str, Any]:
+        """known/host: имя регистрирует устройство из show/ip/hotspot."""
+        mac = str(host.get("mac") or "").lower()
+        row = next((r for r in self.hosts if str(r["mac"]).lower() == mac), None)
+        if row is None or host.get("no"):
+            return {"host": {"status": [_st("error", "Hotspot::Manager",
+                                            f'host "{mac}" is not found.')]}}
+        if self.mode == "refuse":
+            return {"name": {"status": [_st("error", "Hotspot::Manager", "refused by fake")]}}
+        if self.mode == "silent":
+            return {"name": {"status": [_st("message", "Hotspot::Manager", "accepted")]}}
+        name = host.get("name")
+        if isinstance(name, str) and name:
+            row["name"] = name
+        row["registered"] = True
+        if mac not in self.rc:
+            self.rc[mac] = {"mac": mac, "access": row["access"], "policy": False}
+        return {"name": {"status": [_st("message", "Hotspot::Manager",
+                                        f'host "{mac}" registered.')]}}
 
     def _apply_host(self, host: dict[str, Any]) -> dict[str, Any]:
         """Одна команда ip hotspot host → узел ответа с status."""

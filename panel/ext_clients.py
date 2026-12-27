@@ -14,6 +14,10 @@ http://127.0.0.1:79/rci), тот же путь, что страница «Пол
 Всё нужное от ядра приходит в register(ctx): аудит, атомарная запись, каталог
 панели, ключ panel.conf с токеном.
 
+Незарегистрированное устройство при включении сначала регистрируется в
+Keenetic (`known/host` с текущим именем) и остаётся зарегистрированным после
+выключения политики.
+
 Что проверено на Keenetic Ultra (KeeneticOS 5.02.C.2.0-1):
 - ndm отвечает HTTP 200 даже на отказ — ошибку читаем в `status` тела, а каждую
   запись сверяем чтением;
@@ -53,7 +57,7 @@ log = logging.getLogger("naivepanel.ext.clients")
 EXT = {
     "id": "clients",
     "title": "Устройства и XKeen",
-    "version": "1.1.0",
+    "version": "1.2.0",
     "api": 2,
     # ключ panel.conf, который читает расширение (env перекрывает его)
     "conf": ("NAIVEPANEL_KEENETIC_TOKEN",),
@@ -265,7 +269,7 @@ def _device(host: dict[str, Any], saved: dict[str, Any] | None,
         "name": str(host.get("name") or host.get("hostname") or mac),
         "ip": "" if ip in ("", "0.0.0.0") else ip,  # nosec B104 — сравнение, не bind
         "active": _truthy(host.get("active")),
-        # незарегистрированных в running-config нет — политика им не назначается
+        # незарегистрированное устройство регистрируется при включении политики
         "registered": (_truthy(host.get("registered")) if "registered" in host
                        else saved is not None),
         "access": not (access is False or str(access).lower() in ("false", "deny")),
@@ -439,10 +443,11 @@ def _save_config(mac: str, want: dict[str, Any]) -> None:
 def set_policy(mac: str, enabled: bool) -> dict[str, Any]:
     """Включить/выключить политику XKeen для устройства.
 
-    Возвращает {enabled, device, saved}. ValueError — неверный MAC либо
-    устройство не зарегистрировано; KeyError — неизвестное устройство;
-    LookupError — XKeen не установлен или политики в роутере нет; RciError —
-    роутер недоступен, требует токен, отклонил команду или не сохранил конфиг.
+    Возвращает {enabled, device, saved}. ValueError — неверный MAC; KeyError —
+    неизвестное устройство; LookupError — XKeen не установлен или политики в
+    роутере нет; RciError — роутер недоступен, требует токен, отклонил команду
+    или не сохранил конфиг. Незарегистрированное устройство при включении
+    сначала регистрируется в Keenetic (known/host) и остаётся зарегистрированным.
     """
     mac = str(mac or "").strip().lower()
     if not MAC_RE.match(mac):
@@ -457,8 +462,6 @@ def set_policy(mac: str, enabled: bool) -> dict[str, Any]:
         device = next((d for d in _devices(main_id, policies) if d["mac"] == mac), None)
         if device is None:
             raise KeyError("device not found")
-        if not device["registered"]:
-            raise ValueError("device is not registered")
         enabled = bool(enabled)
         if enabled == device["in_xkeen"]:
             return {"enabled": enabled, "device": device, "saved": True}
@@ -469,6 +472,12 @@ def set_policy(mac: str, enabled: bool) -> dict[str, Any]:
         created = False
         try:
             if enabled:
+                if not device["registered"]:
+                    # политику Keenetic назначает только хосту из known/host;
+                    # имя регистрирует устройство и остаётся после выключения XKeen
+                    _apply(mac, main_id, policies,
+                           [{"known": {"host": {"mac": mac, "name": device["name"]}}}],
+                           lambda d: d["registered"])
                 if entry is None:
                     # запоминаем, что было до нас: conform снимет сам роутер
                     state["devices"][mac] = {
@@ -531,8 +540,7 @@ def api_clients_put(mac: str):
     except KeyError:
         abort(404, description="device not found")
     except ValueError as exc:
-        abort(409 if str(exc) == "device is not registered" else 400,
-              description=str(exc))
+        abort(400, description=str(exc))
     except LookupError as exc:
         abort(409, description=str(exc))
     except RciError as exc:

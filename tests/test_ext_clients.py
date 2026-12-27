@@ -111,6 +111,10 @@ def _host_cmd(mac, **fields):
     return [{"ip": {"hotspot": {"host": dict({"mac": mac}, **fields)}}}]
 
 
+def _known_cmd(mac, name):
+    return [{"known": {"host": {"mac": mac, "name": name}}}]
+
+
 _SAVE = [{"system": {"configuration": {"save": {}}}}]
 
 
@@ -343,6 +347,61 @@ def test_token_key_is_allowed_in_panel_conf(app, tmp_path, monkeypatch, caplog):
 
 # --- Переключение ---------------------------------------------------------------
 
+def test_enable_unregistered_registers_then_applies_policy(kn, rci, client):
+    assert _device(_get(client), TABLET)["registered"] is False
+    r = _toggle(client, TABLET, True)
+    assert r.status_code == 200
+    body = r.get_json()
+    assert body["enabled"] is True and body["saved"] is True
+    assert body["device"]["registered"] is True and body["device"]["in_xkeen"] is True
+    assert rci.posts() == [_known_cmd(TABLET, "Tablet"),
+                           _host_cmd(TABLET, policy="Policy0"), _SAVE]
+    assert rci.rc[TABLET]["policy"] == "Policy0"
+    assert rci.saves == 1 and rci.sc == rci.rc
+    assert _state(kn)["devices"] == {TABLET: {"conform": None, "policy": ""}}
+    assert _device(_get(client), TABLET)["registered"] is True
+
+    # выключение снимает политику, но оставляет регистрацию
+    done = len(rci.posts())
+    r = _toggle(client, TABLET, False)
+    assert r.status_code == 200 and r.get_json()["enabled"] is False
+    assert rci.posts()[done:] == [_host_cmd(TABLET, policy={"no": True}), _SAVE]
+    assert rci.rc[TABLET] == {"mac": TABLET, "access": "permit", "policy": False}
+    assert TABLET not in _state(kn)["devices"]
+    assert _device(_get(client), TABLET)["registered"] is True
+
+
+def test_toggle_unregistered_off_is_idempotent(rci, client):
+    r = _toggle(client, TABLET, False)
+    assert r.status_code == 200
+    assert r.get_json()["enabled"] is False
+    assert r.get_json()["device"]["registered"] is False
+    assert rci.posts() == [] and rci.saves == 0
+
+
+def test_registration_refused_leaves_device_unregistered(kn, rci, client):
+    rci.mode = "refuse"
+    r = _toggle(client, TABLET, True)
+    assert r.status_code == 502
+    assert r.get_json()["error"] == "keenetic rci refused: refused by fake"
+    assert rci.posts() == [_known_cmd(TABLET, "Tablet")]
+    assert TABLET not in rci.rc and rci.saves == 0
+    assert not kn.STATE_FILE.exists()
+
+
+def test_registration_silent_is_refused_before_policy(kn, rci, client):
+    rci.mode = "silent"
+    r = _toggle(client, TABLET, True)
+    assert r.status_code == 502
+    assert r.get_json()["error"] == (
+        "keenetic rci refused: router accepted the command but the device did not change")
+    assert rci.posts() == [_known_cmd(TABLET, "Tablet")]
+    assert not kn.STATE_FILE.exists() and rci.saves == 0
+    rci.mode = "ok"
+    _fresh(kn)
+    assert _device(_get(client), TABLET)["registered"] is False
+
+
 def test_enable_writes_policy_and_saves(kn, app, rci, client):
     r = _toggle(client, LAPTOP, True)
     assert r.status_code == 200
@@ -429,8 +488,6 @@ def test_validation(rci, client):
     assert r.status_code == 400 and r.get_json()["error"] == "invalid mac"
     r = _toggle(client, "aa:bb:cc:dd:ee:ff", True)
     assert r.status_code == 404 and r.get_json()["error"] == "device not found"
-    r = _toggle(client, TABLET, True)
-    assert r.status_code == 409 and r.get_json()["error"] == "device is not registered"
     for body in ({}, {"enabled": "yes"}, {"enabled": 1}, None):
         r = client.put(f"/api/ext/clients/{LAPTOP}", json=body, headers=CSRF)
         assert r.status_code == 400, body
@@ -658,10 +715,13 @@ def test_ui_extension_js_contracts(app):
     assert "NP.askConfirm(" in toggle and "{ok: want ? 'Включить' : 'Выключить'}" in toggle
     assert "if (!ok) { input.checked = !want; return; }" in toggle   # отмена → чекбокс назад
     assert "await loadClients()" in toggle                           # состояние — с роутера
-    # каждое переключение предупреждает о разрыве соединений устройства
-    assert toggle.count("Его текущие соединения будут перезапущены.") == 2
+    # каждое переключение предупреждает о разрыве соединений устройства;
+    # незарегистрированное при включении сначала регистрируется в Keenetic
+    assert toggle.count("Его текущие соединения будут перезапущены.") == 1
+    assert "не зарегистрировано в Keenetic — панель зарегистрирует его и включит XKeen." in toggle
+    assert "зарегистрировано в Keenetic и ходит через XKeen" in toggle
     for key in ("keenetic unavailable", "keenetic token required", "keenetic policy not found",
-                "xkeen not installed", "device not found", "device is not registered",
+                "xkeen not installed", "device not found",
                 "invalid mac", "enabled must be true or false"):
         assert f"'{key}':" in js, key
     err = _ext_fn("errorText")
@@ -762,6 +822,7 @@ console.log(JSON.stringify({
   schedule: row({schedule: 'Schedule1'}),
   xss: row({name: '<img src=x onerror=alert(1)>'}),
   busy: busy({}),
+  busyUnregistered: busy({registered: false, in_xkeen: false, policy: '', policy_desc: ''}),
   offline: off({}),
 }));
 """
@@ -774,11 +835,16 @@ console.log(JSON.stringify({
     assert "offline" in out["offlineRow"] and ">офлайн</span>" in out["offlineRow"]
     assert "192.168.1.23 · онлайн" in out["inXkeen"]
     assert "без доступа" in out["denied"] and "badge check fail" in out["denied"]
-    assert "не зарегистрировано" in out["unregistered"] and "disabled" in out["unregistered"]
+    # незарегистрированное доступно для включения: панель зарегистрирует его
+    assert "не зарегистрировано" in out["unregistered"]
+    assert "disabled" not in out["unregistered"]
+    assert "панель зарегистрирует" in out["unregistered"]
+    assert "только зарегистрированному" not in out["unregistered"]
     assert "расписание" in out["schedule"]
     assert "<img" not in out["xss"] and "&lt;img src=x onerror=alert(1)&gt;" in out["xss"]
     assert 'aria-label="&lt;img src=x onerror=alert(1)&gt; — через XKeen"' in out["xss"]
-    assert "disabled" in out["busy"] and "disabled" in out["offline"]   # PUT в полёте / нет связи
+    assert "disabled" in out["busy"] and "disabled" in out["busyUnregistered"]
+    assert "disabled" in out["offline"]   # PUT в полёте / нет связи
 
 
 def test_ui_clients_dialog_flow(app, tmp_path):
@@ -860,6 +926,8 @@ const out = {};
   out.stateText = el('clientsState').textContent;
   out.warnOff = el('clientsWarn').hidden === true && el('clientsWarn').textContent === '';
   out.unregisteredDisabled = /data-client="a4:cf:12:00:00:03"[^>]*disabled/.test(el('clientList').innerHTML);
+  out.unregisteredEnabled = /data-client="a4:cf:12:00:00:03"/.test(el('clientList').innerHTML)
+    && !out.unregisteredDisabled;
   const renders = el('clientList').renders;
   renderClients();
   out.noRerenderOnSameData = el('clientList').renders === renders;
@@ -888,6 +956,15 @@ const out = {};
   out.flashOk = log.flashes[0];
   out.refocused = focusLog.includes('input:[data-client="a4:cf:12:00:00:02"]');
   out.busyCleared = clientsBusy === false;
+
+  // включение незарегистрированного: подтверждение и итог говорят о регистрации
+  log.confirms.length = 0; log.puts.length = 0; log.flashes.length = 0;
+  el('clientList')._q = (sel) => ({disabled: false, focus() { focusLog.push('input:' + sel); }});
+  await clientToggle({dataset: {client: 'a4:cf:12:00:00:03'}, checked: true});
+  out.confirmUnregistered = log.confirms[0];
+  out.putUnregistered = log.puts[0];
+  out.msgUnregistered = el('clientsMsg').textContent;
+  out.flashUnregistered = log.flashes[0];
 
   log.confirms.length = 0; log.puts.length = 0;
   confirmAnswer = false;
@@ -931,13 +1008,21 @@ const out = {};
     assert out["focusedTitle"] and out["dialogOpen"]
     assert out["rows"] == 3 and out["head"]
     assert out["warnOff"] and out["warnOnWhenCoreStopped"]
-    assert out["unregisteredDisabled"] and out["noRerenderOnSameData"]
+    assert out["unregisteredEnabled"] and out["noRerenderOnSameData"]
     assert out["closedNoRender"] and out["openRefused"]
     assert out["stateText"].startswith("Отметьте устройства")
     msg, opts = out["confirmOn"]
     assert msg == ("Устройство «TV» будет ходить в интернет через XKeen.\n"
                    "Его текущие соединения будут перезапущены.")
     assert opts == {"ok": "Включить"}
+    assert out["confirmUnregistered"] == [
+        "Устройство «Tablet» не зарегистрировано в Keenetic — панель зарегистрирует "
+        "его и включит XKeen.\nЕго текущие соединения будут перезапущены.",
+        {"ok": "Включить"}]
+    assert out["putUnregistered"] == [
+        "/api/ext/clients/a4%3Acf%3A12%3A00%3A00%3A03", {"enabled": True}]
+    assert out["msgUnregistered"] == "Устройство «Tablet» зарегистрировано в Keenetic и ходит через XKeen"
+    assert out["flashUnregistered"] == [out["msgUnregistered"], True]
     assert out["confirmOff"][0].startswith("Устройство «Phone» будет ходить в интернет напрямую")
     assert out["confirmOff"][1] == {"ok": "Выключить"}
     # MAC уходит encodeURIComponent'ом, путь — из NP.url(): расширение не знает
