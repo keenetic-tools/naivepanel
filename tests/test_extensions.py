@@ -2093,6 +2093,9 @@ def test_ui_extensions_toggle_css_contract(app):
                    ".ext-switch input:checked + .ext-track", ".ext-apply {",
                    ".ext-apply-info", ".ext-apply button"):
         assert needle in css, needle
+    assert ".ext-row .ext-title:enabled { color:var(--acc); border-color:var(--acc); }" in css
+    assert (".ext-row .ext-title:hover:not(:disabled) { background:var(--acc-tint);"
+            " border-color:var(--acc); }") in css
     mobile = "\n".join(re.findall(r"@media \(max-width:800px\) \{.*?\n  \}", css, re.S))
     assert ".ext-switch { width:44px; height:44px;" in mobile
     assert ".ext-apply button { width:100%; min-height:44px; }" in mobile

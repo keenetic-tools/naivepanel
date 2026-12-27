@@ -184,6 +184,10 @@
      обычный текст (не мёртвая кнопка) */
   .ext-row .ext-title { min-width:0; max-width:100%; min-height:30px; padding:4px 12px;
                         font-size:var(--fs-13); font-weight:600; text-align:left; }
+  /* включённая кнопка — в акценте (рамка и текст), hover — лёгкая заливка;
+     disabled остаётся нейтральной и не обещает клик */
+  .ext-row .ext-title:enabled { color:var(--acc); border-color:var(--acc); }
+  .ext-row .ext-title:hover:not(:disabled) { background:var(--acc-tint); border-color:var(--acc); }
   .ext-row .ext-name { font-size:var(--fs-13); font-weight:600; color:var(--fg); }
   .ext-row .ext-summary { display:block; margin:6px 0 0; color:var(--mut);
                           font-size:var(--fs-12); font-weight:400; line-height:1.45; }
