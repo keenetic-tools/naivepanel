@@ -387,14 +387,20 @@ def _extract_exit_ip(text: str) -> str | None:
     return m6.group(0) if m6 else None
 
 
-def _proxy_e2e_check(listen_uri: str, timeout: float = cfg.E2E_TIMEOUT) -> dict[str, Any]:
+def _proxy_e2e_check(listen_uri: str, timeout: float | None = None) -> dict[str, Any]:
     """Прогоняет один реальный запрос через listen naive (см. cfg.E2E_URL).
+
+    timeout — таймаут каждой блокирующей операции (не общий дедлайн); None
+    берёт cfg.E2E_TIMEOUT в момент вызова, чтобы правка panel.conf работала
+    после перезапуска панели.
 
     ok=True — только полный ответ echo-хоста через туннель (exit_ip может
     быть None с note, если ответ не распознан). Подтверждённый, но
     «мёртвый» туннель (ACK, затем обрыв — так ведёт себя naive при лежащем
     upstream) — это ok:False с причиной.
     """
+    if timeout is None:
+        timeout = cfg.E2E_TIMEOUT
     t0 = time.monotonic()
 
     def _ms() -> int:

@@ -242,6 +242,11 @@ if __name__ == "__main__":
             "NAIVEPANEL_E2E_KEEP=%r is not a number — using %d",
             _E2E_KEEP_RAW, E2E_KEEP,
         )
+    if _E2E_TIMEOUT_INVALID:
+        app.logger.warning(
+            "NAIVEPANEL_E2E_TIMEOUT=%r is not a number — using %d",
+            _E2E_TIMEOUT_RAW, E2E_TIMEOUT,
+        )
     if FAILOVER_ENABLED:
         # монитор живёт всегда: проверяет активный пресет (история E2E для
         # спарклайна) и переключает по цепочке, если она задана из UI

@@ -637,6 +637,8 @@ NAIVEPANEL_HOSTS="192.168.1.1:8089,router.local:8089"
 # E2E-проверка «Проверить прокси»: echo-хост, через который меряется exit-IP
 # (можно указать свой; http:// тоже поддержан)
 #NAIVEPANEL_E2E_URL="https://api.ipify.org/"
+# Таймаут одной блокирующей операции E2E-пробы, с (5–60; не общий дедлайн)
+#NAIVEPANEL_E2E_TIMEOUT="10"
 # Автофейловер: двухскоростной монитор (цепочка пресетов — в UI, хранится
 # в /opt/etc/naive/proxy/failover.json). Здоров — проверка раз в INTERVAL;
 # первая неудача — частые проверки раз в FAST до порога/восстановления.
@@ -677,7 +679,7 @@ NAIVEPANEL_HOSTS="192.168.1.1:8089,router.local:8089"
 
 Безопасные эксплуатационные ключи можно менять без SSH в UI: «Настройки →
 Системные настройки» (раздел ниже «Уведомлений», поля под свёрнутым спойлером
-«Показать системные настройки»). Это `NAIVEPANEL_E2E_URL`, `NAIVEPANEL_E2E_KEEP`,
+«Показать системные настройки»). Это `NAIVEPANEL_E2E_URL`, `NAIVEPANEL_E2E_TIMEOUT`, `NAIVEPANEL_E2E_KEEP`,
 `NAIVEPANEL_WATCHDOG`, `NAIVEPANEL_WATCHDOG_INTERVAL`, `NAIVEPANEL_FAILOVER`,
 `NAIVEPANEL_FAILOVER_INTERVAL`, `NAIVEPANEL_FAILOVER_FAST`,
 `NAIVEPANEL_FAILOVER_THRESHOLD`, `NAIVEPANEL_FAILOVER_RETURN_ALIVE`,
@@ -752,7 +754,10 @@ TCP-пинга upstream в редакторе: проверяется вся ц�
 прокси. **Успех — только полный ответ echo-хоста**: naive подтверждает
 туннель, не дожидаясь коннекта к upstream, поэтому «ACK, а затем обрыв
 данных» (типично для лежащего upstream-сервера) считается неудачей с
-причиной в ответе.
+причиной в ответе. Таймаут каждой блокирующей операции пробы (connect,
+CONNECT/SOCKS, TLS, GET) — `NAIVEPANEL_E2E_TIMEOUT` секунд (по умолчанию 10,
+диапазон 5–60; это не общий дедлайн: медленный, но живой путь может суммарно
+идти дольше).
 
 ### История E2E-проверок и спарклайн
 

@@ -5985,6 +5985,26 @@ def test_e2e_socks_listen_full_path(app, monkeypatch):
     assert not stub.errors, stub.errors
 
 
+def test_e2e_uses_cfg_timeout_at_call_time(app, monkeypatch):
+    # Дефолт E2E_TIMEOUT читается из cfg в момент вызова, а не связывается
+    # при импорте: иначе panel.conf/перезагрузка конфига не влияли бы.
+    def slow_connect(conn):
+        conn.recv(4096)
+        time.sleep(0.4)
+        conn.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+        conn.recv(4096)
+        conn.sendall(b"HTTP/1.0 200 OK\r\n\r\n203.0.113.7")
+
+    stub = _StubServer(slow_connect)
+    monkeypatch.setattr(app.cfg, "E2E_URL", "http://e2e.example/")
+    monkeypatch.setattr(app.cfg, "E2E_TIMEOUT", 0.1)
+    try:
+        d = app._proxy_e2e_check(f"http://127.0.0.1:{stub.port}")
+        assert d["ok"] is False
+    finally:
+        stub.close()
+
+
 def test_e2e_refused_port(app):
     # порт точно закрыт: bind(0) → close, но без listen
     s = socket.socket()
@@ -11739,7 +11759,7 @@ def test_activate_syncs_drifted_preset_listen(client, app, env):
 # --- Системные настройки --------------------------------------------------------
 
 SYS_SETTING_KEYS = (
-    "NAIVEPANEL_E2E_URL", "NAIVEPANEL_E2E_KEEP",
+    "NAIVEPANEL_E2E_URL", "NAIVEPANEL_E2E_TIMEOUT", "NAIVEPANEL_E2E_KEEP",
     "NAIVEPANEL_WATCHDOG", "NAIVEPANEL_WATCHDOG_INTERVAL",
     "NAIVEPANEL_FAILOVER", "NAIVEPANEL_FAILOVER_INTERVAL",
     "NAIVEPANEL_FAILOVER_FAST", "NAIVEPANEL_FAILOVER_THRESHOLD",
@@ -11769,6 +11789,11 @@ def test_system_settings_get_defaults_and_schema(conf_env, monkeypatch):
     assert items["NAIVEPANEL_E2E_URL"]["kind"] == "url"
     assert items["NAIVEPANEL_E2E_URL"]["value"] == "https://api.ipify.org/"
     assert items["NAIVEPANEL_E2E_URL"]["default"] == "https://api.ipify.org/"
+    assert items["NAIVEPANEL_E2E_TIMEOUT"]["kind"] == "int"
+    assert items["NAIVEPANEL_E2E_TIMEOUT"]["value"] == 10
+    assert items["NAIVEPANEL_E2E_TIMEOUT"]["default"] == 10
+    assert items["NAIVEPANEL_E2E_TIMEOUT"]["min"] == 5
+    assert items["NAIVEPANEL_E2E_TIMEOUT"]["max"] == 60
     assert items["NAIVEPANEL_WATCHDOG"]["value"] is True
     assert items["NAIVEPANEL_WATCHDOG"]["source"] == "default"
     assert items["NAIVEPANEL_FAILOVER_THRESHOLD"]["min"] == 1
@@ -11777,6 +11802,19 @@ def test_system_settings_get_defaults_and_schema(conf_env, monkeypatch):
         assert it["editable"] is True and it["label"] and it["hint"] and it["group"]
         assert it["source"] in ("default", "panel.conf", "env")
     assert m.cfg.SYSTEM_SETTINGS[0]["key"] == "NAIVEPANEL_E2E_URL"
+
+
+def test_e2e_timeout_conf_parsed_and_clamped(conf_env, monkeypatch):
+    m = _sys_reload(conf_env, monkeypatch)
+    assert m.E2E_TIMEOUT == 10 and m._E2E_TIMEOUT_INVALID is False
+    m = _sys_reload(conf_env, monkeypatch, 'NAIVEPANEL_E2E_TIMEOUT="20"\n')
+    assert m.E2E_TIMEOUT == 20 and m._E2E_TIMEOUT_INVALID is False
+    m = _sys_reload(conf_env, monkeypatch, 'NAIVEPANEL_E2E_TIMEOUT="1"\n')
+    assert m.E2E_TIMEOUT == 5
+    m = _sys_reload(conf_env, monkeypatch, 'NAIVEPANEL_E2E_TIMEOUT="999"\n')
+    assert m.E2E_TIMEOUT == 60
+    m = _sys_reload(conf_env, monkeypatch, 'NAIVEPANEL_E2E_TIMEOUT="abc"\n')
+    assert m.E2E_TIMEOUT == 10 and m._E2E_TIMEOUT_INVALID is True
 
 
 def test_system_settings_get_reads_file_env_and_pending(conf_env, monkeypatch):
@@ -11890,6 +11928,10 @@ def test_system_settings_put_saves_and_reports_pending(conf_env, monkeypatch):
     {"NAIVEPANEL_FAILOVER_THRESHOLD": 11},
     {"NAIVEPANEL_FAILOVER_RETURN_ALIVE": 0},
     {"NAIVEPANEL_FAILOVER_RETURN_COOLDOWN": 59},
+    {"NAIVEPANEL_E2E_TIMEOUT": 4},
+    {"NAIVEPANEL_E2E_TIMEOUT": 61},
+    {"NAIVEPANEL_E2E_TIMEOUT": True},
+    {"NAIVEPANEL_E2E_TIMEOUT": "10"},
     {"NAIVEPANEL_E2E_KEEP": 59},
     {"NAIVEPANEL_LOG_MAX": -1},
     {"NAIVEPANEL_LOG_KEEP": -1},

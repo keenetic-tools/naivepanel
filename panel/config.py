@@ -43,7 +43,7 @@ CONF_KEYS = frozenset({
     "NAIVEPANEL_LOG", "NAIVEPANEL_LOG_MAX", "NAIVEPANEL_LOG_KEEP",
     "NAIVEPANEL_SELFHEAL",
     "NAIVEPANEL_WATCHDOG", "NAIVEPANEL_WATCHDOG_INTERVAL",
-    "NAIVEPANEL_E2E_URL",
+    "NAIVEPANEL_E2E_URL", "NAIVEPANEL_E2E_TIMEOUT",
     "NAIVEPANEL_FAILOVER", "NAIVEPANEL_FAILOVER_INTERVAL",
     "NAIVEPANEL_FAILOVER_THRESHOLD", "NAIVEPANEL_FAILOVER_FAST",
     "NAIVEPANEL_FAILOVER_RETURN_ALIVE", "NAIVEPANEL_FAILOVER_RETURN_COOLDOWN",
@@ -204,7 +204,11 @@ WATCHDOG_RECHECK_S = 3.0       # пауза до перепроверки up→d
 # upstream, форвардинг, remote-DNS. Ответ показывает exit-IP. Хост можно
 # поменять на свой (http:// тоже поддержан — для тестов без TLS).
 E2E_URL = os.environ.get("NAIVEPANEL_E2E_URL", "https://api.ipify.org/")
-E2E_TIMEOUT = 10.0
+# Таймаут одной блокирующей операции пробы (connect/CONNECT/TLS/GET), не общий
+# дедлайн: медленный, но живой путь может суммарно идти дольше.
+_E2E_TIMEOUT_RAW = os.environ.get("NAIVEPANEL_E2E_TIMEOUT", "10") or "10"
+E2E_TIMEOUT, _E2E_TIMEOUT_INVALID = _int_or_default(_E2E_TIMEOUT_RAW, 10)
+E2E_TIMEOUT = min(60, max(5, E2E_TIMEOUT))
 
 # --- История E2E-проверок ----------------------------------------------------
 # Монитор (см. фейловер ниже) проверяет активный пресет не только ради
@@ -454,6 +458,13 @@ SYSTEM_SETTINGS: tuple[dict[str, Any], ...] = (
                 "(http:// или https://).",
     },
     {
+        "key": "NAIVEPANEL_E2E_TIMEOUT", "group": "E2E-проверка",
+        "label": "Таймаут E2E-пробы, с", "kind": "int",
+        "default": 10, "min": 5, "max": 60,
+        "hint": "Таймаут одной блокирующей операции пробы (connect / CONNECT / "
+                "TLS / GET), не общий дедлайн; 5–60 с.",
+    },
+    {
         "key": "NAIVEPANEL_E2E_KEEP", "group": "E2E-проверка",
         "label": "Записей E2E-истории", "kind": "int",
         "default": 2880, "min": 60,
@@ -586,6 +597,7 @@ def _system_setting_from_raw(spec: dict[str, Any], raw: str) -> Any:
 def _system_setting_runtime_value(key: str) -> Any:
     return {
         "NAIVEPANEL_E2E_URL": E2E_URL,
+        "NAIVEPANEL_E2E_TIMEOUT": E2E_TIMEOUT,
         "NAIVEPANEL_E2E_KEEP": E2E_KEEP,
         "NAIVEPANEL_WATCHDOG": WATCHDOG_ENABLED,
         "NAIVEPANEL_WATCHDOG_INTERVAL": WATCHDOG_INTERVAL,
@@ -708,7 +720,8 @@ __all__ = [
     "_WATCHDOG_RAW", "WATCHDOG_ENABLED", "_WATCHDOG_INTERVAL_RAW",
     "WATCHDOG_INTERVAL", "_WATCHDOG_INTERVAL_INVALID", "WATCHDOG_FLAP_MAX", "WATCHDOG_FLAP_WINDOW",
     "WATCHDOG_RECHECK_S",
-    "E2E_URL", "E2E_TIMEOUT", "E2E_HISTORY", "_E2E_KEEP_RAW", "E2E_KEEP",
+    "E2E_URL", "_E2E_TIMEOUT_RAW", "E2E_TIMEOUT", "_E2E_TIMEOUT_INVALID",
+    "E2E_HISTORY", "_E2E_KEEP_RAW", "E2E_KEEP",
     "UPTIME_HISTORY", "_UPTIME_KEEP_S", "_UPTIME_MIN_SPAN_S",
     "_E2E_KEEP_INVALID", "_E2E_TRIM_EVERY",
     "FAILOVER_CONF", "LISTENER_CONF", "LISTEN_MAX",

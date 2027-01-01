@@ -120,6 +120,10 @@ for f in panel/static/*.js; do node --check "$f"; done
   inline-script — theme bootstrap.
 - Секреты (`panel.conf`, `config.json`, `admin.pass`, `session.key`,
   `naivepanel-release.sec`) — 0600, не логировать и не коммитить.
+- E2E-проба: `NAIVEPANEL_E2E_TIMEOUT` (5–60 с, дефолт 10; системные
+  настройки и `panel.conf`) — таймаут каждой блокирующей операции
+  (connect/CONNECT/TLS/GET), не общий дедлайн; `_proxy_e2e_check` читает
+  `cfg.E2E_TIMEOUT` в момент вызова.
 - `requirements-runtime.txt` — не install-path на роутере: Flask/Waitress/
   bcrypt ставятся через `opkg`; файл нужен для CI и `pip-audit --strict`.
 - BusyBox/ash: избегай GNU-only флагов; `tar -J` может отсутствовать. Python
