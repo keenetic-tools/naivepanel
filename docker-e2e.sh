@@ -226,7 +226,6 @@ echo /opt/lib >> /etc/ld-musl-$(uname -m).path
 export PATH=/opt/bin:/opt/sbin:\$PATH
 export NAIVEPANEL_UPDATE_API=https://raw.githubusercontent.com/api
 export NAIVEPANEL_UPDATE_RAW=https://raw.githubusercontent.com
-export NAIVEPANEL_AUTOUPDATE=0
 echo "==> install: curl -fsSL .../install.sh | sh -s -- $AUTH_FLAG \$EXTRA"
 curl -fsSL https://raw.githubusercontent.com/keenetic-tools/naivepanel/$REF/install.sh | sh -s -- $AUTH_FLAG \$EXTRA
 echo "==> post-install state"
@@ -235,6 +234,16 @@ echo "smoke http_code=\$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1
 ls -l /opt/etc/rc.d/
 test -f /opt/etc/naive/panel/panel.conf && echo "panel.conf: present"
 grep -c '^#' /opt/etc/naive/panel/panel.conf >/dev/null && echo "panel.conf: template comments intact"
+# Автообновление по умолчанию включено, а в E2E фейковый GitHub API отдаёт
+# v0.49.1: без отключения фоновый цикл мог бы сам запустить self-update.
+# Пишем ключ в panel.conf (не env — иначе он попадёт в env-источники
+# /api/system-settings) и перезапускаем панель до 60-секундной задержки цикла.
+printf '\nNAIVEPANEL_AUTOUPDATE="0"\n' >> /opt/etc/naive/panel/panel.conf
+/opt/etc/init.d/S99naivepanel restart >/dev/null 2>&1
+for i in \$(seq 1 30); do
+  curl -s -o /dev/null http://127.0.0.1:8089/api/status && break
+  sleep 1
+done
 
 echo "==> API checks (CSRF + write-only password)"
 H='-H X-Requested-With:naivepanel'

@@ -64,7 +64,8 @@ def test_ci_shellcheck_covers_all_release_scripts():
 
 def test_docker_e2e_disables_autoupdate():
     script = (APP_DIR / "docker-e2e.sh").read_text(encoding="utf-8")
-    assert "export NAIVEPANEL_AUTOUPDATE=0" in script
+    assert 'NAIVEPANEL_AUTOUPDATE="0"' in script
+    assert "export NAIVEPANEL_AUTOUPDATE=0" not in script
 
 
 def test_e2e_runs_nightly_and_on_tags():
