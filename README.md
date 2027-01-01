@@ -185,7 +185,8 @@ HTML page — no CDN, no build step. MIT-licensed.
 - Автообновление панели и naive: фоновый поток раз в 24 ч (интервал
   настраивается) сам проверяет и ставит новые версии; по умолчанию включено,
   выключается в «Настройках → Системные настройки» (`NAIVEPANEL_AUTOUPDATE`,
-  `NAIVEPANEL_AUTOUPDATE_INTERVAL`), итоги приходят в Telegram/webhook; ручной
+  `NAIVEPANEL_AUTOUPDATE_INTERVAL`), итоги приходят в Telegram/webhook; статус
+  виден в «Система → Панель» («автообновление: вкл · 24ч» / «выкл»); ручной
   откат выключает автообновление (см. «Автообновление»).
 - Статистика аптайма (2.3): строка «аптайм» в статус-карте — серия текущего
   запуска («39д 16ч») плюс % времени с работающим процессом naive за 24ч/7д
@@ -291,7 +292,7 @@ HTML page — no CDN, no build step. MIT-licensed.
 
 | Метод | Путь | Что делает |
 |-------|------|------------|
-| `GET` | `/api/status` | `{active, current, init_present, init_script, pid, uptime, version, watchdog, failover, listeners, connections}`; `listeners` — компактный `{listen, migration, invalid, stopped}`; `connections` — `{established, clients}` или `null`: `established` включает loopback (трафик локального форвардера), `clients` — только уникальные не-loopback адреса; `uptime_stats` — `{day:{pct,observed_s}\|null, week:…, restarts_day}` из журнала переходов; `panel:{started}` — момент старта процесса (UI отличает перезапущенную панель, когда версия не меняется); `runtime` — `{state: ok\|broken\|unknown, reason, detail, missing, hint}`: сможет ли **свежий** интерпретатор поднять панель после рестарта (`broken` → баннер «Панель не запустится после перезапуска», см. «Сломанный рантайм»); пока на диске ничего не менялось, пробник не форкается |
+| `GET` | `/api/status` | `{active, current, init_present, init_script, pid, uptime, version, watchdog, autoupdate, failover, listeners, connections}`; `autoupdate` — `{enabled, interval_h}`: состояние автообновления панели/naive (учитывает runtime-выключение после отката) и интервал проверки в часах; `listeners` — компактный `{listen, migration, invalid, stopped}`; `connections` — `{established, clients}` или `null`: `established` включает loopback (трафик локального форвардера), `clients` — только уникальные не-loopback адреса; `uptime_stats` — `{day:{pct,observed_s}\|null, week:…, restarts_day}` из журнала переходов; `panel:{started}` — момент старта процесса (UI отличает перезапущенную панель, когда версия не меняется); `runtime` — `{state: ok\|broken\|unknown, reason, detail, missing, hint}`: сможет ли **свежий** интерпретатор поднять панель после рестарта (`broken` → баннер «Панель не запустится после перезапуска», см. «Сломанный рантайм»); пока на диске ничего не менялось, пробник не форкается |
 | `GET` | `/api/configs` | список пресетов `{name, active, listen, proxy, username}`; `proxy` замаскирован (`https://user:***@host`), ответ `no-store` |
 | `GET` | `/api/configs/<name>` | полный JSON-конфиг пресета **без пароля** (upstream/username разобраны из proxy-URI для любой схемы https/http/quic, ответ `no-store`) |
 | `POST` | `/api/configs` | создать пресет; `listen` из тела игнорируется — подставляется текущий общий из `listener.json` |

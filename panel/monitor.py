@@ -768,6 +768,8 @@ def _status() -> dict[str, Any]:
         "init_script": str(cfg.INIT_SCRIPT),
         "init_present": has_init,
         "watchdog": _watchdog.snapshot(),
+        "autoupdate": {"enabled": bool(cfg.AUTOUPDATE_ENABLED),
+                       "interval_h": cfg.AUTOUPDATE_INTERVAL},
         "failover": _failover.snapshot(),
         "listeners": {**lst.status_block(),
                       "stopped": (cfg.STOP_MARKER.exists()

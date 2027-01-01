@@ -4832,6 +4832,25 @@ def _auto_rec(monkeypatch, m):
     return calls
 
 
+def test_status_reports_autoupdate_state(client, app, monkeypatch):
+    d = client.get("/api/status").get_json()
+    assert d["autoupdate"] == {"enabled": True, "interval_h": 24}
+    monkeypatch.setattr(app.cfg, "AUTOUPDATE_ENABLED", False)
+    monkeypatch.setattr(app.cfg, "AUTOUPDATE_INTERVAL", 6)
+    d = client.get("/api/status").get_json()
+    assert d["autoupdate"] == {"enabled": False, "interval_h": 6}
+
+
+def test_ui_system_panel_shows_autoupdate_status():
+    js = UI_JS.read_text(encoding="utf-8")
+    body = js.split("function renderStatus(st) {", 1)[1].split("\n}\n", 1)[0]
+    assert "st.autoupdate" in body
+    assert "['автообновление'," in body
+    assert "' · ' + au.interval_h + 'ч'" in body
+    assert "Автообновление панели и naive включено" in body
+    assert "Автообновление выключено" in body
+
+
 def test_autoupdate_cycle_panel_newer_starts_panel_only(app, monkeypatch):
     calls = _auto_rec(monkeypatch, app)
     monkeypatch.setattr(app.upd, "_latest_release",

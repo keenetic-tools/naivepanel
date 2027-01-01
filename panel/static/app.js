@@ -1786,9 +1786,20 @@ function renderStatus(st) {
        : st.watchdog.enabled ? 'вкл' + (st.watchdog.restarts ? ' · ↻'+st.watchdog.restarts : '')
        : 'выкл')
     : '—';
+  const au = st.autoupdate;
+  const auOn = !!(au && au.enabled);
+  const auVal = au
+    ? (auOn ? 'вкл' + (au.interval_h != null ? ' · ' + au.interval_h + 'ч' : '') : 'выкл')
+    : '—';
+  const auTip = auOn
+    ? 'Автообновление панели и naive включено: проверка и установка новых версий'
+      + (au.interval_h != null ? ' раз в ' + au.interval_h + ' ч' : '')
+      + '; настраивается в «Настройках → Системные настройки»'
+    : 'Автообновление выключено в «Настройках → Системные настройки» или после ручного отката';
   const sysRows = [
     ['версия', 'v'+escapeHtml(st.version || '?')],
     ['watchdog', '<span title="'+wdTip+'">'+wdVal+'</span>'],
+    ['автообновление', '<span title="'+escapeHtml(auTip)+'">'+auVal+'</span>'],
   ];
   const sysHtml = sysRows.map(([k, v]) =>
     '<div class="kv"><span>'+k+'</span><b>'+v+'</b></div>').join('');
