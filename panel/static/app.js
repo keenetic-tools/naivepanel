@@ -785,6 +785,12 @@ function flash(msg, ok, ms) {
   setTimeout(() => t.remove(), ms || (ok ? 5000 : 9000));
 }
 
+function flashAfterReload(msg, ok) {
+  if (!msg) return;
+  try { sessionStorage.setItem('npFlashAfterReload', JSON.stringify({msg, ok: !!ok})); }
+  catch (e) { /* приватный режим / запрет storage */ }
+}
+
 // --- Тема: data-theme выставлен bootstrap-скриптом (localStorage или
 // системная), клик фиксирует выбор в localStorage. ---------------------
 const THEME_KEY = 'naivepanel-theme';
@@ -3884,9 +3890,12 @@ async function rollbackPanel() {
   const want = String(d.target || ver).replace(/^v/, '');
   resetUpdateDialog(true);  // rollback
   $('updTitle').textContent = 'Откат панели';
-  $('updMsg').textContent = 'Откат панели на v' + want + '…';
+  $('updMsg').textContent = 'Откат панели на v' + want + '…'
+    + (d.warning ? ' — ' + d.warning : '');
   $('updDlg').showModal();
-  flash('Откат до v' + want + ' запущен', true);
+  if (d.warning) flash(d.warning, false, 12000);
+  else flash('Откат до v' + want + ' запущен', true);
+  if (d.warning) flashAfterReload(d.warning, false);
   const t0 = Date.now(), deadline = t0 + 120000; // файлы локальные — 2 мин за глаза
   let wentDown = false;
   for (;;) {
@@ -3928,6 +3937,7 @@ async function rollbackBinary() {
     flash('Бинарник откачен на ' + (d.restored || '?')
           + (d.restarted ? ' — сервис перезапущен' : ''), true);
   }
+  if (d.warning) flash(d.warning, false, 12000);
   await loadRollback();
   await checkNaive(true);
   await refreshAll();
@@ -4337,6 +4347,13 @@ skipCloseOnTab($('listenerTitle'), () => $('listenerDlg').querySelector('[data-l
 // исполнении. DOMContentLoaded приходит, когда они выполнились, — тогда ядро
 // берётся за опрос и вызывает уже зарегистрированные хуки расширений.
 function boot() {
+  try {
+    const pendingFlash = JSON.parse(sessionStorage.getItem('npFlashAfterReload') || 'null');
+    if (pendingFlash && pendingFlash.msg) {
+      sessionStorage.removeItem('npFlashAfterReload');
+      flash(pendingFlash.msg, pendingFlash.ok);
+    }
+  } catch (e) { /* storage недоступен или битый JSON */ }
   setupChainDnD();
   renderLogSrc();
   document.addEventListener('close', (e) => extRestoreOpenFocus(e.target), true);

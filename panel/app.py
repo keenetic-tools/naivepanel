@@ -16,7 +16,6 @@ import queue
 import shutil
 import socket
 import subprocess
-import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -988,106 +987,14 @@ def api_update_check():
             mon._EXPENSIVE_SEM.release()
 
 
-def _spawn_panel_installer(tag: str, repair: bool = False) -> dict[str, Any]:
-    """Отсоединённо запустить `install.sh --yes --from-update --ref <tag>`.
-
-    Общий запуск для /api/update/apply (новый релиз) и /api/update/repair
-    (переустановка текущей версии: установщик проверяет зависимости СВЕЖИМ
-    интерпретатором и чинит их — deps_check в install.sh). Установщик
-    скачивает файлы тега, сверяет подпись и SHA256SUMS, ставит их и в конце
-    сам делает `S99naivepanel restart` — Flask-процесс умирает посреди
-    установки, поэтому ребёнок живёт в новой сессии (как /api/panel/restart).
-
-    Скачивание install.sh — до лока: секунды ожидания не должны блокировать
-    конкурентный запрос, который после re-check под локом получит честный 409.
-    """
-    kind = "repair" if repair else "self-update"
-    installer = _download_installer(tag)
-    with upd._UPDATE_LAUNCH_LOCK:
-        state = upd._update_state()
-        if state.get("phase") == "running" and not state.get("stale"):
-            abort(409, description=f"update to {state.get('target')} already in "
-                                   f"progress — installer log: {cfg.UPDATE_LOG}")
-        _abort_if_ext_operation_running()
-        try:
-            cfg.PANEL_DIR.mkdir(parents=True, exist_ok=True)
-            # бэкап заменяемых файлов — для отката из UI после неудачного апдейта.
-            # Ремонт ставит ту же версию: её «бэкап» был бы бессмысленной строкой
-            # в списке отката (сервер и так отвергает откат на себя)
-            if not repair:
-                upd._backup_panel_files()
-            stage = cfg.PANEL_DIR / ".update-install.sh"
-            stage.write_text(installer, encoding="utf-8")
-            os.chmod(stage, 0o700)
-            cfg.UPDATE_LOG.parent.mkdir(parents=True, exist_ok=True)
-            # Пролог панелью, а не установщиком: реальный кейс (v0.9.0, роутер) —
-            # ребёнок умер до первой строки скрипта (OOM при exec) и лог остался
-            # пустым, ничего не отличалось от «лог не создан». Теперь пустой лог
-            # после пролога сам по себе диагноз.
-            cfg.UPDATE_LOG.write_text(
-                f"== {kind} {cfg.APP_VERSION} -> {tag}, "
-                f"spawn {time.strftime('%Y-%m-%d %H:%M:%S')}\n",
-                encoding="utf-8")
-        except OSError as exc:
-            abort(500, description=f"cannot prepare update: {exc}")
-        # Команда фиксированная, а tag и пути передаются ЧЕРЕЗ ОКРУЖЕНИЕ
-        # (NP_STAGE/NP_TAG/NP_LOG), не argv после -c: busybox на Keenetic
-        # (Entware) не передаёт позиционные аргументы после `sh -c 'строка'`
-        # — реальные $1..$3 оказываются пустыми, и v0.9.0–v0.9.1 умирали
-        # молча, не сумев открыть `>>""` (кейс тихой смерти self-update).
-        # Обёртка без exec дожидается установщика, дописывает его exit-код
-        # в лог и возвращает его waiter'у: мгновенная смерть не невидима.
-        # --from-update: установщик не трогает бинарник naive и проверяет
-        # python/deps одним форком СВЕЖЕГО интерпретатора — работающая панель
-        # не доказывает, что рестарт её поднимет (opkg upgrade мог сменить
-        # Python); не поднимет — он умирает до подмены файлов.
-        # NP_EXT — установленные расширения через запятую: они выходят тем же
-        # тегом, что и панель, и обновляются вместе с ней (install.sh --ext).
-        # Установщик перезапускает панель: файловые ключи panel.conf ему не
-        # передаются (cfg.child_env) — преемник перечитает их из файла.
-        env = cfg.child_env({
-            "NP_STAGE": str(stage), "NP_TAG": tag, "NP_LOG": str(cfg.UPDATE_LOG),
-            "NP_EXT": ",".join(ext.installed_ids())})
-        try:
-            proc = subprocess.Popen(  # nosec B603
-                ["/bin/sh", "-c",
-                 '/bin/sh "$NP_STAGE" --yes --from-update --ref "$NP_TAG" '
-                 '--ext "${NP_EXT:-}" '
-                 '>>"$NP_LOG" 2>&1; '
-                 'rc=$?; echo "installer exit code: $rc" >>"$NP_LOG"; exit "$rc"'],
-                env=env,
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                start_new_session=True,
-            )
-        except OSError as exc:
-            # спавн не удался — не оставляем «ничего не происходило»:
-            # фиксируем failed в той же критической секции
-            upd._update_state_write({"phase": "failed", "target": tag,
-                                 "finished": time.time(),
-                                 "error": f"cannot spawn installer: {exc}"})
-            abort(500, description=f"cannot spawn installer: {exc}")
-        # pid в state: умерший установщик распознаётся при следующем же запросе,
-        # а не через 15 минут (upd._update_state помечает такой state «failed»)
-        started = time.time()
-        running = {"phase": "running", "target": tag, "started": started,
-                   "pid": proc.pid, "boot_id": upd._boot_id()}
-        if repair:
-            running.update(repair=True, panel_pid=os.getpid())
-        upd._update_state_write(running)
-        upd._start_update_waiter(proc, tag, started)
-    return {"started": True, "attempt_started": started,
-            "target": tag, "current": cfg.APP_VERSION,
-            "pid": proc.pid, "log": str(cfg.UPDATE_LOG)}
-
-
 def _abort_if_ext_operation_running() -> None:
     """Операция с расширением идёт — второй установщик/откат не запускаем.
 
     Вызывается под upd._UPDATE_LAUNCH_LOCK: гейт симметричен — ext-операция
     проверяет update state, а update/repair/rollback — ext-op.state.
     """
-    running = ext.op_state()
-    if running.get("phase") == "running" and not running.get("stale"):
+    running = upd._ext_operation_running()
+    if running is not None:
         abort(409, description="extension operation already in progress "
                                f"({running.get('op')} {running.get('id')})")
 
@@ -1095,10 +1002,9 @@ def _abort_if_ext_operation_running() -> None:
 def _download_installer(tag: str) -> str:
     """install.sh нужного тега — до лока: сеть не должна держать лок."""
     try:
-        return mon._http_get(f"{cfg.UPDATE_RAW_BASE}/{cfg.UPDATE_REPO}/{tag}/install.sh",
-                             timeout=30.0)
-    except RuntimeError as exc:
-        abort(502, description=f"cannot download install.sh@{tag}: {exc}")
+        return upd._download_installer(tag)
+    except upd.UpdateLaunchError as exc:
+        abort(exc.code, description=exc.description)
 
 
 def _spawn_ext_installer(op: str, install_ids: list[str],
@@ -1324,7 +1230,10 @@ def api_update_apply():
     except RuntimeError as exc:
         abort(502, description=str(exc))
     tag = rel["tag"]
-    d = _spawn_panel_installer(tag)
+    try:
+        d = upd._spawn_panel_installer(tag)
+    except upd.UpdateLaunchError as exc:
+        abort(exc.code, description=exc.description)
     app.logger.warning("self-update to %s triggered by %s", tag, request.remote_addr)
     sec._audit("update.apply", target=tag)
     return jsonify(d), 202
@@ -1346,7 +1255,10 @@ def api_update_repair():
     tag = f"v{cfg.APP_VERSION}"
     if not cfg._TAG_RE.match(tag):
         abort(409, description="repair needs a released vX.Y.Z build")
-    d = _spawn_panel_installer(tag, repair=True)
+    try:
+        d = upd._spawn_panel_installer(tag, repair=True)
+    except upd.UpdateLaunchError as exc:
+        abort(exc.code, description=exc.description)
     app.logger.warning("runtime repair (reinstall %s) triggered by %s",
                        tag, request.remote_addr)
     sec._audit("update.repair", target=tag)
@@ -1454,33 +1366,14 @@ def api_naive_update():
     except (RuntimeError, ValueError) as exc:
         abort(502, description=str(exc))
     tag = rel["tag"]
-    with upd._NAIVE_UPDATE_LAUNCH_LOCK:
-        st = upd._naive_state()
-        if st.get("phase") == "running" and not st.get("stale"):
-            abort(409, description=f"naive update to {st.get('target')} already "
-                                   f"in progress — log: {cfg.NAIVE_UPDATE_LOG}")
-        try:
-            cfg.NAIVE_UPDATE_LOG.parent.mkdir(parents=True, exist_ok=True)
-            cfg.NAIVE_UPDATE_LOG.write_text(
-                f"== naive binary update -> {tag}, "
-                f"{time.strftime('%Y-%m-%d %H:%M:%S')}\n", encoding="utf-8")
-        except OSError:
-            pass  # лог не критичен
-        upd._naive_state_write({"phase": "running", "target": tag,
-                            "started": time.time()})
-        try:
-            threading.Thread(target=upd._naive_update_worker, name="naive-update",
-                             daemon=True).start()
-        except RuntimeError as exc:
-            # поток не создался — не висеть «running» до тайм-аута stale
-            upd._naive_state_write({"phase": "failed", "target": tag,
-                                "finished": time.time(),
-                                "error": f"cannot start worker: {exc}"})
-            abort(500, description=f"cannot start update worker: {exc}")
+    try:
+        d = upd._start_naive_update(tag)
+    except upd.UpdateLaunchError as exc:
+        abort(exc.code, description=exc.description)
     app.logger.warning("naive binary update to %s triggered by %s",
                        tag, request.remote_addr)
     sec._audit("naive.update", target=tag)
-    return jsonify({"started": True, "target": tag, "log": str(cfg.NAIVE_UPDATE_LOG)}), 202
+    return jsonify(d), 202
 
 
 @app.route("/api/naive/status")
@@ -1641,12 +1534,14 @@ def api_rollback_post():
         upd._update_state_write({"phase": "running", "target": version,
                              "started": time.time(), "pid": proc.pid,
                              "rollback": True})
+        warn = upd._disable_autoupdate_after_rollback()
     app.logger.warning("rollback to %s triggered by %s", version,
                        request.remote_addr)
     sec._audit("rollback.panel", target=version)
     return jsonify({"started": True, "target": version,
                     "current": cfg.APP_VERSION, "restored": restored,
-                    "log": str(cfg.UPDATE_LOG)}), 202
+                    "log": str(cfg.UPDATE_LOG),
+                    "autoupdate_disabled": True, "warning": warn}), 202
 
 
 @app.route("/api/rollback/<version>", methods=["DELETE"])

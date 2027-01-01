@@ -226,6 +226,7 @@ echo /opt/lib >> /etc/ld-musl-$(uname -m).path
 export PATH=/opt/bin:/opt/sbin:\$PATH
 export NAIVEPANEL_UPDATE_API=https://raw.githubusercontent.com/api
 export NAIVEPANEL_UPDATE_RAW=https://raw.githubusercontent.com
+export NAIVEPANEL_AUTOUPDATE=0
 echo "==> install: curl -fsSL .../install.sh | sh -s -- $AUTH_FLAG \$EXTRA"
 curl -fsSL https://raw.githubusercontent.com/keenetic-tools/naivepanel/$REF/install.sh | sh -s -- $AUTH_FLAG \$EXTRA
 echo "==> post-install state"

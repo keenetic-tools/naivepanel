@@ -33,9 +33,190 @@ from flask import abort, jsonify, request
 from panel import config as cfg
 from panel import monitor as mon
 from panel import presets as pres
+from panel import security as sec
 from panel import service as svc
 
 log = logging.getLogger("naivepanel")
+
+
+class UpdateLaunchError(Exception):
+    """Отказ запуска обновления: code — HTTP-код для роута, description — текст."""
+
+    def __init__(self, code: int, description: str) -> None:
+        super().__init__(description)
+        self.code = code
+        self.description = description
+
+
+def _download_installer(tag: str) -> str:
+    """install.sh нужного тега — до лока: сеть не должна держать лок."""
+    try:
+        return mon._http_get(f"{cfg.UPDATE_RAW_BASE}/{cfg.UPDATE_REPO}/{tag}/install.sh",
+                             timeout=30.0)
+    except RuntimeError as exc:
+        raise UpdateLaunchError(
+            502, f"cannot download install.sh@{tag}: {exc}") from exc
+
+
+def _ext_operation_running() -> dict[str, Any] | None:
+    """Идущая операция с расширением (локальный импорт: extensions -> updates)."""
+    from panel import extensions as ext
+    running = ext.op_state()
+    if running.get("phase") == "running" and not running.get("stale"):
+        return running
+    return None
+
+
+def _spawn_panel_installer(tag: str, repair: bool = False,
+                           auto: bool = False) -> dict[str, Any]:
+    """Отсоединённо запустить `install.sh --yes --from-update --ref <tag>`.
+
+    Общий запуск для /api/update/apply, /api/update/repair и автообновления:
+    скачивает install.sh (до лока), проверяет state/операции расширений, делает
+    бэкап, пишет лог и spawn'ит установщик в новой сессии. Установщик в конце
+    сам перезапускает панель, поэтому ошибки — через UpdateLaunchError для
+    роутов и фонового цикла.
+    """
+    from panel import extensions as ext
+    kind = "repair" if repair else "self-update"
+    installer = _download_installer(tag)
+    with _UPDATE_LAUNCH_LOCK:
+        state = _update_state()
+        if state.get("phase") == "running" and not state.get("stale"):
+            raise UpdateLaunchError(
+                409, f"update to {state.get('target')} already in "
+                     f"progress — installer log: {cfg.UPDATE_LOG}")
+        ext_op = _ext_operation_running()
+        if ext_op is not None:
+            raise UpdateLaunchError(
+                409, "extension operation already in progress "
+                     f"({ext_op.get('op')} {ext_op.get('id')})")
+        try:
+            cfg.PANEL_DIR.mkdir(parents=True, exist_ok=True)
+            # бэкап заменяемых файлов — для отката из UI после неудачного апдейта.
+            # Ремонт ставит ту же версию: её «бэкап» был бы бессмысленной строкой
+            # в списке отката (сервер и так отвергает откат на себя)
+            if not repair:
+                _backup_panel_files()
+            stage = cfg.PANEL_DIR / ".update-install.sh"
+            stage.write_text(installer, encoding="utf-8")
+            os.chmod(stage, 0o700)
+            cfg.UPDATE_LOG.parent.mkdir(parents=True, exist_ok=True)
+            # Пролог панелью, а не установщиком: реальный кейс (v0.9.0, роутер) —
+            # ребёнок умер до первой строки скрипта (OOM при exec) и лог остался
+            # пустым, ничего не отличалось от «лог не создан». Теперь пустой лог
+            # после пролога сам по себе диагноз.
+            cfg.UPDATE_LOG.write_text(
+                f"== {kind} {cfg.APP_VERSION} -> {tag}, "
+                f"spawn {time.strftime('%Y-%m-%d %H:%M:%S')}\n",
+                encoding="utf-8")
+        except OSError as exc:
+            raise UpdateLaunchError(500, f"cannot prepare update: {exc}") from exc
+        # Команда фиксированная, а tag и пути передаются ЧЕРЕЗ ОКРУЖЕНИЕ
+        # (NP_STAGE/NP_TAG/NP_LOG), не argv после -c: busybox на Keenetic
+        # (Entware) не передаёт позиционные аргументы после `sh -c 'строка'`
+        # — реальные $1..$3 оказываются пустыми, и v0.9.0–v0.9.1 умирали
+        # молча, не сумев открыть `>>""` (кейс тихой смерти self-update).
+        # Обёртка без exec дожидается установщика, дописывает его exit-код
+        # в лог и возвращает его waiter'у: мгновенная смерть не невидима.
+        # --from-update: установщик не трогает бинарник naive и проверяет
+        # python/deps одним форком СВЕЖЕГО интерпретатора — работающая панель
+        # не доказывает, что рестарт её поднимет (opkg upgrade мог сменить
+        # Python); не поднимет — он умирает до подмены файлов.
+        # NP_EXT — установленные расширения через запятую: они выходят тем же
+        # тегом, что и панель, и обновляются вместе с ней (install.sh --ext).
+        # Установщик перезапускает панель: файловые ключи panel.conf ему не
+        # передаются (cfg.child_env) — преемник перечитает их из файла.
+        env = cfg.child_env({
+            "NP_STAGE": str(stage), "NP_TAG": tag, "NP_LOG": str(cfg.UPDATE_LOG),
+            "NP_EXT": ",".join(ext.installed_ids())})
+        try:
+            proc = subprocess.Popen(  # nosec B603
+                ["/bin/sh", "-c",
+                 '/bin/sh "$NP_STAGE" --yes --from-update --ref "$NP_TAG" '
+                 '--ext "${NP_EXT:-}" '
+                 '>>"$NP_LOG" 2>&1; '
+                 'rc=$?; echo "installer exit code: $rc" >>"$NP_LOG"; exit "$rc"'],
+                env=env,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except OSError as exc:
+            # спавн не удался — не оставляем «ничего не происходило»:
+            # фиксируем failed в той же критической секции
+            failed = {"phase": "failed", "target": tag,
+                      "finished": time.time(),
+                      "error": f"cannot spawn installer: {exc}"}
+            if auto:
+                failed["auto"] = True
+            _emit_auto_update_result(failed)
+            _update_state_write(failed)
+            raise UpdateLaunchError(
+                500, f"cannot spawn installer: {exc}") from exc
+        # pid в state: умерший установщик распознаётся при следующем же запросе,
+        # а не через 15 минут (upd._update_state помечает такой state «failed»)
+        started = time.time()
+        running = {"phase": "running", "target": tag, "started": started,
+                   "pid": proc.pid, "boot_id": _boot_id()}
+        if repair:
+            running.update(repair=True, panel_pid=os.getpid())
+        if auto:
+            running["auto"] = True
+            running["from"] = cfg.APP_VERSION
+        _update_state_write(running)
+        _start_update_waiter(proc, tag, started)
+    return {"started": True, "attempt_started": started,
+            "target": tag, "current": cfg.APP_VERSION,
+            "pid": proc.pid, "log": str(cfg.UPDATE_LOG)}
+
+
+def _emit_auto_naive_result(st: dict[str, Any], text: str) -> None:
+    """Озвучить итог авто-обновления naive ровно один раз (флаг notified)."""
+    if not st.get("auto") or st.get("notified"):
+        return
+    event = ("auto_update_naive_done" if st.get("phase") == "done"
+             else "auto_update_naive_failed")
+    mon._notify(event, text, dedupe_s=3600)
+    st["notified"] = True
+
+
+def _start_naive_update(tag: str, auto: bool = False) -> dict[str, Any]:
+    """Запустить фоновый воркер обновления naive (общий для роута и цикла)."""
+    with _NAIVE_UPDATE_LAUNCH_LOCK:
+        st = _naive_state()
+        if st.get("phase") == "running" and not st.get("stale"):
+            raise UpdateLaunchError(
+                409, f"naive update to {st.get('target')} already "
+                     f"in progress — log: {cfg.NAIVE_UPDATE_LOG}")
+        try:
+            cfg.NAIVE_UPDATE_LOG.parent.mkdir(parents=True, exist_ok=True)
+            cfg.NAIVE_UPDATE_LOG.write_text(
+                f"== naive binary update -> {tag}, "
+                f"{time.strftime('%Y-%m-%d %H:%M:%S')}\n", encoding="utf-8")
+        except OSError:
+            pass  # лог не критичен
+        running = {"phase": "running", "target": tag, "started": time.time()}
+        if auto:
+            running["auto"] = True
+        _naive_state_write(running)
+        try:
+            threading.Thread(target=_naive_update_worker, name="naive-update",
+                             daemon=True).start()
+        except RuntimeError as exc:
+            # поток не создался — не висеть «running» до тайм-аута stale
+            failed = {"phase": "failed", "target": tag,
+                      "finished": time.time(),
+                      "error": f"cannot start worker: {exc}"}
+            if auto:
+                failed["auto"] = True
+                _emit_auto_naive_result(
+                    failed,
+                    f"⚠️ Автообновление naive до {tag} не удалось: "
+                    f"{failed['error']}")
+            _naive_state_write(failed)
+            raise UpdateLaunchError(
+                500, f"cannot start update worker: {exc}") from exc
+    return {"started": True, "target": tag, "log": str(cfg.NAIVE_UPDATE_LOG)}
 
 
 # --- Self-update: проверка и установка обновлений из UI ---------------------
@@ -153,6 +334,7 @@ def _start_update_waiter(proc: subprocess.Popen, target: str,
                     st.update({"phase": "failed", "finished": time.time(),
                                "exit_code": rc,
                                "error": f"installer exited with code {rc}"})
+                    _emit_auto_update_result(st)
                     _update_state_write(st)
         finally:
             with _UPDATE_LAUNCH_LOCK:
@@ -201,6 +383,27 @@ def _pid_alive(pid: Any) -> bool:
     return True
 
 
+def _emit_auto_update_result(st: dict[str, Any]) -> None:
+    """Озвучить итог авто-обновления панели ровно один раз (флаг notified)."""
+    if not st.get("auto") or st.get("notified"):
+        return
+    phase = st.get("phase")
+    tag = str(st.get("target") or "")
+    if phase == "done":
+        frm = str(st.get("from") or "")
+        text = (f"✅ Панель обновлена автоматически: v{frm} → {tag}"
+                if frm else f"✅ Панель обновлена автоматически: {tag}")
+        mon._notify("auto_update_panel_done", text, dedupe_s=3600)
+    elif phase == "failed":
+        err = str(st.get("error") or "неизвестная ошибка")
+        mon._notify("auto_update_panel_failed",
+                    f"⚠️ Автообновление панели до {tag} не удалось: {err}",
+                    dedupe_s=3600)
+    else:
+        return
+    st["notified"] = True
+
+
 def _update_state() -> dict[str, Any]:
     """Состояние обновления с самодиагностикой после рестарта панели.
 
@@ -221,17 +424,20 @@ def _update_state() -> dict[str, Any]:
         if st.get("phase") == "running":
             if (str(st.get("target") or "").lstrip("vV") == cfg.APP_VERSION
                     and st.get("panel_pid") != os.getpid()):
-                _update_state_write({**st, "phase": "done", "finished": time.time()})
-                st["phase"] = "done"
+                st = {**st, "phase": "done", "finished": time.time()}
+                _emit_auto_update_result(st)
+                _update_state_write(st)
             elif (st.get("boot_id") and (current_boot := _boot_id())
                   and st["boot_id"] != current_boot):
                 st.update({"phase": "failed", "finished": time.time(),
                            "error": "update interrupted by router reboot"})
+                _emit_auto_update_result(st)
                 _update_state_write(st)
             elif not _pid_alive(st.get("pid")):
                 if (st.get("pid"), st.get("started")) not in _UPDATE_WAITERS:
                     st.update({"phase": "failed", "finished": time.time(),
                                "error": "installer process is not running"})
+                    _emit_auto_update_result(st)
                     _update_state_write(st)
             elif time.time() - float(st.get("started") or 0) > cfg._UPDATE_STALE_S:
                 st["stale"] = True
@@ -534,6 +740,11 @@ def _naive_update_worker() -> None:
     и перезапустили сервис, если он работал. Любой сбой до rename не трогает
     рабочий бинарник; прежний образ остаётся бэкапом naive.previous.
     """
+    st0 = _naive_state_read()
+    auto = bool(st0.get("auto"))
+    target0 = str(st0.get("target") or "")
+    prev_tag = _naive_read(cfg.NAIVE_TAG) or ""
+    tag = target0
     try:
         rel = _naive_release()
         tag = rel["tag"]
@@ -596,18 +807,133 @@ def _naive_update_worker() -> None:
             restart_rc = rst["rc"]
             restarted = restart_rc == 0  # как в rollback: rc==0 или честный провал
             _naive_log(f"service restart rc={restart_rc}")
-        _naive_state_write({"phase": "done", "target": tag,
-                            "finished": time.time(), "version": new_ver,
-                            "restarted": restarted, "restart_rc": restart_rc})
+        done = {"phase": "done", "target": tag,
+                "finished": time.time(), "version": new_ver,
+                "restarted": restarted, "restart_rc": restart_rc}
+        if auto:
+            done["auto"] = True
+            text = (f"✅ naive обновлён автоматически: "
+                    f"{prev_tag or '—'} → {tag}")
+            if was_active and not restarted:
+                text += f"; сервис не перезапущен (rc={restart_rc})"
+            _emit_auto_naive_result(done, text)
+        _naive_state_write(done)
         log.info("naive binary updated to %s (%s)", tag, name)
     except Exception as exc:  # любая ошибка воркера — в state и лог, не в панель
         _naive_log(f"failed: {exc}")
         log.warning("naive update failed", exc_info=True)
-        _naive_state_write({"phase": "failed", "error": str(exc)[:500],
-                            "finished": time.time()})
+        err = str(exc)[:500]
+        failed = {"phase": "failed", "target": tag, "error": err,
+                  "finished": time.time()}
+        if auto:
+            failed["auto"] = True
+            text = (f"⚠️ Автообновление naive до {tag} не удалось: {err}"
+                    if tag else f"⚠️ Автообновление naive не удалось: {err}")
+            _emit_auto_naive_result(failed, text)
+        _naive_state_write(failed)
 
 
 _naive_check_cache: dict[str, Any] = {}
+
+
+# --- Автообновление: фоновый цикл проверки и установки ----------------------
+
+_AUTOUPDATE_FIRST_DELAY_S = 60.0
+
+
+def _tag_failed(state: dict[str, Any], tag: str) -> bool:
+    """Провал именно этого тега: авто-цикл повторно его не пробует."""
+    return state.get("phase") == "failed" and state.get("target") == tag
+
+
+def _autoupdate_busy() -> bool:
+    """Идёт обновление или операция расширения — авто-цикл ждёт."""
+    panel = _update_state()
+    if panel.get("phase") == "running" and not panel.get("stale"):
+        return True
+    naive = _naive_state()
+    if naive.get("phase") == "running" and not naive.get("stale"):
+        return True
+    return _ext_operation_running() is not None
+
+
+def _autoupdate_cycle() -> None:
+    """Один проход автообновления: панель, затем naive (если панель не ставится)."""
+    if not cfg.AUTOUPDATE_ENABLED or _autoupdate_busy():
+        return
+    try:
+        rel = _latest_release()
+    except (RuntimeError, ValueError) as exc:
+        log.warning("autoupdate: cannot resolve panel release: %s", exc)
+    else:
+        tag = rel["tag"]
+        if (_ver_key(tag) > _ver_key(cfg.APP_VERSION)
+                and not _tag_failed(_update_state_read(), tag)):
+            if not cfg.AUTOUPDATE_ENABLED or _autoupdate_busy():
+                return
+            try:
+                _spawn_panel_installer(tag, auto=True)
+            except UpdateLaunchError as exc:
+                log.warning("autoupdate: panel update to %s not started: %s",
+                            tag, exc.description)
+            else:
+                sec._audit("update.auto_apply", actor="auto-update", target=tag)
+                log.warning("self-update to %s triggered by auto-update", tag)
+                return
+    if not cfg.AUTOUPDATE_ENABLED or _autoupdate_busy():
+        return
+    try:
+        rel = _naive_release()
+    except (RuntimeError, ValueError) as exc:
+        log.warning("autoupdate: cannot resolve naive release: %s", exc)
+        return
+    tag = rel["tag"]
+    version = _naive_bin_version()
+    cur_tag = _naive_read(cfg.NAIVE_TAG)
+    cur = (_naive_ver_key(cur_tag) if cur_tag
+           else (_naive_ver_key(version) if version else None))
+    if cur is not None and _naive_ver_key(tag) <= cur:
+        return
+    if _tag_failed(_naive_state_read(), tag):
+        return
+    build = _naive_read(cfg.NAIVE_BUILD) or ""
+    target = build.removesuffix("-static") or _naive_detect_target()
+    if _naive_pick_asset(rel.get("assets") or [], target) is None:
+        log.warning("autoupdate: release %s has no openwrt asset for target %r",
+                    tag, target)
+        return
+    if not cfg.AUTOUPDATE_ENABLED or _autoupdate_busy():
+        return
+    try:
+        _start_naive_update(tag, auto=True)
+    except UpdateLaunchError as exc:
+        log.warning("autoupdate: naive update to %s not started: %s",
+                    tag, exc.description)
+    else:
+        sec._audit("naive.auto_update", actor="auto-update", target=tag)
+        log.warning("naive binary update to %s triggered by auto-update", tag)
+
+
+def _autoupdate_loop() -> None:
+    """Daemon-поток: начальная задержка, затем цикл с интервалом из настроек."""
+    time.sleep(_AUTOUPDATE_FIRST_DELAY_S)
+    while True:
+        try:
+            _autoupdate_cycle()
+        except Exception:  # noqa: BLE001 — поток не должен умирать
+            log.warning("autoupdate cycle failed", exc_info=True)
+        time.sleep(max(1, cfg.AUTOUPDATE_INTERVAL) * 3600.0)
+
+
+def _start_autoupdate() -> bool:
+    """Запустить поток автообновления, если он включён настройкой."""
+    if not cfg.AUTOUPDATE_ENABLED:
+        log.info("autoupdate disabled by NAIVEPANEL_AUTOUPDATE=0")
+        return False
+    log.info("autoupdate enabled: interval=%dh", cfg.AUTOUPDATE_INTERVAL)
+    threading.Thread(target=_autoupdate_loop, name="autoupdate",
+                     daemon=True).start()
+    return True
 
 
 # --- Rollback: откат панели и бинарника из бэкапов, без SSH -------------------
@@ -620,6 +946,38 @@ _naive_check_cache: dict[str, Any] = {}
 
 NAIVE_PREV_BIN = cfg.NAIVEPROXY_DIR / "backup" / "naive.previous"
 NAIVE_PREV_TAG = cfg.NAIVEPROXY_DIR / "backup" / "naive.previous.tag"
+
+_ROLLBACK_AUTOUPDATE_WARNING = (
+    "Автообновление выключено после отката — включите его снова в "
+    "«Настройках → Системные настройки», когда будете готовы.")
+
+
+def _disable_autoupdate_after_rollback() -> str:
+    """Ручной откат выключает автообновление: runtime-флаг + panel.conf.
+
+    Запись panel.conf не должна ломать уже выполненный откат: ошибка
+    логируется и попадает в предупреждение, но не превращает успешный откат
+    в 500 и не оставляет цикл включённым в текущем процессе.
+    """
+    cfg.AUTOUPDATE_ENABLED = False
+    persisted = True
+    try:
+        cfg._conf_upsert({"NAIVEPANEL_AUTOUPDATE": "0"})
+    except Exception:  # noqa: BLE001 — запись конфига не должна ломать откат
+        persisted = False
+        log.warning("autoupdate: cannot persist NAIVEPANEL_AUTOUPDATE=0",
+                    exc_info=True)
+    if ("NAIVEPANEL_AUTOUPDATE" in os.environ
+            and "NAIVEPANEL_AUTOUPDATE" not in cfg._CONF_FILE_KEYS):
+        return ("Автообновление выключено после отката, но параметр "
+                "NAIVEPANEL_AUTOUPDATE задан окружением — после перезапуска "
+                "панели оно снова включится; уберите его из окружения.")
+    if not persisted:
+        return ("Автообновление выключено после отката до перезапуска "
+                "панели, но сохранить NAIVEPANEL_AUTOUPDATE=\"0\" в "
+                "panel.conf не удалось — после перезапуска оно может снова "
+                "включиться. Проверьте panel.conf.")
+    return _ROLLBACK_AUTOUPDATE_WARNING
 
 
 def _rollback_panel_versions() -> list[dict[str, Any]]:
@@ -688,19 +1046,34 @@ def _rollback_binary():
         restart_rc = rst["rc"]
         restarted = restart_rc == 0  # «перезапущен» = только при rc==0 (REL-05)
         _naive_log(f"service restart rc={restart_rc}")
+    warn = _disable_autoupdate_after_rollback()
     _naive_state_write({"phase": "done", "target": prev_tag or new_ver,
                         "finished": time.time(), "version": new_ver,
                         "restarted": restarted, "restart_rc": restart_rc,
-                        "rollback": True})
+                        "rollback": True, "autoupdate_disabled": True})
     log.warning("naive binary rolled back to %s by %s",
                 prev_tag or new_ver, request.remote_addr)
     return jsonify({"restored": prev_tag or new_ver, "version": new_ver,
-                    "restarted": restarted, "restart_rc": restart_rc})
+                    "restarted": restarted, "restart_rc": restart_rc,
+                    "autoupdate_disabled": True, "warning": warn})
 
 
 __all__ = [
+    "UpdateLaunchError",
+    "_download_installer",
+    "_ext_operation_running",
+    "_spawn_panel_installer",
+    "_start_naive_update",
+    "_AUTOUPDATE_FIRST_DELAY_S",
+    "_tag_failed",
+    "_autoupdate_busy",
+    "_autoupdate_cycle",
+    "_autoupdate_loop",
+    "_start_autoupdate",
     "NAIVE_PREV_BIN",
     "NAIVE_PREV_TAG",
+    "_ROLLBACK_AUTOUPDATE_WARNING",
+    "_disable_autoupdate_after_rollback",
     "_NAIVE_UPDATE_LAUNCH_LOCK",
     "_UPDATE_LAUNCH_LOCK",
     "_backup_panel_files",

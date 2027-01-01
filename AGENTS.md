@@ -124,6 +124,14 @@ for f in panel/static/*.js; do node --check "$f"; done
   настройки и `panel.conf`) — таймаут каждой блокирующей операции
   (connect/CONNECT/TLS/GET), не общий дедлайн; `_proxy_e2e_check` читает
   `cfg.E2E_TIMEOUT` в момент вызова.
+- Автообновление панели и naive — daemon-поток `updates._autoupdate_loop`
+  (запускается из `__main__` как `upd._start_autoupdate()`, стартовая сверка
+  `upd._update_state()` — там же): ключи `NAIVEPANEL_AUTOUPDATE` (по умолчанию
+  включено) и `NAIVEPANEL_AUTOUPDATE_INTERVAL` (часы, 1–168, дефолт 24),
+  «один провал на тег», цикл пропускается при идущем обновлении/операции
+  расширения; ручной откат выключает автообновление (`NAIVEPANEL_AUTOUPDATE=0`)
+  с предупреждением в ответе; итоги автообновлений — через `mon._notify`
+  (`auto_update_*`), ручные обновления не уведомляют.
 - `requirements-runtime.txt` — не install-path на роутере: Flask/Waitress/
   bcrypt ставятся через `opkg`; файл нужен для CI и `pip-audit --strict`.
 - BusyBox/ash: избегай GNU-only флагов; `tar -J` может отсутствовать. Python

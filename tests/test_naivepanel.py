@@ -53,6 +53,7 @@ def env(tmp_path, monkeypatch):
     # (заголовок пишет launch-путь /api/naive/update): без перенаправления
     # storm-тесты клали его в реальный /opt/var/log (инцидент CI v0.20.0).
     monkeypatch.setenv("NAIVEPANEL_DIR", str(tmp_path / "panel"))
+    monkeypatch.setenv("NAIVEPANEL_CONF", str(tmp_path / "panel.conf"))
     monkeypatch.setenv("NAIVEPANEL_UPDATE_LOG", str(tmp_path / "update.log"))
     monkeypatch.setenv("NAIVEPROXY_UPDATE_LOG", str(tmp_path / "naivepanel-naive.log"))
     # Пробник рантайма (svc._runtime_probe) иначе форкает настоящий python на
@@ -4772,6 +4773,417 @@ def test_naive_update_concurrent_single_worker(client, app, monkeypatch):
     assert statuses.count(202) == 1, statuses
     assert statuses.count(409) == 1, statuses
     assert len(workers) == 1
+
+
+def test_naive_update_failed_state_records_target(app, monkeypatch):
+    app._naive_state_write({"phase": "running", "target": "v9.9.9",
+                            "started": time.time()})
+    monkeypatch.setattr(app.upd, "_naive_release",
+                        lambda: (_ for _ in ()).throw(RuntimeError("boom")))
+    app._naive_update_worker()
+    st = app._naive_state_read()
+    assert st["phase"] == "failed" and st["target"] == "v9.9.9"
+    assert "boom" in st["error"]
+
+
+def test_start_naive_update_auto_marks_state(app, monkeypatch):
+    monkeypatch.setattr(app.upd, "_naive_update_worker", lambda: None)
+    body = app.upd._start_naive_update("v154.0.8037.49-2", auto=True)
+    assert body["started"] is True and body["target"] == "v154.0.8037.49-2"
+    st = app._naive_state_read()
+    assert st["phase"] == "running" and st["auto"] is True
+    # ручной запуск не выставляет auto
+    app._naive_state_write({"phase": "done"})
+    app.upd._start_naive_update("v154.0.8037.49-3")
+    assert "auto" not in app._naive_state_read()
+
+
+def test_spawn_panel_installer_auto_state_fields(app, monkeypatch):
+    monkeypatch.setattr(app.mon, "_http_get",
+                        lambda url, timeout=6.0: "#!/bin/sh\nexit 0\n")
+
+    class Proc:
+        pid = 424242
+
+        def wait(self):
+            return 0
+
+    monkeypatch.setattr(app.subprocess, "Popen", lambda *a, **k: Proc())
+    body = app.upd._spawn_panel_installer("v9.9.9", auto=True)
+    st = app._update_state_read()
+    assert st["phase"] == "running" and st["auto"] is True
+    assert st["from"] == app.APP_VERSION
+    assert body["target"] == "v9.9.9"
+    app._update_state_write({"phase": "done"})
+    app.upd._spawn_panel_installer("v9.9.9")
+    assert "auto" not in app._update_state_read()
+
+
+def _auto_rec(monkeypatch, m):
+    calls = {"panel": [], "naive": [], "audit": []}
+    m.NAIVEPROXY_DIR.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(m.upd, "_naive_bin_version", lambda: None)
+    monkeypatch.setattr(m.upd, "_spawn_panel_installer",
+                        lambda tag, **kw: calls["panel"].append((tag, kw)))
+    monkeypatch.setattr(m.upd, "_start_naive_update",
+                        lambda tag, **kw: calls["naive"].append((tag, kw)))
+    monkeypatch.setattr(m.sec, "_audit",
+                        lambda ev, **kw: calls["audit"].append((ev, kw)))
+    return calls
+
+
+def test_autoupdate_cycle_panel_newer_starts_panel_only(app, monkeypatch):
+    calls = _auto_rec(monkeypatch, app)
+    monkeypatch.setattr(app.upd, "_latest_release",
+                        lambda: {"tag": "v9.9.9", "notes": "", "url": ""})
+    naive_called = []
+    monkeypatch.setattr(app.upd, "_naive_release",
+                        lambda: naive_called.append(1))
+    app.upd._autoupdate_cycle()
+    assert calls["panel"] == [("v9.9.9", {"auto": True})]
+    assert calls["naive"] == [] and naive_called == []
+    assert calls["audit"][0][0] == "update.auto_apply"
+    assert calls["audit"][0][1]["actor"] == "auto-update"
+
+
+def test_autoupdate_cycle_naive_newer_starts_naive(app, monkeypatch):
+    calls = _auto_rec(monkeypatch, app)
+    monkeypatch.setattr(app.upd, "_latest_release",
+                        lambda: {"tag": f"v{app.APP_VERSION}", "notes": "", "url": ""})
+    app.NAIVE_TAG.write_text("v113.0.5672.3-1\n")
+    app.NAIVE_BUILD.write_text("x86_64\n")
+    monkeypatch.setattr(app.upd, "_naive_release", lambda: {
+        "tag": "v154.0.8037.49-2", "notes": "", "url": "",
+        "assets": [("naiveproxy-v154.0.8037.49-2-openwrt-x86_64.tar.xz", "u")]})
+    app.upd._autoupdate_cycle()
+    assert calls["naive"] == [("v154.0.8037.49-2", {"auto": True})]
+    assert calls["panel"] == []
+    assert calls["audit"][0][0] == "naive.auto_update"
+
+
+def test_autoupdate_cycle_nothing_to_do(app, monkeypatch):
+    calls = _auto_rec(monkeypatch, app)
+    monkeypatch.setattr(app.upd, "_latest_release",
+                        lambda: {"tag": f"v{app.APP_VERSION}", "notes": "", "url": ""})
+    app.NAIVE_TAG.write_text("v154.0.8037.49-2\n")
+    monkeypatch.setattr(app.upd, "_naive_release", lambda: {
+        "tag": "v154.0.8037.49-2", "notes": "", "url": "", "assets": []})
+    app.upd._autoupdate_cycle()
+    assert calls["panel"] == [] and calls["naive"] == []
+
+
+def test_autoupdate_cycle_skips_when_disabled_or_busy(app, monkeypatch):
+    mocks_called = []
+    monkeypatch.setattr(app.upd, "_latest_release", lambda: mocks_called.append(1))
+    monkeypatch.setattr(app.cfg, "AUTOUPDATE_ENABLED", False)
+    app.upd._autoupdate_cycle()
+    assert mocks_called == []
+    monkeypatch.setattr(app.cfg, "AUTOUPDATE_ENABLED", True)
+    app._update_state_write({"phase": "running", "target": "v9.9.9",
+                             "started": time.time(), "pid": os.getpid()})
+    app.upd._autoupdate_cycle()
+    assert mocks_called == []
+    app._update_state_write({"phase": "done"})
+    app._naive_state_write({"phase": "running", "target": "v1", "started": time.time()})
+    app.upd._autoupdate_cycle()
+    assert mocks_called == []
+    app._naive_state_write({"phase": "done"})
+    monkeypatch.setattr(app.upd, "_ext_operation_running", lambda: {"phase": "running"})
+    app.upd._autoupdate_cycle()
+    assert mocks_called == []
+
+
+def test_autoupdate_cycle_resolve_errors_do_not_block_naive(app, monkeypatch):
+    calls = _auto_rec(monkeypatch, app)
+    monkeypatch.setattr(app.upd, "_latest_release",
+                        lambda: (_ for _ in ()).throw(RuntimeError("gh")))
+    app.NAIVE_TAG.write_text("v113.0.5672.3-1\n")
+    app.NAIVE_BUILD.write_text("x86_64\n")
+    monkeypatch.setattr(app.upd, "_naive_release", lambda: {
+        "tag": "v154.0.8037.49-2", "notes": "", "url": "",
+        "assets": [("naiveproxy-v154.0.8037.49-2-openwrt-x86_64.tar.xz", "u")]})
+    app.upd._autoupdate_cycle()
+    assert calls["naive"] == [("v154.0.8037.49-2", {"auto": True})]
+
+
+def test_autoupdate_cycle_transient_errors_do_not_block_or_notify(app, monkeypatch):
+    events = []
+    app.NAIVEPROXY_DIR.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(app.upd, "_naive_bin_version", lambda: None)
+    monkeypatch.setattr(app.mon, "_notify",
+                        lambda ev, text, dedupe_s=60.0: events.append((ev, text)))
+    monkeypatch.setattr(app.upd, "_latest_release",
+                        lambda: {"tag": "v9.9.9", "notes": "", "url": ""})
+    def fail_launch(tag, **kw):
+        raise app.upd.UpdateLaunchError(502, "cannot download install.sh@v9.9.9")
+    monkeypatch.setattr(app.upd, "_spawn_panel_installer", fail_launch)
+    app.NAIVE_TAG.write_text("v154.0.8037.49-2\n")
+    monkeypatch.setattr(app.upd, "_naive_release", lambda: {
+        "tag": "v154.0.8037.49-2", "notes": "", "url": "", "assets": []})
+    app.upd._autoupdate_cycle()
+    assert app._update_state_read() == {}
+    assert events == []
+
+
+def test_autoupdate_cycle_skips_failed_tag_until_new_release(app, monkeypatch):
+    calls = _auto_rec(monkeypatch, app)
+    app._update_state_write({"phase": "failed", "target": "v9.9.9"})
+    monkeypatch.setattr(app.upd, "_latest_release",
+                        lambda: {"tag": "v9.9.9", "notes": "", "url": ""})
+    monkeypatch.setattr(app.upd, "_naive_release", lambda: {
+        "tag": "v154.0.8037.49-2", "notes": "", "url": "", "assets": []})
+    app.NAIVE_TAG.write_text("v154.0.8037.49-2\n")
+    app.upd._autoupdate_cycle()
+    assert calls["panel"] == []
+    monkeypatch.setattr(app.upd, "_latest_release",
+                        lambda: {"tag": "v9.9.10", "notes": "", "url": ""})
+    app.upd._autoupdate_cycle()
+    assert calls["panel"] == [("v9.9.10", {"auto": True})]
+
+
+def test_autoupdate_cycle_naive_failed_tag_skips_until_new_release(app, monkeypatch):
+    calls = _auto_rec(monkeypatch, app)
+    monkeypatch.setattr(app.upd, "_latest_release",
+                        lambda: {"tag": f"v{app.APP_VERSION}", "notes": "", "url": ""})
+    app.NAIVE_TAG.write_text("v113.0.5672.3-1\n")
+    app.NAIVE_BUILD.write_text("x86_64\n")
+    app._naive_state_write({"phase": "failed", "target": "v154.0.8037.49-2"})
+    monkeypatch.setattr(app.upd, "_naive_release", lambda: {
+        "tag": "v154.0.8037.49-2", "notes": "", "url": "",
+        "assets": [("naiveproxy-v154.0.8037.49-2-openwrt-x86_64.tar.xz", "u")]})
+    app.upd._autoupdate_cycle()
+    assert calls["naive"] == []
+    monkeypatch.setattr(app.upd, "_naive_release", lambda: {
+        "tag": "v154.0.8037.49-3", "notes": "", "url": "",
+        "assets": [("naiveproxy-v154.0.8037.49-3-openwrt-x86_64.tar.xz", "u")]})
+    app.upd._autoupdate_cycle()
+    assert calls["naive"] == [("v154.0.8037.49-3", {"auto": True})]
+
+
+def test_spawn_panel_installer_download_error_leaves_no_state(app, monkeypatch):
+    monkeypatch.setattr(app.mon, "_http_get",
+                        lambda url, timeout=6.0: (_ for _ in ()).throw(
+                            RuntimeError("net")))
+    with pytest.raises(app.upd.UpdateLaunchError) as ei:
+        app.upd._spawn_panel_installer("v9.9.9", auto=True)
+    assert ei.value.code == 502
+    assert app._update_state_read() == {}
+
+
+def test_autoupdate_cycle_retries_after_install_sh_download_error(app, monkeypatch):
+    app.NAIVEPROXY_DIR.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(app.upd, "_naive_bin_version", lambda: None)
+    monkeypatch.setattr(app.upd, "_latest_release",
+                        lambda: {"tag": "v9.9.9", "notes": "", "url": ""})
+    monkeypatch.setattr(app.upd, "_naive_release", lambda: {
+        "tag": "v154.0.8037.49-2", "notes": "", "url": "", "assets": []})
+    app.NAIVE_TAG.write_text("v154.0.8037.49-2\n")
+    monkeypatch.setattr(app.mon, "_http_get",
+                        lambda url, timeout=6.0: (_ for _ in ()).throw(
+                            RuntimeError("net")))
+    app.upd._autoupdate_cycle()
+    assert app._update_state_read() == {}
+    monkeypatch.setattr(app.mon, "_http_get",
+                        lambda url, timeout=6.0: "#!/bin/sh\nexit 0\n")
+
+    class Proc:
+        pid = 424242
+
+        def wait(self):
+            return 0
+
+    monkeypatch.setattr(app.subprocess, "Popen", lambda *a, **k: Proc())
+    app.upd._autoupdate_cycle()
+    st = app._update_state_read()
+    assert st["phase"] == "running" and st["auto"] is True
+    assert st["target"] == "v9.9.9"
+
+
+def test_autoupdate_cycle_naive_no_asset_skips(app, monkeypatch):
+    calls = _auto_rec(monkeypatch, app)
+    monkeypatch.setattr(app.upd, "_latest_release",
+                        lambda: {"tag": f"v{app.APP_VERSION}", "notes": "", "url": ""})
+    app.NAIVE_TAG.write_text("v113.0.5672.3-1\n")
+    app.NAIVE_BUILD.write_text("x86_64\n")
+    monkeypatch.setattr(app.upd, "_naive_release", lambda: {
+        "tag": "v154.0.8037.49-2", "notes": "", "url": "",
+        "assets": [("naiveproxy-v154.0.8037.49-2-openwrt-aarch64_generic.tar.xz", "u")]})
+    app.upd._autoupdate_cycle()
+    assert calls["naive"] == []
+    assert app._naive_state_read() == {}
+
+
+def test_start_autoupdate_respects_setting(app, monkeypatch):
+    started = []
+
+    class FakeThread:
+        def __init__(self, target=None, name=None, daemon=None):
+            started.append((target, name, daemon))
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(app.upd.threading, "Thread", FakeThread)
+    monkeypatch.setattr(app.cfg, "AUTOUPDATE_ENABLED", False)
+    assert app.upd._start_autoupdate() is False and started == []
+    monkeypatch.setattr(app.cfg, "AUTOUPDATE_ENABLED", True)
+    assert app.upd._start_autoupdate() is True
+    assert started[0][1] == "autoupdate" and started[0][0] is app.upd._autoupdate_loop
+
+
+def test_autoupdate_loop_delays_and_interval(app, monkeypatch):
+    events = []
+    monkeypatch.setattr(app.upd, "_autoupdate_cycle", lambda: events.append("cycle"))
+
+    def fake_sleep(s):
+        events.append(("sleep", s))
+        if len([e for e in events if isinstance(e, tuple)]) == 2:
+            raise StopIteration
+
+    monkeypatch.setattr(app.upd.time, "sleep", fake_sleep)
+    with pytest.raises(StopIteration):
+        app.upd._autoupdate_loop()
+    assert events == [("sleep", 60.0), "cycle",
+                      ("sleep", app.cfg.AUTOUPDATE_INTERVAL * 3600.0)]
+
+
+def _notify_rec(m, monkeypatch):
+    events = []
+    monkeypatch.setattr(m.mon, "_notify",
+                        lambda ev, text, dedupe_s=60.0: events.append((ev, text)))
+    return events
+
+
+def test_auto_panel_done_notifies_once_after_restart(app, monkeypatch):
+    events = _notify_rec(app, monkeypatch)
+    app._update_state_write({
+        "phase": "running", "target": f"v{app.APP_VERSION}",
+        "started": time.time(), "pid": os.getpid(),
+        "auto": True, "from": "0.47.0"})
+    st = app._update_state()
+    assert st["phase"] == "done" and st["notified"] is True
+    assert events == [("auto_update_panel_done",
+                       f"✅ Панель обновлена автоматически: v0.47.0 → v{app.APP_VERSION}")]
+    app._update_state()
+    assert len(events) == 1
+    # ручная попытка — без уведомления
+    app._update_state_write({
+        "phase": "running", "target": f"v{app.APP_VERSION}",
+        "started": time.time(), "pid": os.getpid()})
+    app._update_state()
+    assert len(events) == 1
+
+
+def test_auto_panel_failure_notifies_once_dead_pid(app, monkeypatch):
+    events = _notify_rec(app, monkeypatch)
+    app._update_state_write({"phase": "running", "target": "v9.9.9",
+                             "started": time.time(), "pid": _dead_pid(),
+                             "auto": True})
+    st = app._update_state()
+    assert st["phase"] == "failed" and st["notified"] is True
+    assert events == [("auto_update_panel_failed",
+                       "⚠️ Автообновление панели до v9.9.9 не удалось: "
+                       "installer process is not running")]
+    app._update_state()
+    assert len(events) == 1
+
+
+def test_auto_panel_failure_notifies_waiter_exit_code(app, monkeypatch):
+    events = _notify_rec(app, monkeypatch)
+    started = time.time()
+    proc = subprocess.Popen(["/bin/sh", "-c", "exit 3"])
+    app._update_state_write({"phase": "running", "target": "v9.9.9",
+                             "started": started, "pid": proc.pid, "auto": True})
+    waiter = app._start_update_waiter(proc, "v9.9.9", started)
+    waiter.join(timeout=5)
+    assert not waiter.is_alive()
+    st = app._update_state_read()
+    assert st["phase"] == "failed" and st["notified"] is True and st["auto"] is True
+    assert events == [("auto_update_panel_failed",
+                       "⚠️ Автообновление панели до v9.9.9 не удалось: "
+                       "installer exited with code 3")]
+
+
+def test_auto_panel_spawn_failure_notifies(app, monkeypatch):
+    events = _notify_rec(app, monkeypatch)
+    monkeypatch.setattr(app.mon, "_http_get",
+                        lambda url, timeout=6.0: "#!/bin/sh\nexit 0\n")
+
+    def boom(*a, **k):
+        raise OSError("no fork")
+
+    monkeypatch.setattr(app.subprocess, "Popen", boom)
+    with pytest.raises(app.upd.UpdateLaunchError) as ei:
+        app.upd._spawn_panel_installer("v9.9.9", auto=True)
+    assert ei.value.code == 500
+    st = app._update_state_read()
+    assert st["phase"] == "failed" and st["auto"] is True and st["notified"] is True
+    assert [e[0] for e in events] == ["auto_update_panel_failed"]
+
+
+def test_auto_naive_worker_spawn_failure_notifies(app, monkeypatch):
+    events = _notify_rec(app, monkeypatch)
+    monkeypatch.setattr(app.upd.threading, "Thread",
+                        lambda *a, **k: (_ for _ in ()).throw(
+                            RuntimeError("no thread")))
+    with pytest.raises(app.upd.UpdateLaunchError) as ei:
+        app.upd._start_naive_update("v154.0.8037.49-2", auto=True)
+    assert ei.value.code == 500
+    st = app._naive_state_read()
+    assert st["phase"] == "failed" and st["auto"] is True and st["notified"] is True
+    assert [e[0] for e in events] == ["auto_update_naive_failed"]
+
+
+def test_main_reconciles_update_state_and_starts_autoupdate():
+    src = (APP_DIR / "naivepanel.py").read_text(encoding="utf-8")
+    main = src.split('if __name__ == "__main__":', 1)[1]
+    assert "upd._update_state()" in main
+    assert "upd._start_autoupdate()" in main
+
+
+def test_auto_naive_failed_notifies(app, monkeypatch):
+    events = _notify_rec(app, monkeypatch)
+    app._naive_state_write({"phase": "running", "target": "v154.0.8037.49-2",
+                            "started": time.time(), "auto": True})
+    monkeypatch.setattr(app.upd, "_naive_release",
+                        lambda: (_ for _ in ()).throw(RuntimeError("boom")))
+    app._naive_update_worker()
+    st = app._naive_state_read()
+    assert st["phase"] == "failed" and st["auto"] is True and st["notified"] is True
+    assert events == [("auto_update_naive_failed",
+                       "⚠️ Автообновление naive до v154.0.8037.49-2 не удалось: boom")]
+
+
+def test_auto_naive_done_notifies(env, monkeypatch):
+    m = _naive_env_reload(env, monkeypatch)
+    events = _notify_rec(m, monkeypatch)
+    old = env / "naive"
+    old.write_text('#!/bin/sh\necho "naive 113.0.5672.3"\n')
+    old.chmod(0o755)
+    m.NAIVE_TAG.write_text("v113.0.5672.3-1\n")
+    m.NAIVE_BUILD.write_text("x86_64\n")
+    tarball = env / "naive.tar.xz"
+    _build_naive_tarball(tarball, '#!/bin/sh\necho "naive 200.0.0.1"\n',
+                         tag="v200.0.0.1-1")
+    _naive_rel(monkeypatch, m, tag="v200.0.0.1-1",
+               assets=(("naiveproxy-v200.0.0.1-1-openwrt-x86_64.tar.xz", "u"),))
+    monkeypatch.setattr(m.upd, "_http_download",
+                        lambda url, dst: shutil.copy(tarball, dst))
+    m._naive_state_write({"phase": "running", "target": "v200.0.0.1-1",
+                          "started": time.time(), "auto": True})
+    m._naive_update_worker()
+    st = m._naive_state_read()
+    assert st["phase"] == "done" and st["auto"] is True and st["notified"] is True
+    assert events and events[0][0] == "auto_update_naive_done"
+    assert "v113.0.5672.3-1" in events[0][1] and "v200.0.0.1-1" in events[0][1]
+
+
+def test_auto_notify_no_channel_does_not_enqueue(app):
+    app._update_state_write({
+        "phase": "running", "target": f"v{app.APP_VERSION}",
+        "started": time.time(), "auto": True, "from": "0.1.0"})
+    app._update_state()
+    assert app.mon._notify_queue.empty()
 
 
 def _state_partial_read_case(app, write, read, first):
@@ -9498,6 +9910,123 @@ def test_rollback_binary_409_while_naive_update_running(client, env, monkeypatch
     assert r.status_code == 409
 
 
+def test_rollback_panel_disables_autoupdate_and_warns(client, app, env, monkeypatch):
+    m = _rb_env_reload(env, monkeypatch)
+    monkeypatch.delenv("NAIVEPANEL_AUTOUPDATE", raising=False)
+    c = m.app.test_client()
+    _rb_make_panel(m, code="# current panel code")
+    _rb_make_backup(m, "v0.9.0", code="# old panel code", tmpl="old-tpl")
+    stub, marker = _stub_init(env, "rb-restarts.txt")
+    monkeypatch.setattr(m.cfg, "PANEL_INIT", stub)
+    r = c.post("/api/rollback", json={"panel": "v0.9.0"}, headers=CSRF)
+    assert r.status_code == 202, r.get_json()
+    body = r.get_json()
+    assert body["autoupdate_disabled"] is True
+    assert "Автообновление выключено после отката" in body["warning"]
+    assert m.cfg.AUTOUPDATE_ENABLED is False
+    assert 'NAIVEPANEL_AUTOUPDATE="0"' in m.PANEL_CONF.read_text()
+    for _ in range(50):
+        if marker.exists():
+            break
+        time.sleep(0.1)
+    assert marker.read_text().strip() == "restart"
+
+
+def test_rollback_binary_disables_autoupdate_and_warns(client, env, monkeypatch):
+    m = _rb_naive_setup(env, monkeypatch, prev_tag="v113.0.5672.3-1")
+    monkeypatch.delenv("NAIVEPANEL_AUTOUPDATE", raising=False)
+    stub, _ = _stub_init(env, "rb-naive-restarts.txt")
+    monkeypatch.setattr(m.cfg, "INIT_SCRIPT", stub)
+    r = m.app.test_client().post("/api/rollback", json={"binary": True},
+                                 headers=CSRF)
+    assert r.status_code == 200, r.get_json()
+    body = r.get_json()
+    assert body["autoupdate_disabled"] is True
+    assert "Автообновление выключено после отката" in body["warning"]
+    assert m.cfg.AUTOUPDATE_ENABLED is False
+    assert 'NAIVEPANEL_AUTOUPDATE="0"' in m.PANEL_CONF.read_text()
+    assert m._naive_state_read()["autoupdate_disabled"] is True
+
+
+def test_rollback_disable_warns_when_env_overrides(client, env, monkeypatch):
+    monkeypatch.setenv("NAIVEPANEL_AUTOUPDATE", "1")
+    m = _rb_naive_setup(env, monkeypatch, prev_tag="v113.0.5672.3-1")
+    stub, _ = _stub_init(env, "rb-naive-restarts.txt")
+    monkeypatch.setattr(m.cfg, "INIT_SCRIPT", stub)
+    r = m.app.test_client().post("/api/rollback", json={"binary": True},
+                                 headers=CSRF)
+    assert r.status_code == 200, r.get_json()
+    body = r.get_json()
+    assert body["autoupdate_disabled"] is True
+    assert "окружением" in body["warning"]
+    assert m.cfg.AUTOUPDATE_ENABLED is False
+
+
+def test_failed_rollback_does_not_disable_autoupdate(client, app, env, monkeypatch):
+    m = _rb_env_reload(env, monkeypatch)
+    _rb_make_panel(m, code="# current panel code")
+    r = m.app.test_client().post("/api/rollback", json={"panel": "v9.9.9"},
+                                 headers=CSRF)
+    assert r.status_code == 404
+    assert m.cfg.AUTOUPDATE_ENABLED is True
+    assert not m.PANEL_CONF.exists()
+
+
+def test_rollback_conf_write_failure_still_disables_runtime(client, env, monkeypatch):
+    m = _rb_naive_setup(env, monkeypatch, prev_tag="v113.0.5672.3-1")
+    monkeypatch.delenv("NAIVEPANEL_AUTOUPDATE", raising=False)
+    stub, _ = _stub_init(env, "rb-naive-restarts.txt")
+    monkeypatch.setattr(m.cfg, "INIT_SCRIPT", stub)
+    monkeypatch.setattr(m.cfg, "_conf_upsert",
+                        lambda updates: (_ for _ in ()).throw(OSError("disk")))
+    r = m.app.test_client().post("/api/rollback", json={"binary": True},
+                                 headers=CSRF)
+    assert r.status_code == 200, r.get_json()
+    body = r.get_json()
+    assert body["autoupdate_disabled"] is True
+    assert "не удалось" in body["warning"]
+    assert m.cfg.AUTOUPDATE_ENABLED is False
+    assert m._naive_bin_version() == "113.0.5672.3"
+
+
+def test_rollback_panel_conf_write_failure_still_returns_202(client, app, env, monkeypatch):
+    m = _rb_env_reload(env, monkeypatch)
+    monkeypatch.delenv("NAIVEPANEL_AUTOUPDATE", raising=False)
+    c = m.app.test_client()
+    _rb_make_panel(m, code="# current panel code")
+    _rb_make_backup(m, "v0.9.0", code="# old panel code", tmpl="old-tpl")
+    stub, marker = _stub_init(env, "rb-restarts.txt")
+    monkeypatch.setattr(m.cfg, "PANEL_INIT", stub)
+    monkeypatch.setattr(m.cfg, "_conf_upsert",
+                        lambda updates: (_ for _ in ()).throw(OSError("disk")))
+    r = c.post("/api/rollback", json={"panel": "v0.9.0"}, headers=CSRF)
+    assert r.status_code == 202, r.get_json()
+    body = r.get_json()
+    assert body["autoupdate_disabled"] is True and "не удалось" in body["warning"]
+    assert m.cfg.AUTOUPDATE_ENABLED is False
+    for _ in range(50):
+        if marker.exists():
+            break
+        time.sleep(0.1)
+    assert marker.read_text().strip() == "restart"
+
+
+def test_ui_rollback_warns_about_autoupdate_disabled():
+    js = UI_JS.read_text(encoding="utf-8")
+    panel_body = js.split("async function rollbackPanel() {", 1)[1].split(
+        "\nasync function rollbackBinary()", 1)[0]
+    binary_body = js.split("async function rollbackBinary() {", 1)[1].split(
+        "\nasync function rbDelete(", 1)[0]
+    assert "(d.warning ? ' — ' + d.warning : '')" in panel_body
+    assert "if (d.warning) flash(d.warning, false, 12000);" in panel_body
+    assert "if (d.warning) flashAfterReload(d.warning, false);" in panel_body
+    assert "if (d.warning) flash(d.warning, false, 12000);" in binary_body
+    assert "function flashAfterReload(" in js
+    boot = js.split("function boot() {", 1)[1].split("\n}", 1)[0]
+    assert "sessionStorage.getItem('npFlashAfterReload')" in boot
+    assert "sessionStorage.removeItem('npFlashAfterReload')" in boot
+
+
 def test_naive_update_records_previous_tag(client, env, monkeypatch):
     m = _rb_naive_setup(env, monkeypatch, prev_tag=None)
     # тег текущего (v154) уже в NAIVE_TAG от _rb_naive_setup; воркер при
@@ -11765,6 +12294,7 @@ SYS_SETTING_KEYS = (
     "NAIVEPANEL_FAILOVER_FAST", "NAIVEPANEL_FAILOVER_THRESHOLD",
     "NAIVEPANEL_FAILOVER_RETURN_ALIVE", "NAIVEPANEL_FAILOVER_RETURN_COOLDOWN",
     "NAIVEPANEL_LOG_MAX", "NAIVEPANEL_LOG_KEEP",
+    "NAIVEPANEL_AUTOUPDATE", "NAIVEPANEL_AUTOUPDATE_INTERVAL",
 )
 
 
@@ -11798,6 +12328,12 @@ def test_system_settings_get_defaults_and_schema(conf_env, monkeypatch):
     assert items["NAIVEPANEL_WATCHDOG"]["source"] == "default"
     assert items["NAIVEPANEL_FAILOVER_THRESHOLD"]["min"] == 1
     assert items["NAIVEPANEL_FAILOVER_THRESHOLD"]["max"] == 10
+    assert items["NAIVEPANEL_AUTOUPDATE"]["value"] is True
+    assert items["NAIVEPANEL_AUTOUPDATE"]["default"] is True
+    assert items["NAIVEPANEL_AUTOUPDATE"]["group"] == "Автообновление"
+    assert items["NAIVEPANEL_AUTOUPDATE_INTERVAL"]["value"] == 24
+    assert items["NAIVEPANEL_AUTOUPDATE_INTERVAL"]["min"] == 1
+    assert items["NAIVEPANEL_AUTOUPDATE_INTERVAL"]["max"] == 168
     for it in d["items"]:
         assert it["editable"] is True and it["label"] and it["hint"] and it["group"]
         assert it["source"] in ("default", "panel.conf", "env")
@@ -11815,6 +12351,61 @@ def test_e2e_timeout_conf_parsed_and_clamped(conf_env, monkeypatch):
     assert m.E2E_TIMEOUT == 60
     m = _sys_reload(conf_env, monkeypatch, 'NAIVEPANEL_E2E_TIMEOUT="abc"\n')
     assert m.E2E_TIMEOUT == 10 and m._E2E_TIMEOUT_INVALID is True
+
+
+def test_autoupdate_conf_parsed_and_clamped(conf_env, monkeypatch):
+    m = _sys_reload(conf_env, monkeypatch)
+    assert m.cfg.AUTOUPDATE_ENABLED is True
+    assert m.cfg.AUTOUPDATE_INTERVAL == 24
+    m = _sys_reload(conf_env, monkeypatch,
+                    'NAIVEPANEL_AUTOUPDATE="0"\n'
+                    'NAIVEPANEL_AUTOUPDATE_INTERVAL="6"\n')
+    assert m.cfg.AUTOUPDATE_ENABLED is False
+    assert m.cfg.AUTOUPDATE_INTERVAL == 6
+    m = _sys_reload(conf_env, monkeypatch, 'NAIVEPANEL_AUTOUPDATE_INTERVAL="0"\n')
+    assert m.cfg.AUTOUPDATE_INTERVAL == 1
+    m = _sys_reload(conf_env, monkeypatch, 'NAIVEPANEL_AUTOUPDATE_INTERVAL="999"\n')
+    assert m.cfg.AUTOUPDATE_INTERVAL == 168
+    m = _sys_reload(conf_env, monkeypatch, 'NAIVEPANEL_AUTOUPDATE_INTERVAL="abc"\n')
+    assert m.cfg.AUTOUPDATE_INTERVAL == 24 and m.cfg._AUTOUPDATE_INTERVAL_INVALID is True
+
+
+def test_system_settings_autoupdate_env_override(conf_env, monkeypatch):
+    m = _sys_reload(conf_env, monkeypatch,
+                    'NAIVEPANEL_AUTOUPDATE="1"\n'
+                    'NAIVEPANEL_AUTOUPDATE_INTERVAL="12"\n',
+                    env={"NAIVEPANEL_AUTOUPDATE": "0",
+                         "NAIVEPANEL_AUTOUPDATE_INTERVAL": "6"})
+    c = m.app.test_client()
+    items = {i["key"]: i for i in c.get("/api/system-settings").get_json()["items"]}
+    assert items["NAIVEPANEL_AUTOUPDATE"]["value"] is False
+    assert items["NAIVEPANEL_AUTOUPDATE"]["source"] == "env"
+    assert items["NAIVEPANEL_AUTOUPDATE"]["editable"] is False
+    assert items["NAIVEPANEL_AUTOUPDATE_INTERVAL"]["value"] == 6
+    assert items["NAIVEPANEL_AUTOUPDATE_INTERVAL"]["source"] == "env"
+    for key, val in (("NAIVEPANEL_AUTOUPDATE", True),
+                     ("NAIVEPANEL_AUTOUPDATE_INTERVAL", 10)):
+        r = c.put("/api/system-settings", headers=CSRF,
+                  json={"values": {key: val}})
+        assert r.status_code == 400
+
+
+def test_system_settings_put_autoupdate(conf_env, monkeypatch):
+    m = _sys_reload(conf_env, monkeypatch)
+    c = m.app.test_client()
+    r = c.put("/api/system-settings", headers=CSRF, json={"values": {
+        "NAIVEPANEL_AUTOUPDATE": False,
+        "NAIVEPANEL_AUTOUPDATE_INTERVAL": 12,
+    }})
+    assert r.status_code == 200
+    d = r.get_json()
+    items = {i["key"]: i for i in d["items"]}
+    assert items["NAIVEPANEL_AUTOUPDATE"]["value"] is False
+    assert items["NAIVEPANEL_AUTOUPDATE_INTERVAL"]["value"] == 12
+    assert d["restart_pending"] is True
+    text = conf_env.read_text()
+    assert 'NAIVEPANEL_AUTOUPDATE="0"' in text
+    assert 'NAIVEPANEL_AUTOUPDATE_INTERVAL="12"' in text
 
 
 def test_system_settings_get_reads_file_env_and_pending(conf_env, monkeypatch):
@@ -11941,6 +12532,12 @@ def test_system_settings_put_saves_and_reports_pending(conf_env, monkeypatch):
     {"NAIVEPANEL_E2E_URL": 'https://e.example/"x"'},
     {"NAIVEPANEL_E2E_URL": "https://e.example/ x"},
     {"NAIVEPANEL_E2E_URL": "https://e.example/" + "a" * 2049},
+    {"NAIVEPANEL_AUTOUPDATE": 1},
+    {"NAIVEPANEL_AUTOUPDATE": "0"},
+    {"NAIVEPANEL_AUTOUPDATE_INTERVAL": 0},
+    {"NAIVEPANEL_AUTOUPDATE_INTERVAL": 169},
+    {"NAIVEPANEL_AUTOUPDATE_INTERVAL": True},
+    {"NAIVEPANEL_AUTOUPDATE_INTERVAL": "12"},
 ])
 def test_system_settings_put_rejects_invalid(conf_env, monkeypatch, values):
     m = _sys_reload(conf_env, monkeypatch, "# keep\n")

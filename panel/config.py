@@ -49,6 +49,7 @@ CONF_KEYS = frozenset({
     "NAIVEPANEL_FAILOVER_RETURN_ALIVE", "NAIVEPANEL_FAILOVER_RETURN_COOLDOWN",
     "NAIVEPANEL_E2E_HISTORY", "NAIVEPANEL_E2E_KEEP",
     "NAIVEPANEL_UPTIME_HISTORY",
+    "NAIVEPANEL_AUTOUPDATE", "NAIVEPANEL_AUTOUPDATE_INTERVAL",
     "NAIVEPANEL_TG_TOKEN", "NAIVEPANEL_TG_CHAT", "NAIVEPANEL_NOTIFY_URL",
 })
 
@@ -272,6 +273,16 @@ FAILOVER_RETURN_ALIVE = max(1, FAILOVER_RETURN_ALIVE)
 _FAILOVER_RETURN_COOLDOWN_RAW = os.environ.get("NAIVEPANEL_FAILOVER_RETURN_COOLDOWN", "900") or "900"
 FAILOVER_RETURN_COOLDOWN, _FAILOVER_RETURN_COOLDOWN_INVALID = _int_or_default(_FAILOVER_RETURN_COOLDOWN_RAW, 900)
 FAILOVER_RETURN_COOLDOWN = max(60, FAILOVER_RETURN_COOLDOWN)
+# --- Автообновление панели и naive -------------------------------------------
+# Фоновый поток раз в NAIVEPANEL_AUTOUPDATE_INTERVAL часов проверяет релизы
+# панели и бинарника naive и сам ставит новые версии; выключается
+# NAIVEPANEL_AUTOUPDATE=0 (или ручным откатом). По умолчанию включено.
+_AUTOUPDATE_RAW = os.environ.get("NAIVEPANEL_AUTOUPDATE", "1") or "1"
+AUTOUPDATE_ENABLED = _AUTOUPDATE_RAW.strip().lower() not in {"0", "no", "off", "false"}
+_AUTOUPDATE_INTERVAL_RAW = os.environ.get("NAIVEPANEL_AUTOUPDATE_INTERVAL", "24") or "24"
+AUTOUPDATE_INTERVAL, _AUTOUPDATE_INTERVAL_INVALID = _int_or_default(_AUTOUPDATE_INTERVAL_RAW, 24)
+AUTOUPDATE_INTERVAL = min(168, max(1, AUTOUPDATE_INTERVAL))
+
 # --- Self-update: репозиторий и пути ---------------------------------------
 # Обновление из UI повторяет ручной флоу `install.sh --yes`: панель лишь
 # узнаёт последний тег и отсоединённо spawn'ит установщик (см. /api/update/*).
@@ -540,6 +551,19 @@ SYSTEM_SETTINGS: tuple[dict[str, Any], ...] = (
         "hint": "Сколько последних байт оставлять в обрезанном логе "
                 "(меньше порога обрезки).",
     },
+    {
+        "key": "NAIVEPANEL_AUTOUPDATE", "group": "Автообновление",
+        "label": "Автообновление панели и naive", "kind": "bool",
+        "default": True,
+        "hint": "Автоматически проверять и устанавливать новые версии панели и "
+                "naive; итоги приходят в настроенный Telegram/webhook.",
+    },
+    {
+        "key": "NAIVEPANEL_AUTOUPDATE_INTERVAL", "group": "Автообновление",
+        "label": "Интервал проверки, ч", "kind": "int",
+        "default": 24, "min": 1, "max": 168,
+        "hint": "Как часто проверять новые версии панели и naive (1–168 часов).",
+    },
 )
 
 
@@ -609,6 +633,8 @@ def _system_setting_runtime_value(key: str) -> Any:
         "NAIVEPANEL_FAILOVER_RETURN_COOLDOWN": FAILOVER_RETURN_COOLDOWN,
         "NAIVEPANEL_LOG_MAX": LOG_TRIM_MAX,
         "NAIVEPANEL_LOG_KEEP": LOG_TRIM_KEEP,
+        "NAIVEPANEL_AUTOUPDATE": AUTOUPDATE_ENABLED,
+        "NAIVEPANEL_AUTOUPDATE_INTERVAL": AUTOUPDATE_INTERVAL,
     }[key]
 
 
@@ -733,6 +759,8 @@ __all__ = [
     "_FAILOVER_RETURN_ALIVE_RAW", "FAILOVER_RETURN_ALIVE",
     "_FAILOVER_RETURN_ALIVE_INVALID", "_FAILOVER_RETURN_COOLDOWN_RAW",
     "FAILOVER_RETURN_COOLDOWN", "_FAILOVER_RETURN_COOLDOWN_INVALID",
+    "_AUTOUPDATE_RAW", "AUTOUPDATE_ENABLED", "_AUTOUPDATE_INTERVAL_RAW",
+    "AUTOUPDATE_INTERVAL", "_AUTOUPDATE_INTERVAL_INVALID",
     "UPDATE_REPO", "UPDATE_API_BASE", "UPDATE_RAW_BASE",
     "PANEL_DIR", "UPDATE_LOG", "UPDATE_STATE", "PANEL_AUDIT", "PANEL_SESSION_KEY",
     "PANEL_UPDATE_FILES",

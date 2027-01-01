@@ -189,6 +189,10 @@ def _serve(application: Flask, host: str, port: int) -> None:
 if __name__ == "__main__":
     _ensure_dirs()
     try:
+        upd._update_state()
+    except Exception:  # noqa: BLE001 — сверка не должна мешать старту
+        app.logger.warning("update state reconcile failed", exc_info=True)
+    try:
         mon._startup_listeners()
     except Exception:  # noqa: BLE001 — сверка не должна мешать панели подняться
         app.logger.warning("listener startup sync failed", exc_info=True)
@@ -264,6 +268,7 @@ if __name__ == "__main__":
     threading.Thread(
         target=mon._notify_loop, name="naive-notify", daemon=True
     ).start()
+    upd._start_autoupdate()
     host, port = _parse_bind(PANEL_BIND)
     # host берётся из env/panel.conf: предупреждаем только для unspecified
     # адресов (0.0.0.0 / ::) — фактического bind здесь нет.
