@@ -58,27 +58,9 @@
   </div>
 </div>
 <main>
-  <section class="view-panel status-hero" id="sec-overview" data-view-panel="overview">
+  <section class="view-panel" id="sec-overview" data-view-panel="overview">
     <div class="view-header"><h2 data-view-title tabindex="-1">Обзор</h2></div>
-    <div class="status-heading">
-      <div class="status-main">
-        <div id="status" class="status-title" aria-live="polite">…</div>
-        <!-- «Остановлен»: причина (если панель её знает) и ссылка на журнал; ставит renderStatus() -->
-        <p id="statusNote" class="status-note" hidden></p>
-      </div>
-      <div class="active-route">
-        <span>Активный пресет</span>
-        <a id="activePreset" class="preset-link" title="Открыть пресет в редакторе">—</a>
-        <!-- «глаз» у адреса — без рамки (quiet): он рядом с текстом статуса, а не в
-             группе кнопок; та же иконка и подпись, что у «глаза» в шапке «Пресетов» -->
-        <span class="active-host"><span id="activeHost"></span><button type="button" class="ghost quiet iconbtn"
-                data-action="togglePresetData" id="btnPresetDataOv" aria-pressed="false"
-                aria-label="Показать имена пользователей и адреса пресетов"
-                title="Показать имена пользователей и адреса пресетов"><svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 8s2.5-4.5 6.5-4.5 6.5 4.5 6.5 4.5-2.5 4.5-6.5 4.5-6.5-4.5-6.5-4.5z"/><circle cx="8" cy="8" r="2.2"/></svg></button></span>
-        <a id="foWarn" class="route-warn" href="#presets" hidden
-           title="Автофейловер включён, но активный пресет в цепочку не входит: при его сбое переключения на резерв не будет">вне цепочки фейловера — открыть «Пресеты»</a>
-      </div>
-    </div>
+    <!-- Баннер адресов — над сеткой плиток: полноширинный, критичный, не плитка -->
     <div id="listenerBanner" class="listener-banner" role="status" hidden>
       <p id="listenerBannerText"></p>
       <div class="actions">
@@ -88,30 +70,59 @@
                 id="btnListenerBannerAck">Понятно</button>
       </div>
     </div>
-    <div class="svcinfo status-metrics" id="svcinfo"></div>
-    <div class="status-check panel-section">
-      <button data-action="e2e" id="btnE2e" disabled
-              title="Реальный запрос через listen-порт активного пресета: туннель до echo-сервера и exit-IP. TCP-пинг upstream есть в редакторе">Проверить прокси</button>
-      <div id="e2eInfo" class="check-result">проверка: <span id="e2eMsg">ещё не выполнялась</span> <a id="e2eLogLink" href="#diagnostics" hidden>· Открыть журнал</a></div>
-      <div id="e2eSpark" class="spark" hidden></div>
-    </div>
-    <div class="status-pac panel-section">
-      <div class="sect-row">
-        <div class="hint">PAC-файл для автопрокси устройств в сети</div>
-        <div class="actions">
-          <button class="ghost" data-action="copyPac" id="btnPac"
-                  title="Скопировать адрес PAC-файла — вставьте его в настройки автопрокси устройства (прокси = listen активного пресета; адрес, по которому открыта панель, должен быть достижим с устройства)">Скопировать PAC</button>
+    <div class="bento" id="ovBento">
+      <div class="tile status-hero t-status">
+        <div class="status-heading">
+          <div class="status-main">
+            <div id="status" class="status-title" aria-live="polite">…</div>
+            <!-- «Остановлен»: причина (если панель её знает) и ссылка на журнал; ставит renderStatus() -->
+            <p id="statusNote" class="status-note" hidden></p>
+          </div>
+          <div class="active-route">
+            <span>Активный пресет</span>
+            <a id="activePreset" class="preset-link" title="Открыть пресет в редакторе">—</a>
+            <!-- «глаз» у адреса — без рамки (quiet): он рядом с текстом статуса, а не в
+                 группе кнопок; та же иконка и подпись, что у «глаза» в шапке «Пресетов» -->
+            <span class="active-host"><span id="activeHost"></span><button type="button" class="ghost quiet iconbtn"
+                    data-action="togglePresetData" id="btnPresetDataOv" aria-pressed="false"
+                    aria-label="Показать имена пользователей и адреса пресетов"
+                    title="Показать имена пользователей и адреса пресетов"><svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 8s2.5-4.5 6.5-4.5 6.5 4.5 6.5 4.5-2.5 4.5-6.5 4.5-6.5-4.5-6.5-4.5z"/><circle cx="8" cy="8" r="2.2"/></svg></button></span>
+            <a id="foWarn" class="route-warn" href="#presets" hidden
+               title="Автофейловер включён, но активный пресет в цепочку не входит: при его сбое переключения на резерв не будет">вне цепочки фейловера — открыть «Пресеты»</a>
+          </div>
+        </div>
+      </div>
+      <div class="svcinfo status-metrics" id="svcinfo"></div>
+      <div class="tile t-e2e">
+        <div class="status-check panel-section">
+          <button data-action="e2e" id="btnE2e" disabled
+                  title="Реальный запрос через listen-порт активного пресета: туннель до echo-сервера и exit-IP. TCP-пинг upstream есть в редакторе">Проверить прокси</button>
+          <div id="e2eInfo" class="check-result">проверка: <span id="e2eMsg">ещё не выполнялась</span> <a id="e2eLogLink" href="#diagnostics" hidden>· Открыть журнал</a></div>
+          <div id="e2eSpark" class="spark" hidden></div>
+        </div>
+      </div>
+      <div class="tile t-pac">
+        <div class="status-pac panel-section">
+          <div class="sect-row">
+            <div class="hint">PAC-файл для автопрокси устройств в сети</div>
+            <div class="actions">
+              <button class="ghost" data-action="copyPac" id="btnPac"
+                      title="Скопировать адрес PAC-файла — вставьте его в настройки автопрокси устройства (прокси = listen активного пресета; адрес, по которому открыта панель, должен быть достижим с устройства)">Скопировать PAC</button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="tile t-actions">
+        <div class="svcbtns secondary-actions" role="group" aria-label="Управление прокси">
+          <button class="ghost" data-action="svc" data-arg="start" id="btnStart" disabled>Запуск</button>
+          <button class="ghost danger" data-action="svc" data-arg="stop" id="btnStop" disabled>Стоп</button>
+          <button class="ghost" data-action="svc" data-arg="restart" id="btnRestart" disabled>Рестарт</button>
         </div>
       </div>
     </div>
-    <div class="svcbtns secondary-actions" role="group" aria-label="Управление прокси">
-      <button class="ghost" data-action="svc" data-arg="start" id="btnStart" disabled>Запуск</button>
-      <button class="ghost danger" data-action="svc" data-arg="stop" id="btnStop" disabled>Стоп</button>
-      <button class="ghost" data-action="svc" data-arg="restart" id="btnRestart" disabled>Рестарт</button>
-    </div>
   </section>
 
-  <section class="card view-panel" id="sec-presets" data-view-panel="presets" hidden>
+  <section class="view-panel" id="sec-presets" data-view-panel="presets" hidden>
     <div class="view-header presets-header">
       <h2 data-view-title tabindex="-1">Пресеты и фейловер</h2>
       <div class="presets-head-actions">
@@ -186,7 +197,7 @@
     </div>
   </section>
 
-  <section class="card view-panel" id="sec-diag" data-view-panel="diagnostics" hidden>
+  <section class="view-panel" id="sec-diag" data-view-panel="diagnostics" hidden>
     <div class="view-header"><h2 data-view-title tabindex="-1">Диагностика</h2></div>
     <div class="log-controls">
       <div class="segmented" role="group" aria-label="Источник лога">
@@ -207,41 +218,49 @@
     </div>
   </section>
 
-  <section class="card view-panel" id="sec-system" data-view-panel="system" hidden>
+  <section class="view-panel" id="sec-system" data-view-panel="system" hidden>
     <div class="view-header"><h2 data-view-title tabindex="-1">Система</h2></div>
-    <h2 class="sect">Прокси (naive)</h2>
-    <div class="sect-row">
-      <div id="nvInfo" style="font-size:12px;color:var(--mut)">бинарник: проверка…</div>
-      <div class="actions">
-        <button class="ghost" data-action="naiveCheck" id="btnNvCheck"
-                title="Сверить версию бинарника с последним релизом klzgrad/naiveproxy">Проверить обновления</button>
+    <div class="grid2">
+      <div class="tile">
+        <h2 class="sect">Прокси (naive)</h2>
+        <div class="sect-row">
+          <div id="nvInfo" style="font-size:12px;color:var(--mut)">бинарник: проверка…</div>
+          <div class="actions">
+            <button class="ghost" data-action="naiveCheck" id="btnNvCheck"
+                    title="Сверить версию бинарника с последним релизом klzgrad/naiveproxy">Проверить обновления</button>
+          </div>
+        </div>
       </div>
-    </div>
-    <h2 class="sect">Панель</h2>
-    <div class="sect-row">
-      <div class="svcinfo" id="sysinfo" style="margin-bottom:4px"></div>
-      <div class="actions">
-        <button data-action="panelRestart" title="Перезапуск веб-панели (после обновления файлов)">Перезапуск</button>
+      <div class="tile">
+        <h2 class="sect">Бэкапы и откат</h2>
+        <div class="sect-row">
+          <div id="rbInfo" style="font-size:12px;color:var(--mut)">откат: …</div>
+          <div class="actions">
+            <button class="ghost danger" data-action="rollbackOpen"
+                    title="Откат панели или бинарника naive на сохранённую версию — без SSH">Откат версий…</button>
+          </div>
+        </div>
       </div>
-    </div>
-    <div class="sect-row">
-      <div id="updInfo" style="font-size:12px;color:var(--mut)">обновления: проверка…</div>
-      <div class="actions">
-        <button class="ghost" data-action="updateCheck" id="btnUpdCheck" title="Сверить версию панели с последним релизом GitHub">Проверить обновления</button>
-        <button class="ghost" data-action="updateNotes" id="btnUpdNotes" hidden title="Описание грядущего релиза">Что нового</button>
-      </div>
-    </div>
-    <h2 class="sect">Бэкапы и откат</h2>
-    <div class="sect-row">
-      <div id="rbInfo" style="font-size:12px;color:var(--mut)">откат: …</div>
-      <div class="actions">
-        <button class="ghost danger" data-action="rollbackOpen"
-                title="Откат панели или бинарника naive на сохранённую версию — без SSH">Откат версий…</button>
+      <div class="tile span2">
+        <h2 class="sect">Панель</h2>
+        <div class="sect-row">
+          <div class="svcinfo" id="sysinfo" style="margin-bottom:4px"></div>
+          <div class="actions">
+            <button data-action="panelRestart" title="Перезапуск веб-панели (после обновления файлов)">Перезапуск</button>
+          </div>
+        </div>
+        <div class="sect-row">
+          <div id="updInfo" style="font-size:12px;color:var(--mut)">обновления: проверка…</div>
+          <div class="actions">
+            <button class="ghost" data-action="updateCheck" id="btnUpdCheck" title="Сверить версию панели с последним релизом GitHub">Проверить обновления</button>
+            <button class="ghost" data-action="updateNotes" id="btnUpdNotes" hidden title="Описание грядущего релиза">Что нового</button>
+          </div>
+        </div>
       </div>
     </div>
   </section>
 
-  <section class="card view-panel" id="sec-extensions" data-view-panel="extensions" hidden>
+  <section class="view-panel" id="sec-extensions" data-view-panel="extensions" hidden>
     <div class="view-header"><h2 data-view-title tabindex="-1">Расширения</h2></div>
     <!-- Расширения меняют роутер или другое ПО, а не NaiveProxy, поэтому живут
          отдельным разделом. Список рисует app.js по /api/extensions: один
@@ -262,48 +281,56 @@
     </div>
   </section>
 
-  <section class="card view-panel" id="sec-settings" data-view-panel="settings" hidden>
+  <section class="view-panel" id="sec-settings" data-view-panel="settings" hidden>
     <div class="view-header"><h2 data-view-title tabindex="-1">Настройки</h2></div>
-    <h2 class="sect">Панель</h2>
-    <div class="sect-row">
-      <div id="pwInfo">пароль администратора: …</div>
-      <div class="actions">
-        <button class="ghost danger" data-action="pwOpen" id="btnPwChange" hidden
-                title="Сменить пароль администратора панели (без SSH)">Сменить пароль панели…</button>
+    <div class="grid2">
+      <div class="tile">
+        <h2 class="sect">Панель</h2>
+        <div class="sect-row">
+          <div id="pwInfo">пароль администратора: …</div>
+          <div class="actions">
+            <button class="ghost danger" data-action="pwOpen" id="btnPwChange" hidden
+                    title="Сменить пароль администратора панели (без SSH)">Сменить пароль панели…</button>
+          </div>
+        </div>
+      </div>
+      <div class="tile">
+        <h2 class="sect">Уведомления <span id="ntState" class="ntstate"
+            title="Уведомления: настраиваются ниже — токен бота и chat_id, либо webhook в panel.conf (NAIVEPANEL_NOTIFY_URL)">…</span></h2>
+        <div class="nt-line"><span id="tgInfo">…</span><span id="ntInfo"></span></div>
+        <form id="tgForm">
+          <label style="display:block;font-size:12px;color:var(--mut);margin-top:10px">Токен бота
+            <input type="password" id="tgToken" autocomplete="off"
+                   style="width:100%;margin-top:4px"></label>
+          <label style="display:block;font-size:12px;color:var(--mut);margin-top:10px">chat_id
+            <input id="tgChat" placeholder="123456789 или @channel"
+                   style="width:100%;margin-top:4px"></label>
+          <p id="tgMsg" class="hint" role="status" style="min-height:16px;margin:10px 0 0"></p>
+          <div class="actions">
+            <button type="submit" id="btnTgSave">Сохранить</button>
+            <button type="button" class="ghost danger" id="btnTgOff"
+                    data-action="tgOff" hidden>Отключить</button>
+            <button type="button" class="ghost" id="btnTgTest"
+                    data-action="tgTest" hidden>Отправить тест</button>
+          </div>
+        </form>
+      </div>
+      <div class="tile span2">
+        <h2 class="sect">Системные настройки</h2>
+        <details id="sysSettingsDetails" class="sys-settings">
+          <summary>Показать системные настройки</summary>
+          <form id="sysSettingsForm">
+            <div id="sysSettingsFields"><p class="hint">загрузка…</p></div>
+            <p id="sysSettingsMsg" class="hint" role="status" style="min-height:16px;margin:10px 0 0"></p>
+            <div class="actions">
+              <button type="submit" id="btnSysSettingsSave" disabled>Сохранить</button>
+              <button type="button" class="ghost" id="btnSysSettingsRestart"
+                      data-action="panelRestart" hidden>Перезапустить панель</button>
+            </div>
+          </form>
+        </details>
       </div>
     </div>
-    <h2 class="sect">Уведомления <span id="ntState" class="ntstate"
-        title="Уведомления: настраиваются ниже — токен бота и chat_id, либо webhook в panel.conf (NAIVEPANEL_NOTIFY_URL)">…</span></h2>
-    <div class="nt-line"><span id="tgInfo">…</span><span id="ntInfo"></span></div>
-    <form id="tgForm">
-      <label style="display:block;font-size:12px;color:var(--mut);margin-top:10px">Токен бота
-        <input type="password" id="tgToken" autocomplete="off"
-               style="width:100%;margin-top:4px"></label>
-      <label style="display:block;font-size:12px;color:var(--mut);margin-top:10px">chat_id
-        <input id="tgChat" placeholder="123456789 или @channel"
-               style="width:100%;margin-top:4px"></label>
-      <p id="tgMsg" class="hint" role="status" style="min-height:16px;margin:10px 0 0"></p>
-      <div class="actions">
-        <button type="submit" id="btnTgSave">Сохранить</button>
-        <button type="button" class="ghost danger" id="btnTgOff"
-                data-action="tgOff" hidden>Отключить</button>
-        <button type="button" class="ghost" id="btnTgTest"
-                data-action="tgTest" hidden>Отправить тест</button>
-      </div>
-    </form>
-    <h2 class="sect">Системные настройки</h2>
-    <details id="sysSettingsDetails" class="sys-settings">
-      <summary>Показать системные настройки</summary>
-      <form id="sysSettingsForm">
-        <div id="sysSettingsFields"><p class="hint">загрузка…</p></div>
-        <p id="sysSettingsMsg" class="hint" role="status" style="min-height:16px;margin:10px 0 0"></p>
-        <div class="actions">
-          <button type="submit" id="btnSysSettingsSave" disabled>Сохранить</button>
-          <button type="button" class="ghost" id="btnSysSettingsRestart"
-                  data-action="panelRestart" hidden>Перезапустить панель</button>
-        </div>
-      </form>
-    </details>
   </section>
 </main>
 <div id="msg" class="sr-only" aria-live="polite"></div>

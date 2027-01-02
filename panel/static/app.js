@@ -1777,7 +1777,7 @@ function renderStatus(st) {
     '<div class="kv'+(k === 'аптайм' ? ' metric-uptime' : '')+'"><span>'+k+'</span><b>'+v+'</b></div>').join('');
   if (svcHtml !== lastSvcHtml) {
     $('svcinfo').innerHTML = svcHtml;
-    $('svcinfo').title = 'обновлено ' + new Date().toLocaleTimeString();
+    $('ovBento').title = 'обновлено ' + new Date().toLocaleTimeString();
     lastSvcHtml = svcHtml;
   }
   const wdTip = 'панель сама поднимает прокси при падении; ↻N — рестартов с запуска панели';
@@ -2428,7 +2428,7 @@ function renderPresetRow(p) {
   // «глазом», title не показывает и их: только пояснение.
   const masked = String(p.proxy || '').replace(/:\/\/[^@]+@/, '://***@');
   const tip = presetDataShown ? masked : 'Имя пользователя и адрес скрыты — показывает «глаз» в шапке';
-  const badge = (full, short, title) => '<span class="badge" title="' + (title || full) + '">'
+  const badge = (full, short, title, cls) => '<span class="badge' + (cls ? ' ' + cls : '') + '" title="' + (title || full) + '">'
     + '<span class="badge-full" aria-hidden="true">' + full + '</span>'
     + '<span class="badge-short" aria-hidden="true">' + short + '</span>'
     + '<span class="sr-only">' + full + '</span></span>';
@@ -2436,7 +2436,7 @@ function renderPresetRow(p) {
     : (idx === 0
       ? badge('основной', 'осн.', 'Основной в цепочке')
       : (idx > 0 ? badge('резерв ' + (idx + 1), '№' + (idx + 1), 'Резерв ' + (idx + 1)) : ''));
-  const activeBadge = badge('активен сейчас', 'активен', 'Активен сейчас');
+  const activeBadge = badge('активен сейчас', 'активен', 'Активен сейчас', 'status');
   const reorder = chainOn && inChain
     ? '<span class="reorder" role="group" aria-label="Порядок ' + name + '">'
       + '<button type="button" class="ghost iconbtn reorder-btn" data-action="foUp" data-arg="' + name + '"'
@@ -3019,7 +3019,7 @@ function drawSpark(d) {
     const e = es[i];
     bars += '<rect x="'+(i * w).toFixed(2)+'" y="'+(e.ok ? 4 : 0)
       +'" width="'+Math.max(w - 0.4, 0.3).toFixed(2)+'" height="'+(e.ok ? 12 : 16)
-      +'" style="fill:'+(e.ok ? 'var(--acc)' : 'var(--err)')+'"/>';
+      +'" style="fill:'+(e.ok ? 'var(--status-ok)' : 'var(--err)')+'"/>';
   }
   const st = d.stats || {};
   const win = st.window_s ? fmtSpan(st.window_s) : '';

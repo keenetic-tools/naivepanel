@@ -2217,10 +2217,8 @@ def test_calm_design_tokens_and_typography(app):
     for token in ("--fs-18:", "--fs-24:", "--fs-32:", "--sp-8:",
                   "--surface-raised:"):
         assert token in css, token
-    headings = re.search(r"\.card h2\s*\{([^}]*)\}", css)
-    assert headings and "text-transform:uppercase" not in headings.group(1)
     view_heading = re.search(r"\.view-header h2\s*\{([^}]*)\}", css)
-    assert view_heading and "--fs-24" in view_heading.group(1)
+    assert view_heading and "--fs-26" in view_heading.group(1)
     assert "text-transform:uppercase" not in view_heading.group(1)
     for selector in (r"\.spark \.cap", r"\.hint-bad", r"\.edstate"):
         rule = re.search(selector + r"\s*\{([^}]*)\}", css)
@@ -2577,7 +2575,7 @@ def test_ui_quick_import_button_is_labelled_icon(app):
 
 def test_ui_has_single_light_palette_definition(app):
     html = _ui_all()
-    assert html.count("--bg:#f4f5f7") == 1
+    assert html.count("--bg:#f6f7fb") == 1
 
 
 def test_ui_editor_closes_by_button_cancel_and_dirty_guard(app):
@@ -6205,14 +6203,14 @@ def test_ui_system_sections_split_by_component_and_rollback_shared(app, tmp_path
     html = _ui_html()
     system = html.split('id="sec-system"', 1)[1].split('</section>', 1)[0]
     heads = ('<h2 class="sect">Прокси (naive)</h2>',
-             '<h2 class="sect">Панель</h2>',
-             '<h2 class="sect">Бэкапы и откат</h2>')
+             '<h2 class="sect">Бэкапы и откат</h2>',
+             '<h2 class="sect">Панель</h2>')
     for head in heads:
         assert head in system, head
     assert [system.index(h) for h in heads] == sorted(system.index(h) for h in heads)
-    rollback = system.split(heads[2], 1)[1]
+    rollback = system.split(heads[1], 1)[1].split(heads[2], 1)[0]
     assert 'id="rbInfo"' in rollback and 'data-action="rollbackOpen"' in rollback
-    panel = system.split(heads[1], 1)[1].split(heads[2], 1)[0]
+    panel = system.split(heads[2], 1)[1]
     assert 'id="sysinfo"' in panel and 'id="updInfo"' in panel
     assert 'data-action="rollbackOpen"' not in panel
     assert "Бинарник naive</h2>" not in system
@@ -12051,10 +12049,21 @@ def test_p0_badge_contrast(app):
         return m.group(1)
     assert _wcag_contrast(tok("acc"), tok("badge-bg")) >= 4.5
     assert _wcag_contrast(tok("badge-mut"), tok("mut-tint")) >= 4.5
-    m = re.search(r"--acc-tint:rgba\(11,122,83,([0-9.]+)\)", light)
+    m = re.search(r"--acc-tint:rgba\(70,85,214,([0-9.]+)\)", light)
     assert m, "light --acc-tint"
     bg = _composite_hex(tok("acc"), float(m.group(1)))
     assert _wcag_contrast(tok("mut"), bg) >= 4.5
+    assert _wcag_contrast(tok("on-acc"), tok("acc")) >= 4.5
+    assert _wcag_contrast(tok("ok"), tok("card")) >= 4.5
+    assert _wcag_contrast(tok("warn"), tok("card")) >= 4.5
+    assert _wcag_contrast(tok("nav-on-fg"), _composite_hex(tok("acc"), 0.10)) >= 4.5
+    err = tok("err")
+    m = re.search(r"--err-tint:rgba\((\d+),(\d+),(\d+),([0-9.]+)\)", light)
+    assert m, "light --err-tint"
+    assert (int(m.group(1)), int(m.group(2)), int(m.group(3))) == tuple(
+        int(err[i:i + 2], 16) for i in (0, 2, 4)), "--err-tint оттенок --err"
+    tint_bg = _composite_hex(err, float(m.group(4)), tok("card"))
+    assert _wcag_contrast(err, tint_bg) >= 4.5, _wcag_contrast(err, tint_bg)
 
 
 def test_p0_mobile_targets_and_radio(app):
@@ -12924,3 +12933,178 @@ console.log(JSON.stringify({off, onHidden: box.hidden, onSvg: box.innerHTML.incl
     r = _ui_node(tmp_path, script)
     assert r["off"] == {"hidden": True, "html": ""}
     assert r["onHidden"] is False and r["onSvg"] is True
+
+
+def test_status_and_accent_tokens_are_separate(app):
+    css = UI_CSS.read_text(encoding="utf-8")
+    js = UI_JS.read_text(encoding="utf-8")
+    dark = re.search(r":root \{ color-scheme:dark;([^}]*)\}", css, re.S).group(1)
+    light = re.search(r'\[data-theme="light"\] \{([^}]*)\}', css, re.S).group(1)
+    for theme in (dark, light):
+        for token in ("--acc:", "--on-acc:", "--ok:", "--err:", "--warn:", "--card:", "--bg:",
+                      "--nav-on:", "--nav-on-fg:", "--ok-halo:", "--err-halo:", "--mut-halo:",
+                      "--line:", "--line-strong:", "--inset:"):
+            assert token in theme, token
+        assert "--status-ok:var(--acc)" not in theme, "статус не должен быть акцентом"
+    for selector, token in ((r"\.dot\.on", "--ok"), (r"\.toast\.ok", "--ok"),
+                            (r"\.edstate\.active", "--status-ok"),
+                            (r"ul\.presets li\.active", "--ok"),
+                            (r"ul\.presets \.badge\.check\.ok", "--ok"),
+                            (r"ul\.presets \.badge\.status", "--ok")):
+        rule = re.search(selector + r"\s*\{([^}]*)\}", css)
+        assert rule and f"var({token})" in rule.group(1), selector
+    assert re.search(r"ul\.presets li\.selected\s*\{[^}]*var\(--acc-tint\)", css)
+    nav = re.search(r'#secNav a\[aria-current="page"\]\s*\{([^}]*)\}', css)
+    assert nav and "var(--nav-on)" in nav.group(1) and "var(--nav-on-fg)" in nav.group(1)
+    assert "(e.ok ? 'var(--status-ok)' : 'var(--err)')" in js
+    assert "badge('активен сейчас', 'активен', 'Активен сейчас', 'status')" in js
+
+
+def test_typography_scale_and_group_labels(app):
+    css = UI_CSS.read_text(encoding="utf-8")
+    for token in ("--fs-12:", "--fs-16:", "--fs-18:", "--fs-22:", "--fs-24:", "--fs-26:",
+                  "--fs-30:", "--fs-32:"):
+        assert token in css, token
+    view = re.search(r"\.view-header h2\s*\{([^}]*)\}", css)
+    assert view and "--fs-26" in view.group(1)
+    assert "text-transform:uppercase" not in view.group(1)
+    sect = re.search(r"h2\.sect\s*\{([^}]*)\}", css)
+    assert sect and "--fs-12" in sect.group(1) and "text-transform:uppercase" in sect.group(1)
+    assert not re.search(r"font-size:11px", css) and "--fs-11" not in css
+    for selector in (r"\.spark \.cap", r"\.hint-bad", r"\.edstate"):
+        rule = re.search(selector + r"\s*\{([^}]*)\}", css)
+        assert rule and "11px" not in rule.group(1), selector
+
+
+def test_sections_have_no_surface_and_tiles_do(app):
+    html = UI_HTML.read_text(encoding="utf-8")
+    css = UI_CSS.read_text(encoding="utf-8")
+    for view in ("overview", "presets", "diagnostics", "system", "extensions", "settings"):
+        panel = re.search(rf'<section\b[^>]*data-view-panel="{view}"[^>]*>', html).group(0)
+        assert "card" not in panel, view
+    assert "--r-tile:18px" in css and "--r-pill:999px" in css
+    tile = re.search(r"\.tile\s*\{([^}]*)\}", css)
+    assert tile and "var(--card)" in tile.group(1) and "var(--r-tile)" in tile.group(1)
+    assert not re.search(r"\.card\s*\{", css), "секционная карточка больше не нужна"
+    for panel in re.finditer(r'<section\b[^>]*data-view-panel="[^"]+"[^>]*>([\s\S]*?)</section>', html):
+        assert not re.search(r'<(?:div|section)\b[^>]*class="[^"]*\bcard\b', panel.group(1))
+
+
+def test_overview_is_a_tile_grid(app):
+    html = UI_HTML.read_text(encoding="utf-8")
+    css = UI_CSS.read_text(encoding="utf-8")
+    js = UI_JS.read_text(encoding="utf-8")
+    overview = re.search(r'<section\b[^>]*data-view-panel="overview"[\s\S]*?</section>', html).group(0)
+    assert 'id="ovBento"' in overview
+    assert len(re.findall(r'class="[^"]*\bstatus-hero\b[^"]*"', overview)) == 1
+    assert re.search(r'<div class="tile status-hero[^"]*">\s*<div class="status-heading">', overview)
+    order = [overview.index(s) for s in ('id="status"', 'id="statusNote"', 'id="svcinfo"',
+                                         'id="btnE2e"', 'id="e2eInfo"', 'id="btnPac"',
+                                         'class="svcbtns secondary-actions"')]
+    assert order == sorted(order), order
+    assert overview.index('id="listenerBanner"') < overview.index('id="ovBento"')
+    bento = re.search(r"\.bento\s*\{([^}]*)\}", css)
+    assert bento and "grid-template-columns:repeat(4,minmax(0,1fr))" in bento.group(1)
+    assert "grid-template-areas" not in css
+    assert re.search(r"#svcinfo\s*\{[^}]*display:contents", css)
+    assert re.search(r"\.bento\s+\.kv\s*\{[^}]*var\(--card\)", css)
+    assert re.search(r"\.bento\s+\.t-status\s*\{[^}]*grid-column:span 2", css)
+    assert re.search(r"\.bento\s+\.tile\.status-hero\s*\{[^}]*var\(--surface-raised\)", css)
+    tablet = "\n".join(re.findall(r"@media \(max-width:1023px\) \{([\s\S]*?)\n  \}", css))
+    assert re.search(r"\.bento\s*\{[^}]*grid-template-columns:repeat\(2", tablet)
+    assert re.search(r"\.bento \.t-status,\s*\.bento \.t-e2e,\s*\.bento \.t-pac,\s*\.bento \.t-actions[\s\S]*?grid-column:span 2", tablet)
+    kv_rule = re.search(r"\.bento \.kv\s*\{([^}]*)\}", css)
+    metrics_rule = re.search(r"\.status-metrics \.kv\s*\{([^}]*)\}", css)
+    assert kv_rule and metrics_rule and kv_rule.start() > metrics_rule.start(), \
+        "плитки метрик должны идти в CSS после .status-metrics .kv"
+    assert "padding:var(--sp-4)" in kv_rule.group(1) and "var(--r-tile)" in kv_rule.group(1)
+    narrow = "\n".join(re.findall(r"@media \(max-width:1100px\) \{([\s\S]*?)\n  \}", css))
+    assert ".bento .status-heading { flex-direction:column" in narrow
+    assert ".bento .active-route { align-items:flex-start" in narrow
+    assert "$('ovBento').title" in js
+
+
+def test_system_and_settings_are_tile_grids(app):
+    html = UI_HTML.read_text(encoding="utf-8")
+    css = UI_CSS.read_text(encoding="utf-8")
+    system = html.split('id="sec-system"', 1)[1].split("</section>", 1)[0]
+    settings = html.split('id="sec-settings"', 1)[1].split("</section>", 1)[0]
+    for body in (system, settings):
+        assert body.count('<div class="tile') == 3
+        assert body.count('<div class="grid2">') == 1
+    assert system.count('<div class="sect-row">') == 4
+    assert settings.count('<div class="sect-row">') == 1
+    assert re.search(r'<h2 class="sect">Уведомления\s*<span id="ntState" class="ntstate"', html)
+    assert 'id="sysSettingsDetails"' in settings
+    grid = re.search(r"\.grid2\s*\{([^}]*)\}", css)
+    assert grid and "grid-template-columns:repeat(2,minmax(0,1fr))" in grid.group(1)
+    assert re.search(r"\.tile\.span2\s*\{[^}]*grid-column:span 2", css)
+    assert re.search(r"\.tile > h2\.sect\s*\{[^}]*border-top:0", css)
+    mobile = "\n".join(re.findall(r"@media \(max-width:800px\) \{.*?\n  \}", css, re.S))
+    assert re.search(r"\.grid2\s*\{[^}]*grid-template-columns:minmax\(0,1fr\)", mobile)
+
+
+def test_preset_list_is_one_card_with_dividers(app):
+    css = UI_CSS.read_text(encoding="utf-8")
+    list_rule = re.search(r"ul\.presets\s*\{([^}]*)\}", css)
+    assert list_rule and "var(--card)" in list_rule.group(1) and "var(--r-tile)" in list_rule.group(1)
+    row = re.search(r"ul\.presets li\.preset-row \{[^}]*\}", css, re.S).group(0)
+    assert "display:grid" in row and "grid-template-columns:minmax(0,1fr) auto auto" in row
+    assert "border:1px solid" not in row and "background:var(--input-bg)" not in row
+    assert re.search(r"ul\.presets li\.preset-row \+ li\.preset-row\s*\{[^}]*border-top", css)
+    assert re.search(r"ul\.presets li\.active\s*\{[^}]*var\(--ok-halo\)", css)
+    assert re.search(r"ul\.presets li\.selected\s*\{[^}]*var\(--acc-tint\)", css)
+    assert re.search(r"\.ext-list\s*\{[^}]*var\(--card\)", css)
+    ext_row = re.search(r"\n  \.ext-row \{([^}]*)\}", css).group(1)
+    assert "padding:var(--sp-4) var(--sp-4)" in ext_row
+    assert re.search(r"\.ext-row:last-child\s*\{[^}]*border-bottom:0", css)
+    dnd = re.search(r"@media \(hover:hover\) and \(pointer:fine\) \{([\s\S]*?)\n  \}", css).group(1)
+    assert "animation" not in dnd and "transition" not in dnd
+
+
+def test_controls_are_pill_and_use_new_tokens(app):
+    css = UI_CSS.read_text(encoding="utf-8")
+    button = re.search(r"\n  button \{([^}]*)\}", css).group(1)
+    assert "var(--r-pill)" in button and "var(--on-acc)" in button
+    inputs = re.search(r"\n  input,textarea \{([^}]*)\}", css).group(1)
+    assert "var(--r-pill)" in inputs and "var(--inset)" in inputs
+    textarea = re.search(r"\n  textarea \{([^}]*)\}", css).group(1)
+    assert "12px" in textarea
+    dialog = re.search(r"\n  dialog \{([^}]*)\}", css).group(1)
+    assert "16px" in dialog and "var(--shadow-2)" in dialog
+    nav = re.search(r"#secNav a \{([^}]*)\}", css).group(1)
+    assert "var(--r-pill)" in nav
+    desktop = "\n".join(re.findall(r"@media \(min-width:1024px\) \{([\s\S]*?)\n  \}", css))
+    assert re.search(r"#secNav a\s*\{[^}]*var\(--r-pill\)", desktop)
+    mobile = "\n".join(re.findall(r"@media \(max-width:800px\) \{.*?\n  \}", css, re.S))
+    assert "#secNav a { padding:8px var(--sp-1); font-size:var(--fs-12); border-radius:var(--r-s); }" in mobile
+    # прибитые контракты не должны поехать
+    assert "button.ghost.danger { background:transparent; color:var(--err); " in css
+    assert 'button.ghost.quiet[aria-pressed="true"] { color:var(--acc); }' in css
+    assert 'input[type="checkbox"] { width:auto' in css
+    assert re.search(r"#editorTitle \.close, #listenerDlg \.close \{[^}]*border-radius:6px", css)
+    assert re.search(r"#editorTitle, #listenerTitle \{[^}]*font-size:var\(--fs-18\)", css)
+
+
+def test_motion_respects_reduced_motion(app):
+    css = UI_CSS.read_text(encoding="utf-8")
+    assert "@media (prefers-reduced-motion: reduce)" in css
+    reduced = re.search(r"@media \(prefers-reduced-motion: reduce\) \{([\s\S]*?)\n  \}", css)
+    assert reduced and "transition:none" in reduced.group(1) and "animation:none" in reduced.group(1)
+    assert "scroll-behavior:smooth" in css
+    assert not re.search(r"\.view-panel\s*\{[^}]*transition", css)
+    assert not re.search(r"\[data-view-panel\][^{]*\{[^}]*animation", css)
+    dnd = re.search(r"@media \(hover:hover\) and \(pointer:fine\) \{([\s\S]*?)\n  \}", css).group(1)
+    assert "transition" not in dnd and "animation" not in dnd
+
+
+def test_docs_describe_ui_redesign(app):
+    doc = (APP_DIR / "docs" / "UI-GUIDELINES.md").read_text(encoding="utf-8")
+    readme = " ".join((APP_DIR / "README.md").read_text(encoding="utf-8").split())
+    roadmap = (APP_DIR / "docs" / "ROADMAP.md").read_text(encoding="utf-8")
+    for contract in ("--status-ok", "--r-tile", "--r-pill", "--on-acc", "плитк",
+                     "карточка списка", "pill"):
+        assert contract in doc, contract
+    assert "акцент" in doc.lower() and "статус" in doc.lower()
+    assert "плитк" in readme.lower()
+    assert "визуальный язык" in roadmap.lower()
